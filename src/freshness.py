@@ -1,0 +1,373 @@
+"""工作区现场指纹采集与交接新鲜度三态评估（fresh / stale / unknown）。
+
+原则：
+- 绝不给假绿灯：缺少快照、worktree 历史分叉、非 Git 弱信号变动或 git 超时，统一返回 unknown；
+- 绝不自触发：排除 HANDOFF.md 自身及临时发布锁文件；
+- 严格限重：所有 git 命令硬超时 2 秒；尾部渲染正常仅 1 行，异常最多列 5 条改动与 3 条打卡。
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+GIT_TIMEOUT_SEC = 2.0
+MAX_ITEMS = 5
+MAX_HASH_FILES = 25
+MAX_HASH_BYTES = 512 * 1024
+FS_SCAN_LIMIT = 200
+_IGNORE_NAMES = {".git", "__pycache__", "node_modules", ".venv"}
+
+
+def _norm_path(p: Path | str) -> str:
+    try:
+        return os.path.normcase(str(Path(p).resolve()))
+    except (OSError, RuntimeError):
+        return os.path.normcase(str(p))
+
+
+def _is_ignored_rel(rel: str, handoff_rel: str) -> bool:
+    norm = rel.replace("\\", "/").lstrip("./")
+    hnorm = handoff_rel.replace("\\", "/").lstrip("./")
+    if norm.lower() == hnorm.lower():
+        return True
+    name = norm.rsplit("/", 1)[-1]
+    if name.startswith(".handoff-") and name.endswith(".tmp"):
+        return True
+    if name.endswith(".pyc"):
+        return True
+    parts = set(norm.split("/"))
+    return bool(parts & _IGNORE_NAMES)
+
+
+def _git(cwd: Path, *args: str, strip: bool = True) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TIMEOUT_SEC,
+        )
+        out = proc.stdout or ""
+        return proc.returncode, (out.strip() if strip else out.rstrip("\r\n"))
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+
+
+def _file_short_hash(path: Path) -> str:
+    try:
+        st = path.stat()
+        if not path.is_file():
+            return "missing"
+        if st.st_size > MAX_HASH_BYTES:
+            return f"sz:{st.st_size}:{int(st.st_mtime_ns)}"
+        h = hashlib.sha256()
+        h.update(path.read_bytes())
+        return h.hexdigest()[:12]
+    except OSError:
+        return "err"
+
+
+def _git_dirty_entries(repo_root: Path, handoff_rel: str) -> tuple[list[tuple[str, str]], bool]:
+    """返回 ([(status_code, rel_path), ...], ok)。排除 HANDOFF.md 自身。"""
+    rc, out = _git(repo_root, "status", "--porcelain=v1", "-uall", strip=False)
+    if rc != 0:
+        return [], False
+    entries: list[tuple[str, str]] = []
+    for raw in out.splitlines():
+        if len(raw) < 4:
+            continue
+        code = raw[:2]
+        path_part = raw[3:].strip()
+        if " -> " in path_part:
+            path_part = path_part.split(" -> ", 1)[1].strip()
+        path_part = path_part.strip('"')
+        if _is_ignored_rel(path_part, handoff_rel):
+            continue
+        entries.append((code, path_part.replace("\\", "/")))
+    entries.sort(key=lambda x: (x[1], x[0]))
+    return entries, True
+
+
+def _dirty_digest(repo_root: Path, entries: list[tuple[str, str]], tracked_files: list[str] | None) -> tuple[str, dict[str, str]]:
+    if not entries:
+        return "", {}
+    tracked_set = {f.replace("\\", "/").lstrip("./") for f in (tracked_files or []) if f}
+    h = hashlib.sha256()
+    file_hashes: dict[str, str] = {}
+    hashed = 0
+    # 优先哈希 tracked_files 中的脏文件，再哈希其余脏文件（上限 MAX_HASH_FILES）
+    ordered = sorted(entries, key=lambda x: (0 if x[1] in tracked_set else 1, x[1]))
+    for code, rel in ordered:
+        fhash = ""
+        if hashed < MAX_HASH_FILES:
+            fhash = _file_short_hash(repo_root / rel)
+            file_hashes[rel] = fhash
+            hashed += 1
+        h.update(f"{code}|{rel}|{fhash}\n".encode("utf-8"))
+    return h.hexdigest()[:16], file_hashes
+
+
+def _fs_fingerprint(target_dir: Path, handoff_rel: str) -> tuple[str, list[tuple[str, int]]]:
+    """非 Git 目录的轻量两层文件摘要（最多 FS_SCAN_LIMIT 个文件）。"""
+    items: list[tuple[str, int, int]] = []
+    try:
+        for p in sorted(target_dir.iterdir()):
+            if p.name in _IGNORE_NAMES or p.name.startswith("."):
+                continue
+            rel = p.name
+            if p.is_file():
+                if _is_ignored_rel(rel, handoff_rel):
+                    continue
+                try:
+                    st = p.stat()
+                    items.append((rel, int(st.st_size), int(st.st_mtime_ns)))
+                except OSError:
+                    continue
+            elif p.is_dir():
+                try:
+                    for sub in sorted(p.iterdir()):
+                        if sub.name in _IGNORE_NAMES or sub.name.startswith(".") or not sub.is_file():
+                            continue
+                        sub_rel = f"{rel}/{sub.name}"
+                        if _is_ignored_rel(sub_rel, handoff_rel):
+                            continue
+                        try:
+                            st = sub.stat()
+                            items.append((sub_rel, int(st.st_size), int(st.st_mtime_ns)))
+                        except OSError:
+                            continue
+                        if len(items) >= FS_SCAN_LIMIT:
+                            break
+                except OSError:
+                    continue
+            if len(items) >= FS_SCAN_LIMIT:
+                break
+    except OSError:
+        return "", []
+    h = hashlib.sha256()
+    for rel, sz, mt in items:
+        h.update(f"{rel}|{sz}|{mt}\n".encode("utf-8"))
+    recent = sorted([(rel, mt) for rel, _, mt in items], key=lambda x: x[1], reverse=True)
+    return h.hexdigest()[:16], recent
+
+
+def capture_snapshot(
+    target_dir: Path,
+    *,
+    tracked_files: list[str] | None = None,
+    actor: str = "",
+    handoff_rel: str = "HANDOFF.md",
+) -> dict[str, Any]:
+    """采集目录当前现场快照（Git 优先，非 Git 退回弱文件系统摘要）。"""
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    resolved = target_dir.resolve()
+    rc_top, top = _git(resolved, "rev-parse", "--show-toplevel")
+    if rc_top == 0 and top:
+        repo_root = Path(top).resolve()
+        rc_head, head = _git(repo_root, "rev-parse", "HEAD")
+        _, branch = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
+        entries, ok_status = _git_dirty_entries(repo_root, handoff_rel)
+        if rc_head == 0 and head and ok_status:
+            digest, file_hashes = _dirty_digest(repo_root, entries, tracked_files)
+            return {
+                "kind": "git",
+                "worktree": str(repo_root),
+                "branch": branch or "HEAD",
+                "head_commit": head,
+                "dirty_digest": digest,
+                "dirty_files": [rel for _, rel in entries],
+                "file_hashes": file_hashes,
+                "actor": actor,
+                "captured_at": ts,
+            }
+
+    fs_dig, recent = _fs_fingerprint(resolved, handoff_rel)
+    return {
+        "kind": "fs",
+        "worktree": str(resolved),
+        "branch": "",
+        "head_commit": "",
+        "dirty_digest": fs_dig,
+        "recent_files": [r for r, _ in recent[:MAX_ITEMS]],
+        "actor": actor,
+        "captured_at": ts,
+    }
+
+
+def evaluate_freshness(
+    saved: dict[str, Any] | None,
+    current_dir: Path | None,
+    *,
+    handoff_rel: str = "HANDOFF.md",
+    tracked_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """比对已保存的发布快照与当前工作区，返回三态结果（fresh / stale / unknown）。"""
+    base = {
+        "state": "unknown",
+        "reason": "",
+        "commits_behind": 0,
+        "commit_subjects": [],
+        "changed_files": [],
+        "changed_total": 0,
+        "worktree": str(current_dir) if current_dir else "",
+        "branch": "",
+        "head_short": "",
+    }
+    if not saved:
+        base["reason"] = "当前交接版本缺少对应的现场快照（老版本或人工编辑过看板）"
+        return base
+    if not current_dir or not current_dir.is_dir():
+        base["reason"] = "项目目录不存在或不可访问"
+        return base
+
+    cur = capture_snapshot(current_dir, tracked_files=tracked_files, handoff_rel=handoff_rel)
+    base["worktree"] = cur.get("worktree", "")
+    base["branch"] = cur.get("branch", "")
+    if cur.get("head_commit"):
+        base["head_short"] = cur["head_commit"][:7]
+
+    if saved.get("kind") != cur.get("kind"):
+        base["reason"] = "现场类型不一致（Git / 非 Git）"
+        return base
+
+    if cur["kind"] == "fs":
+        if saved.get("dirty_digest") == cur.get("dirty_digest"):
+            base["state"] = "fresh"
+            base["reason"] = "非 Git 目录摘要未变"
+            return base
+        base["state"] = "unknown"
+        base["reason"] = "非 Git 目录文件有变动（弱信号，建议核对最新产物）"
+        base["changed_files"] = list(cur.get("recent_files") or [])[:MAX_ITEMS]
+        base["changed_total"] = len(base["changed_files"])
+        return base
+
+    # Git 场景
+    repo_root = Path(cur["worktree"])
+    saved_head = str(saved.get("head_commit") or "")
+    cur_head = str(cur.get("head_commit") or "")
+    same_wt = _norm_path(saved.get("worktree") or "") == _norm_path(cur.get("worktree") or "")
+    saved_dirty = str(saved.get("dirty_digest") or "")
+    cur_dirty = str(cur.get("dirty_digest") or "")
+
+    tracked_set = {f.replace("\\", "/").lstrip("./") for f in (tracked_files or []) if f}
+
+    def _diff_dirty_files() -> list[str]:
+        old_hashes = saved.get("file_hashes") or {}
+        new_hashes = cur.get("file_hashes") or {}
+        old_set = set(saved.get("dirty_files") or [])
+        new_set = set(cur.get("dirty_files") or [])
+        changed: set[str] = (new_set - old_set) | (old_set - new_set)
+        for rel in new_set & old_set:
+            if new_hashes.get(rel) != old_hashes.get(rel):
+                changed.add(rel)
+        # 与任务 files 重合的优先排前
+        return sorted(changed, key=lambda r: (0 if r in tracked_set else 1, r))
+
+    if saved_head == cur_head:
+        if same_wt:
+            if saved_dirty == cur_dirty:
+                base["state"] = "fresh"
+                base["reason"] = "与交接快照一致"
+                return base
+            changed = _diff_dirty_files()
+            base["state"] = "stale"
+            base["reason"] = "交接后工作区存在新改动"
+            base["changed_files"] = changed[:MAX_ITEMS]
+            base["changed_total"] = len(changed)
+            return base
+        # 跨 worktree 但指向同一 commit
+        if not saved_dirty and not cur_dirty:
+            base["state"] = "fresh"
+            base["reason"] = "跨工作树但同处干净提交"
+            return base
+        base["state"] = "unknown"
+        base["reason"] = "当前工作树与上次交接工作树不同且存在未提交改动，无法直接比对"
+        return base
+
+    # HEAD 不同：检查 saved_head 是否为 cur_head 的祖先（单向前进）
+    rc_anc, _ = _git(repo_root, "merge-base", "--is-ancestor", saved_head, cur_head)
+    if rc_anc == 0:
+        rc_cnt, cnt_s = _git(repo_root, "rev-list", "--count", f"{saved_head}..{cur_head}")
+        commits_behind = int(cnt_s) if rc_cnt == 0 and cnt_s.isdigit() else 1
+        rc_log, log_out = _git(repo_root, "log", "--format=%s", f"-n{MAX_ITEMS}", f"{saved_head}..{cur_head}")
+        subjects = [line.strip() for line in log_out.splitlines() if line.strip()] if rc_log == 0 else []
+        changed = _diff_dirty_files() if same_wt else list(cur.get("dirty_files") or [])
+        base["state"] = "stale"
+        base["reason"] = f"交接落后 {commits_behind} 个提交"
+        base["commits_behind"] = commits_behind
+        base["commit_subjects"] = subjects[:MAX_ITEMS]
+        base["changed_files"] = changed[:MAX_ITEMS]
+        base["changed_total"] = len(changed)
+        return base
+
+    # 非单向前进（分叉 / 未合并的另一条 worktree 分支 / rebase / git 超时）
+    base["state"] = "unknown"
+    if not same_wt:
+        base["reason"] = f"当前位于独立工作树（{cur.get('branch') or 'HEAD'}），与上次交接分支历史分叉，无法直接比对"
+    else:
+        base["reason"] = "提交历史已分叉或重置，无法直接比对"
+    return base
+
+
+def format_tail(
+    freshness: dict[str, Any],
+    claims: list[dict[str, Any]],
+    *,
+    manual_bloat_chars: int = 0,
+    manual_warn_threshold: int = 4000,
+) -> list[str]:
+    """将红绿灯、在途打卡牌与手工白板发胖提醒渲染为紧凑尾部行。"""
+    lines: list[str] = []
+    state = freshness.get("state", "unknown")
+    ref = ""
+    if freshness.get("branch") and freshness.get("head_short"):
+        ref = f"（{freshness['branch']}@{freshness['head_short']}）"
+    elif freshness.get("branch"):
+        ref = f"（{freshness['branch']}）"
+
+    if state == "fresh":
+        lines.append(f"交接新鲜度：🟢 最新{ref}")
+    elif state == "stale":
+        parts: list[str] = []
+        if freshness.get("commits_behind"):
+            parts.append(f"落后 {freshness['commits_behind']} 个提交")
+        if freshness.get("changed_total"):
+            parts.append(f"另有 {freshness['changed_total']} 个改动文件")
+        summary = "、".join(parts) or freshness.get("reason") or "工作区已有新变动"
+        lines.append(f"交接新鲜度：🔴 已过期（{summary}）{ref}")
+        for subj in (freshness.get("commit_subjects") or [])[:MAX_ITEMS]:
+            lines.append(f"  - 新提交：{subj}")
+        if freshness.get("changed_files"):
+            shown = ", ".join(freshness["changed_files"][:MAX_ITEMS])
+            extra = freshness.get("changed_total", 0) - len(freshness["changed_files"][:MAX_ITEMS])
+            suffix = f" 等共 {freshness['changed_total']} 个" if extra > 0 else ""
+            lines.append(f"  - 变动文件：{shown}{suffix}")
+    else:
+        reason = freshness.get("reason") or "无法比对"
+        lines.append(f"交接新鲜度：⚪ 无法比对（{reason}）{ref}")
+        if freshness.get("changed_files"):
+            shown = ", ".join(freshness["changed_files"][:MAX_ITEMS])
+            lines.append(f"  - 最近变动：{shown}")
+
+    now_dt = datetime.now(timezone.utc).astimezone()
+    for c in (claims or [])[:3]:
+        rem = ""
+        try:
+            exp = datetime.fromisoformat(c["expires_at"])
+            mins = max(1, int((exp - now_dt).total_seconds() // 60))
+            rem = f"，剩约 {mins} 分钟"
+        except (ValueError, KeyError):
+            pass
+        fpart = f"；涉及 {', '.join(c['files'][:3])}" if c.get("files") else ""
+        lines.append(f"🟡 在途声明：[{c.get('actor', 'agent')}] {c.get('focus', '')}{fpart}（id={c.get('claim_id', '')}{rem}）")
+
+    if manual_bloat_chars > manual_warn_threshold:
+        lines.append(f"（提示：手工看板当前约 {manual_bloat_chars} 字，偏长，建议将早期变更归档以保持上下文清爽）")
+
+    return lines

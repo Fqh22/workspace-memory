@@ -93,6 +93,22 @@ def main() -> int:
     compact = build_pack("p", card=old_card, checkpoint=cp, facts=[], budget_tokens=180)
     check("旧看板里位于历史之后的下一步仍保留", "补空文件测试" in compact["text"])
 
+    print("\n== 4 写入侧防膨胀护栏 ==")
+    from card import trim_checkpoint_meta
+
+    oversized = {
+        "goal": "保持核心目标",
+        "done": [f"完成项-{i}" for i in range(1, 11)],
+        "files": [{"path": f"src/f{i}.py", "why": "改动"} for i in range(1, 15)],
+        "next": ["下一步A", "下一步B"],
+        "validation": ["测试通过"],
+    }
+    trimmed, report = trim_checkpoint_meta(oversized)
+    check("done 截断至 6 条并保留最新尾部", len(trimmed["done"]) == 6 and trimmed["done"][0] == "完成项-5" and trimmed["done"][-1] == "完成项-10", str(trimmed["done"]))
+    check("files 截断至 10 条并保留最新尾部", len(trimmed["files"]) == 10 and trimmed["files"][-1]["path"] == "src/f14.py", str(len(trimmed["files"])))
+    check("未超限字段和 goal 完整保留", trimmed["goal"] == "保持核心目标" and trimmed["next"] == ["下一步A", "下一步B"])
+    check("裁剪报告记录具体字段", any(r.startswith("done(") for r in report) and any(r.startswith("files(") for r in report), str(report))
+
     print(f"\n结果: {PASS} 通过, {FAIL} 失败")
     return 0 if FAIL == 0 else 1
 

@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
-PY = ROOT / ".venv" / "Scripts" / "python.exe"
+PY = Path(os.environ["DSH_RAG_PYTHON"]) if os.environ.get("DSH_RAG_PYTHON") else (ROOT / ".venv" / "Scripts" / "python.exe")
 if not PY.exists():
     PY = Path(sys.executable)
 

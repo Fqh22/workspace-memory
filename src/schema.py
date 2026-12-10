@@ -26,7 +26,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # 允许的 kind。checkpoint / baseline 是 v5 新增：
 #   baseline   项目基线（技术栈、目录、红线），**几乎不变** —— 缓存前缀靠它
@@ -120,6 +120,35 @@ CREATE VIEW IF NOT EXISTS v_project_stats AS
 
 CREATE VIEW IF NOT EXISTS v_handoff AS
   SELECT * FROM memories WHERE kind='handoff' AND status='active';
+
+CREATE TABLE IF NOT EXISTS handoff_snapshots (
+  project       TEXT NOT NULL,
+  revision      TEXT NOT NULL,
+  kind          TEXT NOT NULL DEFAULT 'git',
+  worktree      TEXT NOT NULL DEFAULT '',
+  branch        TEXT NOT NULL DEFAULT '',
+  head_commit   TEXT NOT NULL DEFAULT '',
+  dirty_digest  TEXT NOT NULL DEFAULT '',
+  detail_json   TEXT NOT NULL DEFAULT '{}',
+  actor         TEXT NOT NULL DEFAULT '',
+  captured_at   TEXT NOT NULL,
+  PRIMARY KEY (project, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_snap_project ON handoff_snapshots(project, captured_at DESC);
+
+CREATE TABLE IF NOT EXISTS work_claims (
+  claim_id    TEXT PRIMARY KEY,
+  project     TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  worktree    TEXT NOT NULL DEFAULT '',
+  focus       TEXT NOT NULL,
+  files_json  TEXT NOT NULL DEFAULT '[]',
+  status      TEXT NOT NULL DEFAULT 'active',
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_claims_project ON work_claims(project, status, expires_at);
 """
 
 # v4 的 kind 里没有 baseline/checkpoint，迁移时不用改；
@@ -204,7 +233,7 @@ def ensure(conn: sqlite3.Connection, db_path=None) -> dict:
 
     cols = _columns(conn, "memories")
     if "meta_json" in cols:
-        # 结构已经是 v5 系，只补增量列（v6 加使用计数，用于判断"值不值得留"）
+        # 结构已经是 v5 系，只补增量列/表（v6 加使用计数，v7 加交接快照与多 Agent 打卡表）
         conn.execute("BEGIN IMMEDIATE")
         try:
             changed = _add_missing_columns(conn, "memories", {
@@ -212,6 +241,40 @@ def ensure(conn: sqlite3.Connection, db_path=None) -> dict:
                 "last_used_at": "TEXT",
             })
             conn.execute("CREATE INDEX IF NOT EXISTS idx_mem_used ON memories(last_used_at)")
+            if not _table_exists(conn, "handoff_snapshots"):
+                changed = True
+            if not _table_exists(conn, "work_claims"):
+                changed = True
+            _exec_script(conn, """
+CREATE TABLE IF NOT EXISTS handoff_snapshots (
+  project       TEXT NOT NULL,
+  revision      TEXT NOT NULL,
+  kind          TEXT NOT NULL DEFAULT 'git',
+  worktree      TEXT NOT NULL DEFAULT '',
+  branch        TEXT NOT NULL DEFAULT '',
+  head_commit   TEXT NOT NULL DEFAULT '',
+  dirty_digest  TEXT NOT NULL DEFAULT '',
+  detail_json   TEXT NOT NULL DEFAULT '{}',
+  actor         TEXT NOT NULL DEFAULT '',
+  captured_at   TEXT NOT NULL,
+  PRIMARY KEY (project, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_snap_project ON handoff_snapshots(project, captured_at DESC);
+
+CREATE TABLE IF NOT EXISTS work_claims (
+  claim_id    TEXT PRIMARY KEY,
+  project     TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  worktree    TEXT NOT NULL DEFAULT '',
+  focus       TEXT NOT NULL,
+  files_json  TEXT NOT NULL DEFAULT '[]',
+  status      TEXT NOT NULL DEFAULT 'active',
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_claims_project ON work_claims(project, status, expires_at);
+""")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             _ensure_meta(conn)
             conn.commit()

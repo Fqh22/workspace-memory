@@ -14,8 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
-# 本机用项目 venv；CI / 别人的机器上可能没有 .venv，退回当前解释器
-PY = ROOT / ".venv" / "Scripts" / "python.exe"
+# 支持 DSH_RAG_PYTHON 覆盖；默认用项目 venv，缺失时退回当前解释器
+PY = Path(os.environ["DSH_RAG_PYTHON"]) if os.environ.get("DSH_RAG_PYTHON") else (ROOT / ".venv" / "Scripts" / "python.exe")
 if not PY.exists():
     PY = Path(sys.executable)
 

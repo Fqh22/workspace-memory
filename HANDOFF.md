@@ -1,12 +1,19 @@
 # HANDOFF · dsh-rag 现状与止损线
 
+> **2026-12-11 v0.9.0 发布摘要**
+> - 新增多 Agent 交接新鲜度三态红绿灯（`src/freshness.py`：🟢 最新 / 🔴 已过期 / ⚪ 无法比对，排除 `HANDOFF.md` 自触发，分叉 worktree 绝不给假绿灯），schema 无损升至 v7（新增 `handoff_snapshots`、`work_claims`）。
+> - 新增轻量在途打卡工具 `work_claim` / `work_release`（默认 2 小时 TTL，`checkpoint_put` 成功发布时按显式 `claim_id` 自动释放；冲突时保留打卡并提示合并 `validation / done`）。
+> - 新增写入侧防膨胀上限（`card.trim_checkpoint_meta`）与手工看板超长提醒；HTTP 通用模式默认启用 `core` 工具档位（13 工具，schema 净减负 2618B），stdio 模式默认保留 `full` 档位完整兼容 DSH。
+> - `src/projects.py` 支持 `data/project-registry.json` 非顶层项目路径映射（最长路径匹配 + 防路径逃逸）。
+> - 全套 8 项自动化测试通过（含新增 `scripts/selftest_collab.py`），本机常驻 HTTP 服务已升级至 `v0.9.0`（`profile: core`），健康检查、红绿灯与 `doctor` 均通过。
+
 > **2026-12-05 发布摘要**
 > - 项目根的 `HANDOFF.md` 是跨客户端的已发布状态。结构化状态与归档草稿保存在 SQLite。
 > - MCP 和 CLI 的草稿采纳共用版本校验。写入冲突时重读并合并，发布失败时保留草稿供重试，手工看板由项目维护者编辑。
 > - 自动开场和恢复建议校验实际项目目录。目录无法确认项目时可以读工作区交接，长期事实的项目归属开关默认关闭。
 > - 交接卡可记录验收结果及 `session_id + seq`。预算紧张时先保留当前目标、下一步和验收，面板总览以已发布文件为准。
 > - Windows 上使用 Python 3.12 和 Node.js 完成 18 项隔离检查。HTTP、stdio、CLI 和面板入口已验证，真实 DSH 宿主的跨项目盲接仍待验证。
-> - 本机 HTTP 服务上次实测加载提交 `53e0f78`，健康检查和 `handoff_pack` 读取通过。部署核对见 [运维指南](docs/ops.md#升级与回滚)。
+> - 本机 HTTP 服务已加载提交 `0096f45`，健康检查、MCP 新字段和 `handoff_pack` 读取均通过。部署核对见 [运维指南](docs/ops.md#升级与回滚)。
 
 ---
 

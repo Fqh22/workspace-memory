@@ -1,12 +1,19 @@
-# dsh-rag
+# Workspace Memory
 
-[![CI](https://github.com/Fqh22/dsh-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/dsh-rag/actions/workflows/ci.yml)
+[![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-dsh-rag 为 DeepSeek Harness（DSH）和其他 MCP 客户端提供跨会话交接。结束工作时写下当前状态、验证结果和下一步。新会话读取一张交接卡，沿着文件路径或会话事件指针找回细节。
+Workspace Memory（原名 `dsh-rag`）为多客户端 AI 协作（Antigravity、Codex、Grok、WorkBuddy、DeepSeek Harness 等）提供跨会话共享交接与多 Agent 协作防撞车能力。结束工作时写下当前状态、验证结果和下一步；新会话或另一位 Agent 接手时读取一张交接卡，并通过实时红绿灯与在途声明判断状态是否最新。
 
-Python 服务提供 stdio 和 HTTP 两种 MCP 传输，使用本地 SQLite 保存结构化状态和记忆。DSH 用户可以另外启用会话归档和面板。检索是辅助能力，项目名里的 `rag` 沿用自早期版本。
+Python 服务提供无状态 HTTP（默认精简 `core` 工具集，面向通用多客户端）和 stdio（默认完整 `full` 工具集，兼容 DSH 与面板）两种 MCP 传输，使用本地 SQLite 保存结构化状态、现场快照与记忆。
+
+## 核心能力（v0.9.0）
+
+- **三态新鲜度红绿灯**：发布成功（`synced`）时自动锚定当前工作区现场指纹（排除 `HANDOFF.md` 自身）；读取 `handoff_pack` 时实时比对磁盘现状，给出 🟢 最新 / 🔴 已过期（附精炼变动摘要）/ ⚪ 无法比对（跨工作树分叉或老看板，绝不给假绿灯）。
+- **多 Agent 轻量打卡牌**：`work_claim` / `work_release` 支持开工声明负责模块与文件（默认 2 小时自动过期），`checkpoint_put` 成功发布时按 `claim_id` 自动撤卡，版本冲突时提示保留对方验收条目。
+- **防膨胀护栏与工具集分流**：托管看板写入自动控重（旧进展留存历史库），手工看板超长时轻提醒；HTTP 默认 `core` 档位隐藏 DSH 专属工具以降低上下文负担，stdio 默认 `full` 档位完整保留 DSH 体验。
+- **非顶层项目路径映射**：支持通过 `data/project-registry.json` 登记 `_drafts/*` 或子目录项目，按最长路径匹配对应各自的 `HANDOFF.md`。
 
 ## 快速开始
 
@@ -15,8 +22,8 @@ Python 服务提供 stdio 和 HTTP 两种 MCP 传输，使用本地 SQLite 保�
 **Windows PowerShell**
 
 ```powershell
-git clone https://github.com/Fqh22/dsh-rag.git
-cd dsh-rag
+git clone https://github.com/Fqh22/workspace-memory.git
+cd workspace-memory
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -25,8 +32,8 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 **macOS / Linux**
 
 ```bash
-git clone https://github.com/Fqh22/dsh-rag.git
-cd dsh-rag
+git clone https://github.com/Fqh22/workspace-memory.git
+cd workspace-memory
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements.txt
 bash scripts/install.sh

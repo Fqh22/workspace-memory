@@ -36,6 +36,29 @@ from typing import Any, Iterable
 # 粗略换算：中文约 1 token ≈ 1.6 字符；用于预算而不是计费
 CHARS_PER_TOKEN = 1.6
 
+# 托管交接写入侧条目上限：白板只留当下快照，不记流水账（旧历史留在 SQLite superseded 链里）
+CHECKPOINT_LIMITS: dict[str, int] = {
+    "done": 6,
+    "next": 5,
+    "validation": 5,
+    "doing": 4,
+    "files": 10,
+    "open_questions": 5,
+}
+MANUAL_CARD_WARN_CHARS = 4000
+
+
+def trim_checkpoint_meta(meta: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """对合并后的结构化状态执行防膨胀裁剪：列表字段超限时保留最新（尾部）条目。"""
+    out = dict(meta)
+    trimmed: list[str] = []
+    for key, limit in CHECKPOINT_LIMITS.items():
+        val = out.get(key)
+        if isinstance(val, list) and len(val) > limit:
+            out[key] = val[-limit:]
+            trimmed.append(f"{key}({len(val)}→{limit})")
+    return out, trimmed
+
 SECTION_ORDER = ("baseline", "facts", "card", "next")
 BASELINE_HEADER = "## 0 · 基线（稳定）\n"
 CARD_HEADER = "## 2 · 当前状态\n"

@@ -28,17 +28,51 @@ import paths
 PROJECTS_ROOT = paths.PROJECTS_ROOT
 RESERVED = ("工作区", "未归类")
 ALIAS_FILE = paths.REPO_ROOT / "data" / "project-aliases.json"
+REGISTRY_FILE = paths.DATA_ROOT / "project-registry.json"
 
 _CACHE: dict[str, Any] = {"at": 0.0, "dirs": []}
 _TTL = 60.0
 
 
+def registry() -> dict[str, Path]:
+    """显式登记的非顶层项目路径映射：{project_name: resolved_dir}。
+
+    文件位于 `DSH_RAG_DATA/project-registry.json`。路径支持相对 `PROJECTS_ROOT`
+    或绝对路径，均校验必须位于 `PROJECTS_ROOT` 内且为真实目录，防止路径逃逸。
+    """
+    try:
+        raw = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    try:
+        root = PROJECTS_ROOT.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return {}
+    out: dict[str, Path] = {}
+    for k, v in raw.items():
+        name = re.sub(r"\s+", " ", str(k or "").strip())
+        if not name or name in RESERVED or not isinstance(v, str) or not v.strip():
+            continue
+        p = Path(v.strip())
+        candidate = p if p.is_absolute() else (root / p)
+        try:
+            resolved = candidate.resolve(strict=True)
+            resolved.relative_to(root)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if resolved.is_dir():
+            out[name] = resolved
+    return out
+
+
 def scan_dirs(force: bool = False) -> list[str]:
-    """Projects 下的真实项目目录名（排除 _cache 之类的辅助目录）。"""
+    """Projects 下的真实项目目录名（含显式登记的非顶层项目）。"""
     now = time.time()
     if not force and now - _CACHE["at"] < _TTL:
         return _CACHE["dirs"]
-    out: list[str] = []
+    seen: set[str] = set()
     try:
         for p in PROJECTS_ROOT.iterdir():
             if not p.is_dir():
@@ -46,10 +80,11 @@ def scan_dirs(force: bool = False) -> list[str]:
             name = p.name
             if name.startswith(("_", ".")):
                 continue
-            out.append(name)
+            seen.add(name)
     except OSError:
-        out = []
-    out.sort()
+        pass
+    seen.update(registry().keys())
+    out = sorted(seen)
     _CACHE["dirs"] = out
     _CACHE["at"] = now
     return out
@@ -123,8 +158,17 @@ def resolve_known(candidate: str, pool: list[str] | None = None) -> str | None:
 
 
 def project_dir(name: str) -> Path | None:
-    """返回共享根目录下的真实项目目录。"""
-    if name in RESERVED or not name or name.startswith(("_", ".")) or Path(name).name != name:
+    """返回共享根目录下的真实项目目录（显式注册表优先，再查顶层目录）。"""
+    if name in RESERVED or not name:
+        return None
+    reg = registry()
+    if name in reg:
+        return reg[name]
+    low = name.lower()
+    for k, v in reg.items():
+        if k.lower() == low:
+            return v
+    if name.startswith(("_", ".")) or Path(name).name != name:
         return None
     try:
         p = PROJECTS_ROOT.resolve() / name
@@ -134,14 +178,30 @@ def project_dir(name: str) -> Path | None:
 
 
 def project_from_cwd(cwd: str | None) -> str | None:
-    """Resolve an existing working directory inside a real project."""
+    """Resolve an existing working directory inside a real project (longest registered match first)."""
     if not cwd or not Path(cwd).is_absolute():
         return None
     try:
         root = PROJECTS_ROOT.resolve(strict=True)
         directory = Path(cwd).resolve(strict=True)
+        if not directory.is_dir():
+            return None
+        # 先按已登记路径最长前缀匹配
+        best_name: str | None = None
+        best_len = -1
+        for name, reg_dir in registry().items():
+            try:
+                directory.relative_to(reg_dir)
+            except ValueError:
+                continue
+            plen = len(reg_dir.parts)
+            if plen > best_len:
+                best_len = plen
+                best_name = name
+        if best_name is not None:
+            return best_name
         parts = directory.relative_to(root).parts
-        if parts and directory.is_dir() and project_dir(parts[0]) is not None:
+        if parts and project_dir(parts[0]) is not None:
             return parts[0]
     except (OSError, ValueError, RuntimeError):
         return None

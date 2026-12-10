@@ -4,18 +4,19 @@
 
 | 操作 | 工具 | 用途 |
 | --- | --- | --- |
-| 会话开场 | `handoff_pack(project, budget_tokens?, with_meta?)` | 读取分层上下文包、看板版本和续接建议 |
+| 会话开场/复核 | `handoff_pack(project, budget_tokens?, with_meta?, worktree?)` | 读取分层上下文包、看板版本、新鲜度红绿灯（🟢/🔴/⚪）与活跃打卡 |
 | 查看正文 | `handoff_get(project)` | 优先读取项目根的 `HANDOFF.md`，缺失时查看 SQLite 中的旧交接 |
 | 查看结构化状态 | `checkpoint_get(project)` | 查看 SQLite 中的状态字段和归档草稿 |
-| 更新状态 | `checkpoint_put(project, expected_revision?, …)` | 提交目标、下一步、验收、文件和事件指针并发布看板 |
-| 更新正文 | `handoff_put(project, content, expected_revision?, session_id?)` | 保存 Markdown 交接正文并发布看板 |
+| 更新状态 | `checkpoint_put(project, expected_revision?, worktree?, actor?, claim_id?, …)` | 提交状态并发布看板；自动防膨胀裁剪、`synced` 时锚定现场快照并释放 `claim_id` |
+| 更新正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 保存 Markdown 交接正文并发布看板 |
+| 多 Agent 打卡 | `work_claim`、`work_release` | 开工声明负责模块与文件（默认 2 小时 TTL 自动过期），防多 Agent 撞车 |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将归档草稿合并到结构化状态 |
 | 检索 | `recall(query, project?, limit?, kinds?)` | 关键词和可用向量合并排序。会话归属未经核验时，省略项目过滤 |
 | 维护记忆 | `remember`、`memory_update`、`memory_recent`、`memory_stats` | 追加、编辑、查看与统计记忆。编辑会更新全文索引并重新尝试向量化 |
 | 检查与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 检查运行状态、缓存指标，计划清理或手动扫描会话 |
 | 长文档 | `pages_index`、`pages_search` | 按项目列出页面摘要或检索段落 |
 
-工具参数以 MCP 客户端返回的 `tools/list` 为准。DSH 安装器将服务名配置为 `rag`，因此会显示为 `mcp__rag__handoff_pack` 等名称。
+工具参数以 MCP 客户端返回的 `tools/list` 为准。DSH 安装器将服务名配置为 `rag`，因此会显示为 `mcp__rag__handoff_pack` 等名称。HTTP 通用模式默认使用 `core` 工具档位（隐藏 DSH 专属工具以降低上下文开销），stdio 模式默认使用 `full` 档位保留完整 DSH 工具；可通过 `DSH_RAG_TOOL_PROFILE=core|full` 覆盖。非顶层项目路径可在 `data/project-registry.json` 中显式登记。
 
 `validation` 是已执行的检查及结果列表。`files` 每项可含 `path` 和 `why`，已有的路径字符串也可读取。`source_refs` 每项提供 `session_id` 和非负整数 `seq`，需要定位到已知原文事件。归档草稿可以带来自写入事件的指针，确认后再采纳。
 

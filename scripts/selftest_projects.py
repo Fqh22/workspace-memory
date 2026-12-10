@@ -185,6 +185,39 @@ def main(s: Store) -> int:
 
     check("发布失败保留原看板和草稿，当前版本可安全重试", retry_failed_publish)
 
+    print("== 显式项目路径注册表 ==")
+
+    def test_project_registry():
+        import json
+
+        (FIXTURE_ROOT / "_drafts" / "network-proxy").mkdir(parents=True, exist_ok=True)
+        (FIXTURE_ROOT / "art-studio" / "video" / "gardenia-greenfield").mkdir(parents=True, exist_ok=True)
+        (tmp / "outside-dir").mkdir(parents=True, exist_ok=True)
+        reg_file = tmp / "project-registry.json"
+        reg_file.write_text(json.dumps({
+            "network-proxy": "_drafts/network-proxy",
+            "gardenia-greenfield": "art-studio/video/gardenia-greenfield",
+            "escape-bad": "../outside-dir",
+        }, ensure_ascii=False), encoding="utf-8")
+
+        reg = P.registry()
+        assert "network-proxy" in reg, f"未加载 _drafts/network-proxy: {reg}"
+        assert "gardenia-greenfield" in reg, f"未加载子目录项目: {reg}"
+        assert "escape-bad" not in reg, f"逃逸路径不应被允许: {reg}"
+        assert P.project_dir("network-proxy") == (FIXTURE_ROOT / "_drafts" / "network-proxy").resolve()
+        assert P.project_dir("gardenia-greenfield") == (FIXTURE_ROOT / "art-studio" / "video" / "gardenia-greenfield").resolve()
+        assert "network-proxy" in P.scan_dirs(force=True)
+        assert P.handoff_path("network-proxy") == (FIXTURE_ROOT / "_drafts" / "network-proxy").resolve() / "HANDOFF.md"
+
+        # 最长路径匹配：art-studio/video/gardenia-greenfield 优先于顶层 art-studio
+        nested_sub = FIXTURE_ROOT / "art-studio" / "video" / "gardenia-greenfield" / "tools"
+        nested_sub.mkdir(parents=True, exist_ok=True)
+        assert P.project_from_cwd(str(nested_sub)) == "gardenia-greenfield", P.project_from_cwd(str(nested_sub))
+        assert P.project_from_cwd(str(FIXTURE_ROOT / "art-studio")) == "art-studio"
+        assert P.project_from_cwd(str(FIXTURE_ROOT / "_drafts" / "network-proxy")) == "network-proxy"
+
+    check("项目路径注册表支持非顶层目录、最长路径匹配与防逃逸", test_project_registry)
+
     print()
     print("结果:", "全部通过" if failed == 0 else f"{failed} 项失败")
     return 0 if failed == 0 else 1

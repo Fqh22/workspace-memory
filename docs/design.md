@@ -7,8 +7,9 @@
 | `src/server.py` | 共用工具分派的 stdio 和无状态 HTTP MCP 服务 |
 | `src/cli.py` | 本地命令行、离线看板发布，以及面板调用入口 |
 | `src/store.py`、`src/schema.py` | SQLite 存储、结构版本、检索和记忆生命周期 |
-| `src/projects.py` | 项目名解析、交接路径、版本检查与文件锁 |
-| `src/card.py` | 渲染结构化状态与分层上下文包 |
+| `src/projects.py` | 项目名解析、非顶层路径注册表（`data/project-registry.json`）、交接路径、版本检查与文件锁 |
+| `src/freshness.py` | 工作区现场指纹采集、三态新鲜度红绿灯（fresh / stale / unknown）与尾部渲染 |
+| `src/card.py` | 渲染结构化状态、写入防膨胀裁剪与分层上下文包 |
 | `src/archive.py`、`scripts/watch_archive.py` | 提取 DSH 会话摘要和交接草稿，按需或定期归档 |
 | `plugin/` | 可选 DSH 面板与开场指针 |
 
@@ -33,6 +34,8 @@ DSH 会话归档当前可能从内容推断 `project`。自动开场提示和恢
 | `vectors` | 按模型记录记忆向量 |
 | `memories_fts` | 全文索引，中文采用 bigram |
 | `pages`、`chunks` | 长文档目录项与检索段落 |
+| `handoff_snapshots` | 已发布版本（`project + revision`）对应的现场指纹快照（v7 新增） |
+| `work_claims` | 多 Agent 在途声明与 TTL 过期控制（v7 新增） |
 
 记忆状态包括 `active`（当前生效）、`superseded`（已被新记录替代）、`draft`（待确认）、`archived`（软归档）。交接和 checkpoint 可保留旧版本以便追溯。
 

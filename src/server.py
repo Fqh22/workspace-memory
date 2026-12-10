@@ -25,8 +25,61 @@ import projects as projects_mod
 from store import DB_PATH, Store
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "0.8.1"
+SERVER_VERSION = "0.9.0"
 DEFAULT_PROTOCOL = "2025-06-18"
+CORE_TOOL_NAMES = frozenset({
+    "handoff_pack",
+    "handoff_get",
+    "handoff_put",
+    "checkpoint_get",
+    "checkpoint_put",
+    "work_claim",
+    "work_release",
+    "recall",
+    "remember",
+    "memory_update",
+    "memory_recent",
+    "memory_stats",
+    "doctor",
+})
+ACTIVE_TOOL_PROFILE = "full"
+
+
+def resolve_tool_profile(transport: str) -> str:
+    """按传输模式或环境变量决定工具集档位：HTTP 默认 core，stdio 默认 full。"""
+    raw = (os.environ.get("DSH_RAG_TOOL_PROFILE") or "").strip().lower()
+    if raw in ("core", "full"):
+        return raw
+    return "core" if transport == "http" else "full"
+
+
+def _visible_tools() -> list[dict[str, Any]]:
+    if ACTIVE_TOOL_PROFILE == "core":
+        return [t for t in TOOLS if t.get("name") in CORE_TOOL_NAMES]
+    return TOOLS
+
+
+def _resolve_worktree_dir(project: str, worktree: str | None) -> Path | None:
+    if worktree and isinstance(worktree, str) and worktree.strip():
+        p = Path(worktree.strip())
+        if p.is_absolute() and p.is_dir():
+            try:
+                return p.resolve(strict=True)
+            except (OSError, RuntimeError):
+                return None
+    return projects_mod.project_dir(project)
+
+
+def _tracked_files_from_cp(cp_meta: dict[str, Any] | None) -> list[str]:
+    if not isinstance(cp_meta, dict):
+        return []
+    out: list[str] = []
+    for item in (cp_meta.get("files") or []):
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
+            out.append(item["path"].strip())
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
 HANDOFF_REVISION_SCHEMA = {
     "type": "string",
     "description": "已有托管看板时必填，使用刚读到的 expected_revision",
@@ -376,6 +429,17 @@ def tool_handoff_put(args: dict[str, Any]) -> dict[str, Any]:
         mid = store.put_handoff(  # type: ignore[union-attr]
             project, content, args.get("session_id"), expected_revision=revision, publication=publication,
         )
+    if publication.get("status") == "synced":
+        try:
+            import freshness as freshness_mod
+
+            _, new_rev = store.published_handoff(project)  # type: ignore[union-attr]
+            target_dir = _resolve_worktree_dir(project, args.get("worktree"))
+            if target_dir is not None and new_rev and new_rev != projects_mod.MISSING_REVISION:
+                snap = freshness_mod.capture_snapshot(target_dir, actor=str(args.get("actor") or ""))
+                store.save_snapshot(project, new_rev, snap)  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            log("handoff_put 保存现场快照失败:\n" + traceback.format_exc())
     try:
         import embed as embed_mod
 
@@ -463,6 +527,10 @@ TOOLS.extend([
                     "type": "boolean",
                     "description": "是否在事实里带 id/类型（默认关闭，保持字节稳定）",
                 },
+                "worktree": {
+                    "type": "string",
+                    "description": "可选：调用方当前工作目录/工作树绝对路径，用于多工作树红绿灯比对",
+                },
             },
             "required": ["project"],
         },
@@ -501,6 +569,9 @@ TOOLS.extend([
                     },
                 },
                 "session_id": {"type": "string"},
+                "worktree": {"type": "string", "description": "可选：当前工作树绝对路径，用于锚定现场快照"},
+                "actor": {"type": "string", "description": "可选：写入者标识（如 codex / antigravity / grok）"},
+                "claim_id": {"type": "string", "description": "可选：发布 synced 后自动释放的在途声明 ID"},
                 "source_refs": {
                     "type": "array",
                     "description": "从会话原文核对过的事件指针",
@@ -512,6 +583,37 @@ TOOLS.extend([
                 },
             },
             "required": ["project"],
+        },
+    },
+    {
+        "name": "work_claim",
+        "description": (
+            "多 Agent 协作开工打卡：声明自己正在处理项目的哪块工作，避免与其他 Agent 撞车。"
+            "默认 2 小时后自动过期，收尾时传 claim_id 给 checkpoint_put 可自动撤卡。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "项目名"},
+                "actor": {"type": "string", "description": "代理标识（如 codex / antigravity / grok / workbuddy）"},
+                "focus": {"type": "string", "description": "简短说明正在做什么"},
+                "files": {"type": "array", "items": {"type": "string"}, "description": "预计涉及的文件或模块"},
+                "worktree": {"type": "string", "description": "可选：当前工作树绝对路径"},
+                "ttl_minutes": {"type": "integer", "description": "有效期（分钟），默认 120"},
+            },
+            "required": ["project", "actor", "focus"],
+        },
+    },
+    {
+        "name": "work_release",
+        "description": "主动撤销一条或多条在途工作声明（按 claim_id，或按 project + actor）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "claim_id": {"type": "string", "description": "要释放的声明 ID"},
+                "project": {"type": "string", "description": "可选：按项目释放"},
+                "actor": {"type": "string", "description": "可选：配合 project 按代理释放"},
+            },
         },
     },
     {
@@ -607,6 +709,29 @@ def tool_handoff_pack(args: dict[str, Any]) -> dict[str, Any]:
         tail.append(f"交接版本（expected_revision）: {pack['handoffRevision']}")
     if not pack["hasHandoff"] and not pack["checkpoint"]:
         tail.append("（这个项目还没有交接卡；先干活，收尾时用 checkpoint_put 写一份）")
+
+    # 多 Agent 新鲜度红绿灯、在途打卡牌与手工白板发胖提醒（固定放尾部，不污染缓存前缀）
+    try:
+        import freshness as freshness_mod
+
+        rev = pack.get("handoffRevision") or ""
+        saved_snap = store.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None  # type: ignore[union-attr]
+        target_dir = _resolve_worktree_dir(project, args.get("worktree"))
+        tracked = _tracked_files_from_cp(pack.get("checkpoint"))
+        fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
+        claims = store.active_claims(project, limit=3)  # type: ignore[union-attr]
+        manual_chars = 0
+        pub_text, _ = store.published_handoff(project)  # type: ignore[union-attr]
+        if pub_text is not None and pub_text.split("\n", 1)[0].strip() != projects_mod.HANDOFF_MARKER:
+            manual_chars = len(pub_text)
+        tail.extend(freshness_mod.format_tail(
+            fresh, claims,
+            manual_bloat_chars=manual_chars,
+            manual_warn_threshold=card_mod.MANUAL_CARD_WARN_CHARS,
+        ))
+    except Exception:  # noqa: BLE001
+        log("handoff_pack 计算新鲜度失败:\n" + traceback.format_exc())
+
     body = pack["text"] + "\n".join(tail)
     # 落一份给 census 做**运行态**审计：它读的是这个进程真实组装的产物，
     # 不是「本地 import 新代码」的模拟结果。
@@ -629,15 +754,77 @@ def tool_checkpoint_put(args: dict[str, Any]) -> dict[str, Any]:
         return _err("至少要提交一个结构化状态字段")
 
     publication: dict[str, str] = {}
+    trim_report: list[str] = []
     with store.handoff_update(project, args.get("expected_revision")) as (revision, file_only):  # type: ignore[union-attr]
         mid, created, card_text = store.checkpoint_put(  # type: ignore[union-attr]
             project, patch, session_id=args.get("session_id"), expected_revision=revision,
-            publication=publication, reset_fields=file_only,
+            publication=publication, reset_fields=file_only, trim_report=trim_report,
         )
+    released = 0
+    if publication.get("status") == "synced":
+        try:
+            import freshness as freshness_mod
+
+            _, new_rev = store.published_handoff(project)  # type: ignore[union-attr]
+            target_dir = _resolve_worktree_dir(project, args.get("worktree"))
+            if target_dir is not None and new_rev and new_rev != projects_mod.MISSING_REVISION:
+                cp_obj = store.get_checkpoint(project)  # type: ignore[union-attr]
+                tracked = _tracked_files_from_cp(cp_obj.meta if cp_obj else None)
+                snap = freshness_mod.capture_snapshot(
+                    target_dir, tracked_files=tracked, actor=str(args.get("actor") or ""),
+                )
+                store.save_snapshot(project, new_rev, snap)  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            log("checkpoint_put 保存现场快照失败:\n" + traceback.format_exc())
+        claim_id = str(args.get("claim_id") or "").strip()
+        if claim_id:
+            released = store.release_work(claim_id=claim_id)  # type: ignore[union-attr]
+
+    extras: list[str] = []
+    if trim_report:
+        extras.append("已防膨胀精简：" + "、".join(trim_report))
+    if released:
+        extras.append(f"已自动释放打卡 {args.get('claim_id')}")
+    extra_s = f"（{'；'.join(extras)}）" if extras else ""
     return _publish_result(
         f"项目「{project}」状态已{'新建' if created else '更新'}（checkpoint id={mid}），"
-        f"交接卡已重渲染（{len(card_text)} 字）。", publication,
+        f"交接卡已重渲染（{len(card_text)} 字）{extra_s}。", publication,
     )
+
+
+def tool_work_claim(args: dict[str, Any]) -> dict[str, Any]:
+    project = (args.get("project") or "").strip()
+    actor = (args.get("actor") or "").strip()
+    focus = (args.get("focus") or "").strip()
+    if not project or not actor or not focus:
+        return _err("project、actor、focus 均为必填")
+    try:
+        ttl = int(args.get("ttl_minutes") if args.get("ttl_minutes") is not None else 120)
+    except (TypeError, ValueError):
+        ttl = 120
+    files = args.get("files") if isinstance(args.get("files"), list) else None
+    claim = store.claim_work(  # type: ignore[union-attr]
+        project, actor, focus, files=files, worktree=args.get("worktree"), ttl_minutes=ttl,
+    )
+    return {
+        **_ok(
+            f"已登记在途声明 {claim['claim_id']}：[{claim['actor']}] {claim['focus']} "
+            f"（项目 {claim['project']}，有效期至 {claim['expires_at']}）"
+        ),
+        "structuredContent": {"claim": claim},
+    }
+
+
+def tool_work_release(args: dict[str, Any]) -> dict[str, Any]:
+    n = store.release_work(  # type: ignore[union-attr]
+        claim_id=args.get("claim_id"),
+        project=args.get("project"),
+        actor=args.get("actor"),
+    )
+    return {
+        **_ok(f"已释放 {n} 条在途声明。"),
+        "structuredContent": {"released": n},
+    }
 
 
 def tool_checkpoint_get(args: dict[str, Any]) -> dict[str, Any]:
@@ -793,6 +980,8 @@ HANDLERS = {
     "checkpoint_put": tool_checkpoint_put,
     "checkpoint_get": tool_checkpoint_get,
     "checkpoint_promote": tool_checkpoint_promote,
+    "work_claim": tool_work_claim,
+    "work_release": tool_work_release,
     "memory_update": tool_memory_update,
     "memory_recent": tool_memory_recent,
     "memory_stats": tool_memory_stats,
@@ -829,11 +1018,11 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "跨平台工作区记忆与交接服务。开场先调 handoff_pack(project) 或 handoff_get(project) "
-                    "读取当前项目状态；需要历史决策或背景时调 recall(query, project)；"
-                    "有值得长期保留的决策/约束时调 remember；"
-                    "交付收尾时调 checkpoint_put 写入已确认状态。已有看板时，请提交最近读取的 expected_revision，"
-                    "并检查文件同步结果。"
+                    "跨平台工作区记忆与多 Agent 协作交接服务。开场、准备动手改文件前及中断恢复时，"
+                    "调用 handoff_pack(project, worktree?) 核对交接新鲜度红绿灯与在途声明；"
+                    "准备修改核心代码前可调 work_claim 打卡防撞车；"
+                    "交付收尾时调 checkpoint_put 写入已确认状态（附 expected_revision、worktree、actor 与 claim_id）。"
+                    "如遇版本冲突，请重读看板并合并保留对方刚提交的 validation / done 条目后再提交。"
                 ),
             },
         }
@@ -845,11 +1034,14 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
 
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": _visible_tools()}}
 
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
+        if ACTIVE_TOOL_PROFILE == "core" and name not in CORE_TOOL_NAMES:
+            return {"jsonrpc": "2.0", "id": rid,
+                    "error": {"code": -32601, "message": f"工具在当前模式({ACTIVE_TOOL_PROFILE})未启用: {name}"}}
         handler = HANDLERS.get(name)
         if handler is None:
             return {"jsonrpc": "2.0", "id": rid,
@@ -857,7 +1049,24 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         try:
             result = handler(args)
         except projects_mod.HandoffConflict as exc:
-            result = {**_err(str(exc)), "structuredContent": {"publication": {"status": "conflict"}}}
+            cur_rev = ""
+            proj = str(args.get("project") or "").strip()
+            if proj and store is not None:
+                try:
+                    _, cur_rev = store.published_handoff(proj)
+                except Exception:  # noqa: BLE001
+                    cur_rev = ""
+            hint = (
+                f"{exc}\n冲突合并提示：请先重读看板（当前 expected_revision={cur_rev or '请重读'}），"
+                "务必合并保留另一位 Agent 刚写入的 validation / done 条目，不要整段覆盖后重试。"
+            )
+            result = {
+                **_err(hint),
+                "structuredContent": {
+                    "publication": {"status": "conflict", "current_revision": cur_rev},
+                    "merge_fields": ["validation", "done", "next", "files"],
+                },
+            }
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
             result = _err(f"工具执行失败: {type(exc).__name__}: {exc}")
@@ -915,6 +1124,7 @@ def serve_http(host: str, port: int) -> None:
                     "ok": True,
                     "server": SERVER_NAME,
                     "version": SERVER_VERSION,
+                    "profile": ACTIVE_TOOL_PROFILE,
                     "db": str(DB_PATH),
                 })
                 return
@@ -1033,7 +1243,7 @@ def _http_addr(argv: list[str]) -> str | None:
 
 
 def main() -> None:
-    global store
+    global store, ACTIVE_TOOL_PROFILE
     import os
 
     log(f"process start pid={os.getpid()} cwd={os.getcwd()}")
@@ -1050,6 +1260,7 @@ def main() -> None:
 
     addr = _http_addr(sys.argv[1:])
     if addr:
+        ACTIVE_TOOL_PROFILE = resolve_tool_profile("http")
         host, _, port_s = addr.rpartition(":")
         try:
             port = int(port_s)
@@ -1061,6 +1272,8 @@ def main() -> None:
             log(f"警告：HTTP 绑定到非回环地址 {host}，传输层没有鉴权，建议自己套反向代理")
         serve_http(host, port)
         return
+
+    ACTIVE_TOOL_PROFILE = resolve_tool_profile("stdio")
 
     for line in sys.stdin:
         line = line.strip()
