@@ -73,10 +73,11 @@ def test_v5_to_v6() -> None:
     con.commit()
     con.close()
 
+    import schema as schema_mod
     from store import Store
 
     s = Store(db)
-    check("版本升到 6", s.migration["to"] == 6, str(s.migration))
+    check("版本升到当前版本", s.migration["to"] == schema_mod.SCHEMA_VERSION, str(s.migration))
     cols = [r[1] for r in s._conn.execute("PRAGMA table_info(memories)")]
     check("新增 use_count", "use_count" in cols)
     check("旧数据保留", s.stats()["total"] == 1)
