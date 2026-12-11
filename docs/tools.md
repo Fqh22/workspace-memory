@@ -4,10 +4,10 @@
 
 | 操作 | 工具 | 用途 |
 | --- | --- | --- |
-| 会话开场/复核 | `handoff_pack(project, budget_tokens?, with_meta?, worktree?)` | 读取分层上下文包、看板版本、新鲜度红绿灯（🟢/🔴/⚪）与活跃打卡 |
-| 查看正文 | `handoff_get(project)` | 优先读取项目根的 `HANDOFF.md`，缺失时查看 SQLite 中的旧交接 |
+| 会话开场/复核 | `handoff_pack(project?, budget_tokens?, with_meta?, worktree?)` | 读取分层上下文包、看板版本、新鲜度红绿灯（🟢/🔴/⚪）与活跃打卡；省略 `project` 时可按 `worktree` 自动反推项目 |
+| 查看正文 | `handoff_get(project?, worktree?)` | 优先读取项目根的 `HANDOFF.md`，缺失时查看 SQLite 中的旧交接 |
 | 查看结构化状态 | `checkpoint_get(project)` | 查看 SQLite 中的状态字段和归档草稿 |
-| 更新状态 | `checkpoint_put(project, expected_revision?, worktree?, actor?, claim_id?, …)` | 提交状态并发布看板；自动防膨胀裁剪、`synced` 时锚定现场快照并释放 `claim_id` |
+| 更新状态 | `checkpoint_put(project?, expected_revision?, worktree?, actor?, claim_id?, append?, …)` | 提交状态并发布看板；`append=true` 支持增量去重追加列表，自动防膨胀裁剪、`synced` 时锚定现场快照并释放 `claim_id` |
 | 更新正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 保存 Markdown 交接正文并发布看板 |
 | 多 Agent 打卡 | `work_claim`、`work_release` | 开工声明负责模块与文件（默认 2 小时 TTL 自动过期），防多 Agent 撞车 |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将归档草稿合并到结构化状态 |

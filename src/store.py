@@ -366,6 +366,47 @@ class Store:
             publication.update(status=status, detail=detail)
         return mid
 
+    @staticmethod
+    def _append_list_items(key: str, existing: list[Any], incoming: list[Any]) -> list[Any]:
+        """增量追加列表条目并去重：files 按 path 更新，source_refs 按 (session_id, seq) 去重，其余按文本去重。"""
+        out = list(existing)
+        if key == "files":
+            idx_by_path: dict[str, int] = {}
+            for i, it in enumerate(out):
+                p = (it.get("path") if isinstance(it, dict) else str(it)).strip()
+                if p:
+                    idx_by_path[p] = i
+            for it in incoming:
+                p = (it.get("path") if isinstance(it, dict) else str(it)).strip()
+                if not p:
+                    continue
+                if p in idx_by_path:
+                    out[idx_by_path[p]] = it
+                else:
+                    idx_by_path[p] = len(out)
+                    out.append(it)
+            return out
+        if key == "source_refs":
+            seen_refs = {
+                (r.get("session_id"), r.get("seq"))
+                for r in out if isinstance(r, dict)
+            }
+            for it in incoming:
+                if not isinstance(it, dict):
+                    continue
+                rk = (it.get("session_id"), it.get("seq"))
+                if rk not in seen_refs:
+                    seen_refs.add(rk)
+                    out.append(it)
+            return out
+        seen = {str(x).strip() for x in out if str(x).strip()}
+        for it in incoming:
+            s = str(it).strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(it)
+        return out
+
     # ------------------------------------------------------------- checkpoint
     def get_checkpoint(self, project: str) -> Memory | None:
         project = self.normalize_project(project)
@@ -390,6 +431,7 @@ class Store:
         publication: dict[str, str] | None = None,
         reset_fields: bool = False,
         trim_report: list[str] | None = None,
+        append: bool = False,
     ) -> tuple[int, bool, str]:
         """写入/合并结构化状态。
 
@@ -414,7 +456,11 @@ class Store:
         for key in ("done", "doing", "next", "decisions", "pitfalls", "open_questions", "files",
                     "validation", "source_refs"):
             if key in patch and patch[key] is not None:
-                meta[key] = list(patch[key])
+                incoming = list(patch[key])
+                if append and isinstance(meta.get(key), list):
+                    meta[key] = self._append_list_items(key, meta[key], incoming)
+                else:
+                    meta[key] = incoming
         ts = now_iso()
         meta["updated_at"] = ts
         meta, trimmed_fields = card_mod.trim_checkpoint_meta(meta)

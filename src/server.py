@@ -25,7 +25,7 @@ import projects as projects_mod
 from store import DB_PATH, Store
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "0.9.0"
+SERVER_VERSION = "0.9.1"
 DEFAULT_PROTOCOL = "2025-06-18"
 CORE_TOOL_NAMES = frozenset({
     "handoff_pack",
@@ -68,6 +68,19 @@ def _resolve_worktree_dir(project: str, worktree: str | None) -> Path | None:
             except (OSError, RuntimeError):
                 return None
     return projects_mod.project_dir(project)
+
+
+def _resolve_project_arg(args: dict[str, Any]) -> str:
+    """优先取显式 project；未传时尝试按 worktree 目录自动反推已登记/顶层项目名。"""
+    project = (args.get("project") or "").strip()
+    if project:
+        return project
+    wt = (args.get("worktree") or "").strip()
+    if wt:
+        detected = projects_mod.project_from_cwd(wt)
+        if detected:
+            return detected
+    return ""
 
 
 def _tracked_files_from_cp(cp_meta: dict[str, Any] | None) -> list[str]:
@@ -382,10 +395,10 @@ def tool_remember(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_handoff_get(args: dict[str, Any]) -> dict[str, Any]:
-    project = (args.get("project") or "").strip()
+    project = _resolve_project_arg(args)
     if not project:
         projects = [p["project"] for p in store.projects()]  # type: ignore[union-attr]
-        return _err(f"缺少 project。已有项目：{', '.join(projects) or '（空）'}")
+        return _err(f"缺少 project（也可传 worktree 自动识别）。已有项目：{', '.join(projects) or '（空）'}")
     published, revision = store.published_handoff(project)  # type: ignore[union-attr]
     if published is not None:
         return {
@@ -521,7 +534,7 @@ TOOLS.extend([
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名"},
+                "project": {"type": "string", "description": "项目名（省略时可传 worktree 自动识别）"},
                 "budget_tokens": {"type": "integer", "description": "预算 token，默认 3000"},
                 "with_meta": {
                     "type": "boolean",
@@ -529,10 +542,9 @@ TOOLS.extend([
                 },
                 "worktree": {
                     "type": "string",
-                    "description": "可选：调用方当前工作目录/工作树绝对路径，用于多工作树红绿灯比对",
+                    "description": "可选：调用方当前工作目录/工作树绝对路径，用于自动识别项目与多工作树红绿灯比对",
                 },
             },
-            "required": ["project"],
         },
     },
     {
@@ -569,9 +581,13 @@ TOOLS.extend([
                     },
                 },
                 "session_id": {"type": "string"},
-                "worktree": {"type": "string", "description": "可选：当前工作树绝对路径，用于锚定现场快照"},
+                "worktree": {"type": "string", "description": "可选：当前工作树绝对路径，用于自动识别项目与锚定现场快照"},
                 "actor": {"type": "string", "description": "可选：写入者标识（如 codex / antigravity / grok）"},
                 "claim_id": {"type": "string", "description": "可选：发布 synced 后自动释放的在途声明 ID"},
+                "append": {
+                    "type": "boolean",
+                    "description": "增量追加模式（默认 false）：为 true 时将传入的 done/validation/next/files 等列表去重追加到现有条目后，不覆盖另一位 Agent 的成果",
+                },
                 "source_refs": {
                     "type": "array",
                     "description": "从会话原文核对过的事件指针",
@@ -582,7 +598,7 @@ TOOLS.extend([
                     },
                 },
             },
-            "required": ["project"],
+            "required": [],
         },
     },
     {
@@ -594,14 +610,14 @@ TOOLS.extend([
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名"},
+                "project": {"type": "string", "description": "项目名（省略时可传 worktree 自动识别）"},
                 "actor": {"type": "string", "description": "代理标识（如 codex / antigravity / grok / workbuddy）"},
                 "focus": {"type": "string", "description": "简短说明正在做什么"},
                 "files": {"type": "array", "items": {"type": "string"}, "description": "预计涉及的文件或模块"},
                 "worktree": {"type": "string", "description": "可选：当前工作树绝对路径"},
                 "ttl_minutes": {"type": "integer", "description": "有效期（分钟），默认 120"},
             },
-            "required": ["project", "actor", "focus"],
+            "required": ["actor", "focus"],
         },
     },
     {
@@ -679,9 +695,9 @@ TOOLS.extend([
 
 
 def tool_handoff_pack(args: dict[str, Any]) -> dict[str, Any]:
-    project = (args.get("project") or "").strip()
+    project = _resolve_project_arg(args)
     if not project:
-        return _err("缺少 project")
+        return _err("缺少 project（也可传 worktree 绝对路径自动识别）")
     try:
         budget = int(args.get("budget_tokens") or 3000)
     except (TypeError, ValueError):
@@ -743,9 +759,9 @@ def tool_handoff_pack(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_checkpoint_put(args: dict[str, Any]) -> dict[str, Any]:
-    project = (args.get("project") or "").strip()
+    project = _resolve_project_arg(args)
     if not project:
-        return _err("缺少 project")
+        return _err("缺少 project（也可传 worktree 绝对路径自动识别）")
     patch: dict[str, Any] = {}
     for key in ("baseline", "goal", "done", "doing", "next", "open_questions", "files", "validation", "source_refs"):
         if key in args and args[key] is not None:
@@ -759,6 +775,7 @@ def tool_checkpoint_put(args: dict[str, Any]) -> dict[str, Any]:
         mid, created, card_text = store.checkpoint_put(  # type: ignore[union-attr]
             project, patch, session_id=args.get("session_id"), expected_revision=revision,
             publication=publication, reset_fields=file_only, trim_report=trim_report,
+            append=bool(args.get("append")),
         )
     released = 0
     if publication.get("status") == "synced":
@@ -793,11 +810,11 @@ def tool_checkpoint_put(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_work_claim(args: dict[str, Any]) -> dict[str, Any]:
-    project = (args.get("project") or "").strip()
+    project = _resolve_project_arg(args)
     actor = (args.get("actor") or "").strip()
     focus = (args.get("focus") or "").strip()
     if not project or not actor or not focus:
-        return _err("project、actor、focus 均为必填")
+        return _err("project（或可识别项目的 worktree）、actor、focus 均为必填")
     try:
         ttl = int(args.get("ttl_minutes") if args.get("ttl_minutes") is not None else 120)
     except (TypeError, ValueError):

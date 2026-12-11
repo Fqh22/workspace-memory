@@ -301,7 +301,25 @@ def main() -> int:
             assert "Codex: 单元测试通过" in final_text and "Antigravity: 集成测试通过" in final_text
             assert "交接新鲜度：🟢 最新" in final_text
 
-    check("HTTP core / stdio full 分流、schema 净减负、双 Agent 接力与冲突保留打卡", t_mcp_profile_and_relay)
+            # 3. 增量追加模式 (append=True) + 按 worktree 自动反推项目名（不传 project）
+            _, rev2 = srv.store.published_handoff("relay-proj")
+            put3 = srv.tool_checkpoint_put({
+                "worktree": str(relay_repo),
+                "expected_revision": rev2,
+                "append": True,
+                "done": ["初始化", "Grok 独立复核完成"],
+                "validation": ["Grok: 边界检查通过"],
+                "files": [{"path": "main.py", "why": "入口（已复核）"}, {"path": "extra.py", "why": "新增"}],
+                "actor": "grok",
+            })
+            assert put3["structuredContent"]["publication"]["status"] == "synced", put3
+            # 只传 worktree 自动识别项目
+            auto_pack = srv.tool_handoff_pack({"worktree": str(relay_repo)})["content"][0]["text"]
+            assert "Codex: 单元测试通过" in auto_pack and "Antigravity: 集成测试通过" in auto_pack and "Grok: 边界检查通过" in auto_pack, auto_pack
+            assert "Grok 独立复核完成" in auto_pack and "extra.py" in auto_pack, auto_pack
+            assert auto_pack.count("- 初始化") == 1, "append 模式应去重，不重复写入相同条目"
+
+    check("HTTP core / stdio full 分流、schema 净减负、双 Agent 接力、增量追加与目录自动识别", t_mcp_profile_and_relay)
 
     print()
     print("结果:", "全部通过" if failed == 0 else f"{failed} 项失败")
