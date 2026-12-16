@@ -24,7 +24,17 @@ SRC = ROOT / "src"
 
 # 通用引擎的地基：期望它们零内部依赖
 # embed 不在这里：它依赖 platform_info（读密钥），属于「基础设施」而非最底层。
-CORE = ("paths", "schema", "card", "platform_info", "engine")
+CORE = (
+    "paths",
+    "schema",
+    "card",
+    "platform_info",
+    "engine",
+    "mcp_schemas",
+    "transport_http",
+    "store_collab",
+    "merge",
+)
 
 # 已知的越界依赖：(from, to) -> 为什么留着、什么时候修
 # 目前是空的——P2 把 store→pages 收掉之后，边界是干净的。

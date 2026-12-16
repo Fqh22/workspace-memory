@@ -4,9 +4,10 @@
 
 | 组件 | 职责 |
 | --- | --- |
-| `src/server.py` | 共用工具分派的 stdio 和无状态 HTTP MCP 服务 |
-| `src/cli.py` | 本地命令行、离线看板发布，以及面板调用入口 |
-| `src/store.py`、`src/schema.py` | SQLite 存储、结构版本、检索和记忆生命周期 |
+| `src/server.py`、`src/mcp_schemas.py`、`src/mcp_tools.py`、`src/transport_http.py` | 协议分发、纯声明式工具清单、业务处理器与无状态 HTTP 传输（分层解耦） |
+| `src/cli.py`、`scripts/hooks/git-post-commit.py` | 本地命令行、离线看板发布、`status` 轻量 Hook 与面板调用入口 |
+| `src/store.py`、`src/store_search.py`、`src/store_handoff.py`、`src/store_collab.py`、`src/schema.py` | SQLite 核心存储、混合/路径检索、交接发布、协作打卡与结构版本管理 |
+| `src/merge.py` | 纯标准库字段级三路自动合并引擎（零内部依赖） |
 | `src/projects.py` | 项目名解析、非顶层路径注册表（`data/project-registry.json`）、交接路径、版本检查与文件锁 |
 | `src/freshness.py` | 工作区现场指纹采集、三态新鲜度红绿灯（fresh / stale / unknown）与尾部渲染 |
 | `src/card.py` | 渲染结构化状态、写入防膨胀裁剪与分层上下文包 |

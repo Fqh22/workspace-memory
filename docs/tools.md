@@ -7,12 +7,12 @@
 | 会话开场/复核 | `handoff_pack(project?, budget_tokens?, with_meta?, worktree?)` | 读取分层上下文包、看板版本、新鲜度红绿灯（🟢/🔴/⚪）与活跃打卡；省略 `project` 时可按 `worktree` 自动反推项目 |
 | 查看正文 | `handoff_get(project?, worktree?)` | 优先读取项目根的 `HANDOFF.md`，缺失时查看 SQLite 中的旧交接 |
 | 查看结构化状态 | `checkpoint_get(project)` | 查看 SQLite 中的状态字段和归档草稿 |
-| 更新状态 | `checkpoint_put(project?, expected_revision?, worktree?, actor?, claim_id?, append?, …)` | 提交状态并发布看板；`append=true` 支持增量去重追加列表，自动防膨胀裁剪、`synced` 时锚定现场快照并释放 `claim_id` |
+| 更新状态 | `checkpoint_put(project?, expected_revision?, worktree?, actor?, claim_id?, append?, …)` | 提交状态并发布看板；`append=true` 支持增量去重追加列表，并发写非重叠字段时自动三路合并，自动防膨胀裁剪、`synced` 时锚定现场快照并释放 `claim_id` |
 | 更新正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 保存 Markdown 交接正文并发布看板 |
 | 多 Agent 打卡 | `work_claim`、`work_release` | 开工声明负责模块与文件（默认 2 小时 TTL 自动过期），防多 Agent 撞车 |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将归档草稿合并到结构化状态 |
-| 检索 | `recall(query, project?, limit?, kinds?)` | 关键词和可用向量合并排序。会话归属未经核验时，省略项目过滤 |
-| 维护记忆 | `remember`、`memory_update`、`memory_recent`、`memory_stats` | 追加、编辑、查看与统计记忆。编辑会更新全文索引并重新尝试向量化 |
+| 检索 | `recall(query, project?, path?, limit?, kinds?)` | 关键词、可用向量与代码路径绑定合并排序；传 `path` 时可零向量精准召回关联决策 |
+| 维护记忆 | `remember(project, kind, title, content, paths?)`、`memory_update`、`memory_recent`、`memory_stats` | 追加（支持 `paths` 绑定代码路径）、编辑、查看与统计记忆 |
 | 检查与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 检查运行状态、缓存指标，计划清理或手动扫描会话 |
 | 长文档 | `pages_index`、`pages_search` | 按项目列出页面摘要或检索段落 |
 

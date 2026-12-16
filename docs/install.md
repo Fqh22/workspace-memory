@@ -33,13 +33,26 @@
 
 重启 DSH，确认工具列表出现 `mcp__rag__handoff_pack`。DSH 的 stdio 子进程使用 MCP 条目的 `config.env`。如果配置桥过滤 `DSH_*` 环境变量，可通过自有启动脚本为 Python 进程传递这些设置。其他支持 stdio 的 MCP 客户端也可用同一解释器和 `src/server.py`，环境变量按客户端的配置格式传入。
 
-## HTTP 接入
+## HTTP 接入与轻量 Hook（推荐多客户端共用）
 
-```text
+核心交接、MCP 与 FTS5/路径检索均为纯 Python 标准库零依赖，可直接启动或通过 `pip install -e .` 安装为命令行入口：
+
+```bash
 python src/server.py --http 127.0.0.1:8765
+# 或安装后：workspace-memory-server --http 127.0.0.1:8765
 ```
 
-MCP 客户端使用 `http://127.0.0.1:8765/mcp`。服务提供无状态 JSON-RPC POST，支持通知、单条与批量请求。`GET /healthz` 返回服务版本和数据库路径。`GET /mcp` 返回 405，服务仅提供 JSON 响应。HTTP 端点可以读写交接和记忆，传输层无内置鉴权。保持回环绑定，跨机器访问时由反向代理提供认证和 TLS。
+MCP 客户端使用 `http://127.0.0.1:8765/mcp`（HTTP 模式默认启用 `core` 精简工具集，可通过 `DSH_RAG_TOOL_PROFILE=full` 展开全部工具）。服务提供无状态 JSON-RPC POST，支持通知、单条与批量请求。`GET /healthz` 返回服务版本、工具档位和数据库路径。`GET /mcp` 返回 405，服务仅提供 JSON 响应。传输层无内置鉴权，保持回环绑定，跨机器访问时由反向代理提供认证和 TLS。
+
+### 外部 Hook 接入
+
+可在客户端 `SessionStart` Hook 或仓库 `.git/hooks/post-commit` 中调用轻量状态检查，无需完全依赖提示词提醒：
+
+```bash
+python -B src/cli.py status --worktree /path/to/repo --plain
+# Git post-commit 封装脚本（永不阻塞提交）：
+python scripts/hooks/git-post-commit.py
+```
 
 ## 环境变量与隐私
 
@@ -50,6 +63,7 @@ MCP 客户端使用 `http://127.0.0.1:8765/mcp`。服务提供无状态 JSON-RPC
 | `DSH_RAG_DB` | SQLite 文件，默认是数据目录下的 `memory.db` |
 | `DSH_RAG_HANDOFFS_ROOT` | 项目目录缺失时的导出位置，默认是仓库的 `data/handoffs/` |
 | `DSH_RAG_EMBED` | 向量后端，默认 `zhipu`，可选 `local` 或 `off` |
+| `DSH_RAG_TOOL_PROFILE` | 工具集档位：`core`（HTTP 默认，13 工具）或 `full`（stdio 默认，全部 19 工具） |
 | `DSH_RAG_PROJECT_AUTHORITY` | 项目归属可信时的事实注入开关，默认关闭，DSH 里使用 `RAG_PROJECT_AUTHORITY` |
 | `DSH_RAG_STARTUP_ARCHIVE` | 设为 `1` 时随 MCP 启动补扫一次 DSH 会话，默认关闭 |
 | `DSH_RAG_SCAN_SECONDS` | 归档守护扫描间隔，默认 300 秒 |

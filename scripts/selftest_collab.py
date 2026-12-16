@@ -180,14 +180,22 @@ def main() -> int:
         nogit = tmp / "plain_dir"
         nogit.mkdir(parents=True, exist_ok=True)
         (nogit / "notes.txt").write_text("hello", encoding="utf-8")
-        snap = F.capture_snapshot(nogit, actor="antigravity")
-        assert snap["kind"] == "fs", snap
-        assert F.evaluate_freshness(snap, nogit)["state"] == "fresh"
+        old_ceiling = os.environ.get("GIT_CEILING_DIRECTORIES")
+        os.environ["GIT_CEILING_DIRECTORIES"] = str(tmp)
+        try:
+            snap = F.capture_snapshot(nogit, actor="antigravity")
+            assert snap["kind"] == "fs", snap
+            assert F.evaluate_freshness(snap, nogit)["state"] == "fresh"
 
-        time.sleep(0.05)
-        (nogit / "notes2.txt").write_text("world", encoding="utf-8")
-        res = F.evaluate_freshness(snap, nogit)
-        assert res["state"] == "unknown", f"非 Git 目录变动应给弱信号 unknown: {res}"
+            time.sleep(0.05)
+            (nogit / "notes2.txt").write_text("world", encoding="utf-8")
+            res = F.evaluate_freshness(snap, nogit)
+            assert res["state"] == "unknown", f"非 Git 目录变动应给弱信号 unknown: {res}"
+        finally:
+            if old_ceiling is None:
+                os.environ.pop("GIT_CEILING_DIRECTORIES", None)
+            else:
+                os.environ["GIT_CEILING_DIRECTORIES"] = old_ceiling
 
     check("非 Git 目录：未变时 fresh，变化时给弱信号 unknown", t_freshness_non_git)
 

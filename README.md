@@ -4,78 +4,141 @@
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Workspace Memory（原名 `dsh-rag`）为多客户端 AI 协作（Antigravity、Codex、Grok、WorkBuddy、DeepSeek Harness 等）提供跨会话共享交接与多 Agent 协作防撞车能力。结束工作时写下当前状态、验证结果和下一步；新会话或另一位 Agent 接手时读取一张交接卡，并通过实时红绿灯与在途声明判断状态是否最新。
+**本地优先、零强制依赖的跨客户端 AI 协作交接与决策记忆 MCP 服务**（原名 `dsh-rag`）。
 
-Python 服务提供无状态 HTTP（默认精简 `core` 工具集，面向通用多客户端）和 stdio（默认完整 `full` 工具集，兼容 DSH 与面板）两种 MCP 传输，使用本地 SQLite 保存结构化状态、现场快照与记忆。
+专为同时使用 **Antigravity、Codex、Grok Build、Claude Code、WorkBuddy、DeepSeek Harness (DSH)** 等多客户端/多模型协作的开发者打造：
+- 换工具、换模型、开新会话时，读一张交接卡即可秒级接手；
+- 多 Agent 并行开发时，靠实时红绿灯、在途打卡与字段级三路自动合并防撞车；
+- 不依赖云端向量服务，纯 Python 3.10+ 标准库即可跑通全部核心能力。
 
-## 核心能力（v0.9.0）
+---
 
-- **三态新鲜度红绿灯**：发布成功（`synced`）时自动锚定当前工作区现场指纹（排除 `HANDOFF.md` 自身）；读取 `handoff_pack` 时实时比对磁盘现状，给出 🟢 最新 / 🔴 已过期（附精炼变动摘要）/ ⚪ 无法比对（跨工作树分叉或老看板，绝不给假绿灯）。
-- **多 Agent 轻量打卡牌**：`work_claim` / `work_release` 支持开工声明负责模块与文件（默认 2 小时自动过期），`checkpoint_put` 成功发布时按 `claim_id` 自动撤卡，版本冲突时提示保留对方验收条目。
-- **防膨胀护栏与工具集分流**：托管看板写入自动控重（旧进展留存历史库），手工看板超长时轻提醒；HTTP 默认 `core` 档位隐藏 DSH 专属工具以降低上下文负担，stdio 默认 `full` 档位完整保留 DSH 体验。
-- **非顶层项目路径映射**：支持通过 `data/project-registry.json` 登记 `_drafts/*` 或子目录项目，按最长路径匹配对应各自的 `HANDOFF.md`。
+## 核心特性（v1.0.0）
+
+- **零强制依赖 & 标准封装**：核心交接、MCP（stdio + 无状态 Streamable HTTP）与 SQLite FTS5 中文 bigram 检索均为纯 Python 标准库实现；提供标准 `pyproject.toml`（`workspace-memory` / `workspace-memory-server` 入口），`numpy` 与 `zstandard` 均为可选加速。
+- **字段级三路自动合并**：多 Agent 持旧 `expected_revision` 并发更新互不重叠字段（如一方改 `done`、另一方改 `validation`）或增量追加列表时，服务端基于历史快照自动三路合并并发布，消灭假冲突重试；仅在同标量并发修改或破坏性编辑时拦截冲突。
+- **路径绑定决策记忆**：`remember` 支持 `paths` 绑定代码文件或目录通配符（如 `src/store*.py`、`app_core/memory`），`recall` 支持按 `path` 零向量精准召回关联决策与踩坑。
+- **三态新鲜度红绿灯**：发布成功（`synced`）时自动锚定工作区现场指纹（排除 `HANDOFF.md` 自身）；读取 `handoff_pack` 或执行 `cli.py status` 时实时比对磁盘现状，给出 🟢 最新 / 🔴 已过期 / ⚪ 无法比对（分叉 worktree 绝不给假绿灯）。
+- **多 Agent 打卡与防漂移护栏**：`work_claim` / `work_release` 开工声明负责模块（默认 2 小时过期，发布 `synced` 自动撤卡）；写入未登记项目名时温和提示防孤儿项目扩散；HTTP 默认 `core` 档位（13 工具）降低上下文开销，stdio 默认 `full` 档位完整兼容 DSH。
+- **模块化纯净架构**：协议分发、工具声明、业务处理、HTTP 传输、三路合并、检索/交接/协作存储彻底解耦，CI 自动守护零循环依赖。
+
+---
 
 ## 快速开始
 
-需要 Git、Python 3.10+。使用 DSH 安装脚本前，先打开一次目标 DSH profile。
+需要 Git 与 Python 3.10+。
 
-**Windows PowerShell**
+### 方式一：轻量跨客户端 HTTP MCP（推荐，零第三方依赖）
 
-```powershell
+```bash
 git clone https://github.com/Fqh22/workspace-memory.git
 cd workspace-memory
+
+# 启动无状态 HTTP MCP（默认 core 精简工具集，纯标准库即可运行）
+python src/server.py --http 127.0.0.1:8765
+```
+
+或安装为标准 CLI 包（可选 `[all]` 启用 `numpy` 向量加速与 `zstandard` DSH 日志解压）：
+
+```bash
+pip install -e .          # 零第三方依赖核心版
+# pip install -e ".[all]" # 可选：启用 numpy + zstandard
+workspace-memory-server --http 127.0.0.1:8765
+```
+
+在支持 Streamable HTTP 的 MCP 客户端中指向 `http://127.0.0.1:8765/mcp` 即可（探活：`GET http://127.0.0.1:8765/healthz`）。
+
+### 方式二：接入 DeepSeek Harness (DSH)
+
+先打开一次目标 DSH profile，再运行对应平台安装脚本（默认安装 stdio MCP 与本地面板）：
+
+```powershell
+# Windows PowerShell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-**macOS / Linux**
-
 ```bash
-git clone https://github.com/Fqh22/workspace-memory.git
-cd workspace-memory
+# macOS / Linux
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements.txt
 bash scripts/install.sh
 ```
 
-重启 DSH 后，在工具列表确认 `mcp__rag__handoff_pack` 可用。安装脚本默认配置桌面 profile 和面板。Web profile、仅装 MCP、手动配置，以及其他客户端的 HTTP 接入见 [安装与接入](docs/install.md)。
+更多客户端配置、环境变量与自动归档见 [安装与接入](docs/install.md)。
 
-## 一次完整交接
+---
 
-1. 新会话调用 `handoff_pack({"project":"my-project"})`。选定同一个项目名，并记下输出中的 `expected_revision`。有项目看板时，以包里的已发布正文为当前状态。
-2. 收尾时调用 `checkpoint_put`，写入可复核的结果。把示例中的占位值替换成上一步返回的版本。首次创建看板且响应没有版本时，省略该参数。
+## 典型用法
 
-   ```json
-   {
-     "project": "my-project",
-     "expected_revision": "<刚读取的看板版本>",
-     "goal": "完成导入流程",
-     "done": ["已验证样例可正常导入"],
-     "next": ["用空文件验证错误提示"],
-     "validation": ["样例导入测试通过，输出与预期一致"],
-     "files": [{"path": "tests/fixtures/import.csv", "why": "已验证的输入样例"}]
-   }
-   ```
+### 1. 一次完整的多 Agent 交接
 
-3. 查看 `publication.status`。`synced` 表示看板已发布，`conflict` 时重读并合并，`manual` 表示手工维护的文件正文需要人工更新。下次会话再次调用 `handoff_pack`。
+1. **开场读卡**：调用 `handoff_pack({"project": "my-project", "worktree": "/abs/path"})`，获取分层上下文包、新鲜度红绿灯、在途打卡与 `expected_revision`（省略 `project` 时可由 `worktree` 自动反推）。
+2. **并行打卡（可选）**：调用 `work_claim({"project": "my-project", "actor": "codex", "focus": "重构存储层", "files": ["src/store.py"]})`。
+3. **收尾发布**：调用 `checkpoint_put`，携带 `expected_revision`（并行协作时建议带 `append: true` 与 `claim_id`）：
 
-项目目录存在时，服务从项目根的 `HANDOFF.md` 读取已发布状态。结构化字段和待确认草稿可用 `checkpoint_get` 查阅。已知原文事件位置时，可补充 `source_refs`，每条记录包含 `session_id` 和 `seq`。开场提示根据实际工作目录选择项目。目录无法确认项目时，可以读取工作区交接卡或手动指定项目。项目名尚未核验时，检索历史记忆可使用不带 `project` 的 `recall`。
+```json
+{
+  "project": "my-project",
+  "expected_revision": "<刚读取的看板版本>",
+  "goal": "完成导入流程",
+  "done": ["已验证样例可正常导入"],
+  "next": ["用空文件验证错误提示"],
+  "validation": ["样例导入测试通过"],
+  "files": [{"path": "tests/fixtures/import.csv", "why": "已验证输入样例"}],
+  "append": true,
+  "actor": "codex",
+  "claim_id": "clm_xxxxxxxxxx"
+}
+```
+
+4. **检查 `publication.status`**：`synced` 表示已同步到项目根 `HANDOFF.md`（若期间另一位 Agent 改了非重叠字段，服务端自动三路合并）；`conflict` 表示同字段真实冲突，重读合并后重试；`manual` 表示人工维护看板，跳过文件覆写。
+
+### 2. 按代码路径绑定与召回决策记忆
+
+```json
+// 写入时绑定代码路径/通配符
+remember({
+  "project": "my-project",
+  "kind": "decision",
+  "title": "存储层禁止顶层硬依赖 numpy",
+  "content": "未装 numpy 时自动退化为纯标准库 array/math 路径。",
+  "paths": ["src/store*.py"]
+})
+
+// 修改相关文件前按路径零向量精准召回
+recall({"query": "", "project": "my-project", "path": "src/store_search.py"})
+```
+
+### 3. 轻量外部 Hook（无需依赖 AI 自觉）
+
+```bash
+# 供 SessionStart Hook 或终端快速查看单行红绿灯与在途打卡
+python -B src/cli.py status --worktree /path/to/repo --plain
+
+# 也可挂到目标仓库的 .git/hooks/post-commit（永不阻塞提交）
+python scripts/hooks/git-post-commit.py
+```
+
+---
 
 ## 数据与隐私
 
-SQLite 数据库和导出文件保存在本机。默认智谱向量后端在配置 API 凭证后会发送待向量化的文本。设置 `DSH_RAG_EMBED=off` 可使用纯关键词检索，`local` 可在本地模型准备好后运行向量检索。发布看板前请审阅其中的项目状态、路径和会话指针。详见 [环境变量与隐私](docs/install.md#环境变量与隐私)。
+SQLite 数据库和导出文件默认全部保存在本机。设置 `DSH_RAG_EMBED=off` 可完全离线运行纯关键词 + 路径绑定检索；默认 `zhipu` 向量后端仅在配置 API Key 时发送待向量化文本；`local` 模式可在本地模型就绪后离线向量检索。详见 [环境变量与隐私](docs/install.md#环境变量与隐私)。
 
-## 文档
+---
+
+## 文档导航
 
 | 内容 | 入口 |
 | --- | --- |
-| DSH、其他 MCP 客户端、归档守护与面板安装 | [安装与接入](docs/install.md) |
-| MCP 工具、版本冲突和离线发布 | [工具与页面层](docs/tools.md) |
-| 备份、清理、检查和回滚 | [日常运维](docs/ops.md) |
-| 数据流、项目归属和存储结构 | [设计与数据结构](docs/design.md) |
-| 上下文包段序、裁剪和版本 | [上下文包格式](docs/pack-format.md) |
-| 开发、测试和贡献 | [开发指南](docs/dev.md) |
-| 项目研究与历史判断 | [HANDOFF.md](HANDOFF.md) |
+| 安装、多客户端接入、Hook 与隐私说明 | [安装与接入](docs/install.md) |
+| MCP 工具清单、三路合并与离线发布 | [工具与页面层](docs/tools.md) |
+| 模块分层、架构边界与 SQLite 数据模型 | [设计与数据结构](docs/design.md) |
+| 备份、清理、体检与升级回滚 | [日常运维](docs/ops.md) |
+| 上下文包段序、裁剪与前缀缓存设计 | [上下文包格式](docs/pack-format.md) |
+| 本地自测、CI 清单与贡献约定 | [开发指南](docs/dev.md) |
+| 项目研究与历史实测判据 | [HANDOFF.md](HANDOFF.md) |
 
 许可证为 [MIT](LICENSE)。

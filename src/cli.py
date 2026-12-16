@@ -167,6 +167,12 @@ def main() -> int:
     p_hk.add_argument("--text", default="")
     p_hk.add_argument("--cwd", default="")
 
+    # 轻量 Hook 入口：输出单行新鲜度红绿灯与在途打卡（供 SessionStart / post-commit 使用）
+    p_st = sub.add_parser("status")
+    p_st.add_argument("--project", default="")
+    p_st.add_argument("--worktree", default="")
+    p_st.add_argument("--plain", action="store_true")
+
     # 变更记录 → 记忆（增量、不调模型）
     p_ing = sub.add_parser("ingest")
     p_ing.add_argument("--project", default="")
@@ -457,6 +463,42 @@ def main() -> int:
                 "hasCheckpoint": pack["checkpoint"],
                 "resume": (pack.get("resume") or {}).get("advice"),
             })
+
+    elif args.cmd == "status":
+        import freshness as freshness_mod
+
+        wt = (args.worktree or "").strip() or os.getcwd()
+        project = (args.project or "").strip() or (projects_mod.project_from_cwd(wt) or "")
+        if not project:
+            if args.plain:
+                return 0
+            emit({"ok": True, "matched": False, "worktree": wt})
+            return 0
+        _, rev = s.published_handoff(project)
+        saved_snap = s.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None
+        target_dir = Path(wt).resolve() if Path(wt).is_dir() else projects_mod.project_dir(project)
+        cp = s.get_checkpoint(project)
+        tracked: list[str] = []
+        if cp and isinstance(cp.meta, dict):
+            for it in (cp.meta.get("files") or []):
+                p_str = (it.get("path") if isinstance(it, dict) else str(it)).strip()
+                if p_str:
+                    tracked.append(p_str)
+        fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
+        claims = s.active_claims(project, limit=3)
+        lines = freshness_mod.format_tail(fresh, claims)
+        if args.plain:
+            sys.stdout.write(f"[workspace-memory:{project}] " + " | ".join(lines) + "\n")
+            return 0
+        emit({
+            "ok": True,
+            "matched": True,
+            "project": project,
+            "revision": rev,
+            "freshness": fresh,
+            "claims": claims,
+            "lines": lines,
+        })
 
     return 0
 

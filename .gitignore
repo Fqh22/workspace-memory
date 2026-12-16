@@ -25,3 +25,10 @@ scripts/.ingest_state.json
 
 # 改动前的手工备份（git 本身就是备份，这些不进库）
 *.bak-*
+
+# 打包构建与临时自测目录
+build/
+dist/
+*.egg-info/
+dshrag-*/
+pip-build-tracker-*/

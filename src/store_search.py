@@ -1,0 +1,339 @@
+"""检索与向量域：中文 bigram FTS5 + 向量余弦（可选 numpy 加速）+ RRF 融合重排。
+
+作为 Mixin 组合进 Store；未装 numpy 时自动退化为纯标准库 array/math 路径。
+"""
+from __future__ import annotations
+
+import array
+import fnmatch
+import math
+import re
+from typing import Any, Iterable
+
+import schema
+
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_SEG = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
+
+# 日志型记忆：又长、又什么都沾一点，RRF 下容易挤掉精炼的决策/事实。
+# 值 = (权重, 单次最多占几条)。见 SearchMixin._rerank。
+LOG_KINDS = {"changelog": (0.78, 2), "session": (0.88, 2)}
+
+
+def tokenize_zh(text: str) -> str:
+    """中文 bigram + 英文/数字按词切分，产出空格分隔的 token 串。"""
+    out: list[str] = []
+    for seg in _SEG.findall(text or ""):
+        if _CJK.match(seg):
+            if len(seg) == 1:
+                out.append(seg)
+            else:
+                out.extend(seg[i : i + 2] for i in range(len(seg) - 1))
+        else:
+            out.append(seg.lower())
+    return " ".join(out)
+
+
+def _fts_query(text: str) -> str:
+    toks = tokenize_zh(text).split()
+    if not toks:
+        return ""
+    seen: list[str] = []
+    for t in toks:
+        if t not in seen:
+            seen.append(t)
+    return " OR ".join(f'"{t}"' for t in seen[:64])
+
+
+def _norm_rel_path(p: str) -> str:
+    s = str(p or "").strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.rstrip("/").lower()
+
+
+def match_memory_paths(patterns: list[str], target_path: str) -> bool:
+    """判断 target_path 是否命中记忆绑定的路径模式（支持精确路径、目录前缀与 glob 通配符）。"""
+    target = _norm_rel_path(target_path)
+    if not target or not patterns:
+        return False
+    for raw in patterns:
+        pat = _norm_rel_path(raw)
+        if not pat:
+            continue
+        if target == pat or fnmatch.fnmatch(target, pat):
+            return True
+        if not any(ch in pat for ch in "*?["):
+            if target.startswith(pat + "/") or pat.startswith(target + "/"):
+                return True
+    return False
+
+
+def _pack_f32(vec: Iterable[float]) -> tuple[int, bytes]:
+    if np is not None:
+        arr = np.asarray(list(vec), dtype=np.float32)
+        return int(arr.shape[0]), arr.tobytes()
+    arr_py = array.array("f", vec)
+    return len(arr_py), arr_py.tobytes()
+
+
+def _cosine_top_k_py(
+    ids: list[int],
+    vecs: list[array.array],
+    qv: list[float],
+    k: int,
+) -> list[tuple[int, float]]:
+    qdim = len(qv)
+    qn = math.sqrt(sum(x * x for x in qv))
+    if qn == 0.0:
+        return []
+    scored: list[tuple[float, int]] = []
+    for mid, v in zip(ids, vecs):
+        if len(v) != qdim:
+            continue
+        vn = math.sqrt(sum(x * x for x in v))
+        if vn == 0.0:
+            continue
+        dot = sum(a * b for a, b in zip(v, qv))
+        scored.append((dot / (vn * qn), mid))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [(mid, float(sim)) for sim, mid in scored[:k]]
+
+
+class SearchMixin:
+    """向量存储、缓存与 FTS5 + 向量 RRF 混合检索。"""
+
+    def add_vector(self, memory_id: int, vec: Iterable[float], model: str) -> None:
+        dim, raw = _pack_f32(vec)
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """INSERT OR REPLACE INTO vectors(memory_id, model, dim, vec, updated_at)
+                       VALUES (?,?,?,?,?)""",
+                    (memory_id, model, dim, raw, schema.now_iso()),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._invalidate_vec_cache()
+
+    def _invalidate_vec_cache(self) -> None:
+        self._vec_cache = None
+
+    def _vectors(self, model: str | None = None) -> tuple[list[int], Any]:
+        """只取指定模型的向量。换后端后旧向量维度不同，混算会出错，必须按 model 隔离。"""
+        cache_key = model or ""
+        if self._vec_cache is not None and self._vec_cache[0] == cache_key:
+            return self._vec_cache[2], self._vec_cache[1]
+
+        sql = "SELECT memory_id, dim, vec FROM vectors"
+        params: tuple = ()
+        if model:
+            sql += " WHERE model = ?"
+            params = (model,)
+        sql += " ORDER BY memory_id"
+
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        ids: list[int] = []
+        if np is not None:
+            vecs: list[Any] = []
+            for r in rows:
+                ids.append(int(r["memory_id"]))
+                vecs.append(np.frombuffer(r["vec"], dtype=np.float32))
+            mat: Any = np.vstack(vecs) if vecs else np.zeros((0, 1), dtype=np.float32)
+        else:
+            py_vecs: list[array.array] = []
+            for r in rows:
+                ids.append(int(r["memory_id"]))
+                a = array.array("f")
+                a.frombytes(r["vec"])
+                py_vecs.append(a)
+            mat = py_vecs
+        self._vec_cache = (cache_key, mat, ids)
+        return ids, mat
+
+    def _keyword_search(self, query: str, limit: int) -> list[tuple[int, float]]:
+        q = _fts_query(query)
+        if not q:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT rowid, bm25(memories_fts) AS s FROM memories_fts "
+                "WHERE memories_fts MATCH ? ORDER BY s LIMIT ?",
+                (q, limit * 4),
+            ).fetchall()
+        return [(int(r["rowid"]), float(r["s"])) for r in rows]
+
+    def _vector_search(self, query: str, limit: int) -> list[tuple[int, float]]:
+        from embed import MODEL_NAME, embed  # 延迟导入：纯关键词场景不必付这份开销
+
+        ids, mat = self._vectors(MODEL_NAME)
+        if not ids:
+            return []
+        out = embed([query])
+        if not out:
+            return []
+        k = min(limit * 4, len(ids))
+        if np is None:
+            return _cosine_top_k_py(ids, mat, [float(x) for x in out[0]], k)
+
+        qv = np.asarray(out[0], dtype=np.float32)
+        if mat.shape[1] != qv.shape[0]:
+            return []
+        qn = np.linalg.norm(qv)
+        if qn == 0:
+            return []
+        norms = np.linalg.norm(mat, axis=1)
+        norms[norms == 0] = 1.0
+        sims = (mat @ qv) / (norms * qn)
+        top = np.argpartition(-sims, k - 1)[:k]
+        top = top[np.argsort(-sims[top])]
+        return [(ids[i], float(sims[i])) for i in top]
+
+    def recall(
+        self,
+        query: str,
+        project: str | None = None,
+        limit: int = 8,
+        kinds: list[str] | None = None,
+        include_superseded: bool = False,
+        path: str | None = None,
+    ) -> list[Any]:
+        """混合检索：关键词 + 向量 + 路径绑定决策，RRF 融合，项目隔离。"""
+        limit = max(1, min(int(limit), 50))
+        if project:
+            project = self.normalize_project(project)
+        pool = max(limit * 3, 24)
+        q_clean = (query or "").strip()
+        kw = self._keyword_search(q_clean, pool) if q_clean else []
+        vec = self._vector_search(q_clean, pool) if q_clean else []
+
+        RRF_K = 60
+        fused: dict[int, float] = {}
+        for rank, (mid, _) in enumerate(kw):
+            fused[mid] = fused.get(mid, 0.0) + 1.0 / (RRF_K + rank + 1)
+        for rank, (mid, _) in enumerate(vec):
+            fused[mid] = fused.get(mid, 0.0) + 1.0 / (RRF_K + rank + 1)
+
+        # 路径绑定精准召回（纯本地零向量也能命中）
+        path_clean = (path or "").strip()
+        if path_clean:
+            psql = "SELECT id, meta_json FROM memories WHERE meta_json LIKE '%\"paths\"%'"
+            pparams: list[Any] = []
+            if project:
+                psql += " AND project = ?"
+                pparams.append(project)
+            if not include_superseded:
+                psql += " AND status = 'active'"
+            if kinds:
+                psql += f" AND kind IN ({','.join('?' * len(kinds))})"
+                pparams.extend(kinds)
+            with self._lock:
+                prows = self._conn.execute(psql, pparams).fetchall()
+            import json as _json
+
+            for pr in prows:
+                try:
+                    pm = _json.loads(pr["meta_json"] or "{}")
+                except ValueError:
+                    continue
+                pats = pm.get("paths") if isinstance(pm, dict) else None
+                if isinstance(pats, list) and match_memory_paths(pats, path_clean):
+                    mid = int(pr["id"])
+                    fused[mid] = fused.get(mid, 0.0) + 0.5
+
+        if not fused:
+            return []
+
+        ids = list(fused.keys())
+        placeholders = ",".join("?" * len(ids))
+        sql = f"SELECT * FROM memories WHERE id IN ({placeholders})"
+        params: list[Any] = list(ids)
+        if project:
+            sql += " AND project = ?"
+            params.append(project)
+        if not include_superseded:
+            sql += " AND status = 'active'"
+        if kinds:
+            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+            params.extend(kinds)
+
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+
+        out = [self._memory_from_row(r, score=fused.get(int(r["id"]), 0.0)) for r in rows]
+        out = self._rerank(out, limit, diversify=not kinds)
+        if out:
+            self._touch_usage([m.id for m in out])
+        return out
+
+    def _rerank(self, items: list[Any], limit: int, diversify: bool = True) -> list[Any]:
+        """对 RRF 结果重排：给日志型记忆降权，并限制它们在结果里的占比。"""
+        for m in items:
+            rule = LOG_KINDS.get(m.kind)
+            if rule:
+                m.score *= rule[0]
+        items.sort(key=lambda m: m.score, reverse=True)
+        if not diversify or len(items) <= limit:
+            return items[:limit]
+
+        picked: list[Any] = []
+        overflow: list[Any] = []
+        seen: dict[str, int] = {}
+        for m in items:
+            rule = LOG_KINDS.get(m.kind)
+            if rule:
+                cap = max(1, min(rule[1], limit // 3))
+                if seen.get(m.kind, 0) >= cap:
+                    overflow.append(m)
+                    continue
+            seen[m.kind] = seen.get(m.kind, 0) + 1
+            picked.append(m)
+            if len(picked) >= limit:
+                break
+        for m in overflow:
+            if len(picked) >= limit:
+                break
+            picked.append(m)
+        return picked[:limit]
+
+    def _touch_usage(self, ids: list[int]) -> None:
+        """累加检索命中次数。失败不影响检索结果。"""
+        if not ids:
+            return
+        ph = ",".join("?" * len(ids))
+        try:
+            with self._lock:
+                self._conn.execute(
+                    f"UPDATE memories SET use_count=use_count+1, last_used_at=? WHERE id IN ({ph})",
+                    (schema.now_iso(), *ids),
+                )
+                self._conn.commit()
+        except Exception:  # noqa: BLE001
+            try:
+                self._conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def missing_vectors(self, model: str | None = None) -> list[dict[str, Any]]:
+        """没有可用向量的记忆（按 model 隔离）。"""
+        sql = (
+            "SELECT m.id, m.project, m.kind, m.title, m.content, m.updated_at "
+            "FROM memories m "
+            "LEFT JOIN vectors v ON v.memory_id = m.id"
+        )
+        params: tuple = ()
+        if model:
+            sql += " AND v.model = ?"
+            params = (model,)
+        sql += " WHERE v.memory_id IS NULL AND m.status = 'active' ORDER BY m.id"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]

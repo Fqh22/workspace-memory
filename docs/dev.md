@@ -12,6 +12,8 @@ python -B scripts/selftest_projects.py
 python -B scripts/selftest_store.py
 python -B scripts/selftest_pack.py
 python -B scripts/selftest_archive.py
+python -B scripts/selftest_collab.py
+python -B scripts/selftest_v1.py
 python -B scripts/selftest_mcp.py
 python -B scripts/selftest_http.py
 node scripts/selftest_plugin.mjs
