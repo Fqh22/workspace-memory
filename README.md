@@ -1,5 +1,7 @@
 # Workspace Memory
 
+> **Language**: **中文** | [English](README_EN.md)
+
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
