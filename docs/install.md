@@ -1,6 +1,6 @@
 # 安装与接入
 
-使用 Git 和 Python 3.10+，按 [README 快速开始](../README.md#快速开始) 创建虚拟环境并安装依赖。下文命令中的 `python` 指这个虚拟环境的解释器。
+使用 Git 和 Python 3.10+，按 [README 快速开始](../README_ZH.md#快速开始) 创建虚拟环境并安装依赖。下文命令中的 `python` 指这个虚拟环境的解释器。
 
 ## 接入 DSH
 
