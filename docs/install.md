@@ -42,7 +42,9 @@ python src/server.py --http 127.0.0.1:8765
 # 或安装后：workspace-memory-server --http 127.0.0.1:8765
 ```
 
-MCP 客户端使用 `http://127.0.0.1:8765/mcp`（HTTP 模式默认启用 `core` 精简工具集，可通过 `DSH_RAG_TOOL_PROFILE=full` 展开全部工具）。服务提供无状态 JSON-RPC POST，支持通知、单条与批量请求。`GET /healthz` 返回服务版本、工具档位和数据库路径。`GET /mcp` 返回 405，服务仅提供 JSON 响应。传输层无内置鉴权，保持回环绑定，跨机器访问时由反向代理提供认证和 TLS。
+MCP 客户端使用 `http://127.0.0.1:8765/mcp`（HTTP 模式默认启用 `core` 精简工具集，可通过 `DSH_RAG_TOOL_PROFILE=full` 展开全部工具）。服务提供无状态 JSON-RPC POST，支持通知、单条与批量请求。`GET /healthz` 返回服务版本、工具档位和数据库路径。`GET /mcp` 返回 405，服务仅提供 JSON 响应。
+
+HTTP 传输只接受回环 `Host`。监听在回环地址时，非回环对端也会被拒绝。`POST /mcp` 的 `Content-Type` 必须是 `application/json`。`Sec-Fetch-Site: cross-site` 和与 `Host` 不一致的跨源 `Origin` 返回 403。`DELETE /mcp`、`OPTIONS` 和 `GET /healthz` 使用同一套回环与跨站检查，且不会返回 `Access-Control-Allow-Origin`。未设置令牌时，本机 MCP 客户端不需要额外请求头。设置 `DSH_RAG_TOKEN` 后，`/mcp` 与 `/healthz` 都要带 `Authorization: Bearer <token>`，缺失或错误返回 401。跨机器访问请把服务留在回环地址上，由反向代理做 TLS 和认证，并把上游 `Host` 写成回环地址（例如 `127.0.0.1:8765`）。
 
 ### 外部 Hook 接入
 
@@ -67,6 +69,7 @@ python scripts/hooks/git-post-commit.py
 | `DSH_RAG_PROJECT_AUTHORITY` | 项目归属可信时的事实注入开关，默认关闭，DSH 里使用 `RAG_PROJECT_AUTHORITY` |
 | `DSH_RAG_STARTUP_ARCHIVE` | 设为 `1` 时随 MCP 启动补扫一次 DSH 会话，默认关闭 |
 | `DSH_RAG_SCAN_SECONDS` | 归档守护扫描间隔，默认 300 秒 |
+| `DSH_RAG_TOKEN` | 可选。设置后 HTTP 的 `/mcp` 与 `/healthz` 要求 `Authorization: Bearer`。未设置则只靠回环与跨站检查。环境变量仍使用 `DSH_RAG_*` 前缀 |
 
 使用同一个看板的 MCP 服务和离线 CLI 应设置相同的数据目录、项目根和导出目录，以共享文件锁与路径解析。
 

@@ -56,7 +56,7 @@ Point any Streamable HTTP MCP client to `http://127.0.0.1:8765/mcp` (health chec
 > - **Projects Root**: Defaults to the **parent directory** of this repository (treating sibling folders as projects). If cloned standalone (e.g. under `~/Downloads`), set `DSH_RAG_PROJECTS_ROOT=/path/to/your/code`.
 > - **Offline & Keyless**: `DSH_RAG_EMBED` defaults to `zhipu`, gracefully falling back to local FTS5 + path-scoped recall when no API key is configured. Set `DSH_RAG_EMBED=off` for silent offline mode.
 > - **No DSH Required**: Originally named `dsh-rag`, environment variables keep the `DSH_RAG_*` prefix for backward compatibility. HTTP mode hides all DSH-specific tools by default and works with any MCP client.
-> - **Scope**: Designed for **single-developer local multi-agent workflows** (`127.0.0.1` loopback, no built-in auth or cloud sync).
+> - **Scope**: Designed for **single-developer local multi-agent workflows** (`127.0.0.1` loopback). HTTP rejects non-loopback `Host` values and cross-site writes; set `DSH_RAG_TOKEN` to require a Bearer token. No cloud sync.
 
 ### Option 2: DeepSeek Harness (DSH) Integration
 
