@@ -318,7 +318,16 @@ def main() -> None:
             raise SystemExit(2)
         host = host or "127.0.0.1"
         if host not in ("127.0.0.1", "localhost", "::1"):
-            log(f"警告：HTTP 绑定到非回环地址 {host}，传输层没有鉴权，建议自己套反向代理")
+            if (os.environ.get("DSH_RAG_TOKEN") or "").strip():
+                log(
+                    f"警告：HTTP 绑定到非回环地址 {host}（已设置 DSH_RAG_TOKEN）。"
+                    "跨机器访问仍建议用带 TLS 的反向代理，上游 Host 保持回环地址。"
+                )
+            else:
+                log(
+                    f"警告：HTTP 绑定到非回环地址 {host}，且未设置 DSH_RAG_TOKEN。"
+                    "非回环 Host 会被拒绝；跨机器访问请改回环绑定，或设置令牌并套反向代理。"
+                )
         serve_http(host, port)
         return
 

@@ -19,7 +19,7 @@ python -B scripts/selftest_http.py
 node scripts/selftest_plugin.mjs
 ```
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 维护完整检查列表，在 Linux 上使用 Python 3.10 和 3.12，并单独运行面板自测。HTTP 自测使用回环临时端口，涵盖读写版本、并发冲突、手工看板保护和离线发布。
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 维护完整检查列表，在 Linux 上使用 Python 3.10 和 3.12，并单独运行面板自测。HTTP 自测使用回环临时端口，涵盖读写版本、并发冲突、手工看板保护、离线发布，以及跨站写入和 DNS 重绑定拒绝。
 
 ## 贡献约定
 
