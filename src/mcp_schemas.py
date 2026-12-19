@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
@@ -15,6 +15,8 @@ SERVER_INSTRUCTIONS = (
     "交付收尾时调 checkpoint_put 写入已确认状态（附 expected_revision、worktree、actor 与 claim_id）。"
     "如遇版本冲突，请重读看板并合并保留对方刚提交的 validation / done 条目后再提交。"
 )
+
+LITE_TOOL_NAMES = frozenset({"handoff_pack", "checkpoint_put", "remember", "recall", "doctor"})
 
 CORE_TOOL_NAMES = frozenset({
     "handoff_pack",
@@ -41,13 +43,15 @@ HANDOFF_REVISION_SCHEMA: dict[str, Any] = {
 def resolve_tool_profile(transport: str) -> str:
     """按传输模式或环境变量决定工具集档位：HTTP 默认 core，stdio 默认 full。"""
     raw = (os.environ.get("DSH_RAG_TOOL_PROFILE") or "").strip().lower()
-    if raw in ("core", "full"):
+    if raw in ("lite", "core", "full"):
         return raw
     return "core" if transport == "http" else "full"
 
 
 def visible_tools(profile: str, tools: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     source = TOOLS if tools is None else tools
+    if profile == "lite":
+        return [t for t in source if t.get("name") in LITE_TOOL_NAMES]
     if profile == "core":
         return [t for t in source if t.get("name") in CORE_TOOL_NAMES]
     return source

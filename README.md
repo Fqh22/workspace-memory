@@ -19,7 +19,27 @@ The first run installs the package from [PyPI](https://pypi.org/project/workspac
 | Privacy | Local file | Depends on model hosting | Local SQLite, hook output enters client context |
 | Multi-agent conflicts | Manual coordination | Varies by implementation | Claims, revision checks and compatible merges |
 
-### Automatic handoff in Claude Code
+### Try a handoff in Claude Code or Codex (1.2+)
+
+Run `demo` from anywhere. It uses a temporary checkout example and simulated events. Run the remaining commands from a trusted project root. Substitute `claude` or `codex` for `both` to configure just one client.
+
+```sh
+uvx workspace-memory demo
+uvx workspace-memory setup both --dry-run
+uvx workspace-memory setup both
+uvx workspace-memory init --dry-run
+uvx workspace-memory init
+uvx workspace-memory resume
+uvx workspace-memory doctor --plain
+```
+
+Setup adds project-local MCP and hooks. Restart the client and review its trust prompts. The generated commands use `uvx --offline`, so the client needs the same uv installation and cached package. For a local build before PyPI release, install the wheel with `uv tool install path/to/wheel.whl` first.
+
+`init` uses five recent commit subjects, document headings and manifest filenames. Review the preview before sharing. Existing handoffs are preserved. Use `uvx workspace-memory status --stats --plain` to check hook calls and suppressed duplicates. Undo integration with `uvx workspace-memory uninstall --dry-run`, then `uvx workspace-memory uninstall`. Your handoff and memory remain.
+
+[Setup details](docs/install.md) · [Roadmap and acceptance checks](docs/roadmap.md)
+
+### Manual Claude Code hooks (alternative to setup)
 
 Launch Claude Code in a trusted project root. Merge this into `.claude/settings.json`. SessionStart loads the handoff. PreToolUse looks up decisions by relative path. Hooks add context without blocking edits. The model may see it only on the next turn.
 
@@ -48,7 +68,7 @@ Installed commands use the parent of the current Git repository (or current dire
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Key Features (v1.1.0)
+## Key Features
 
 - **Zero Mandatory Dependencies**: Core handoffs, MCP transports (stdio + stateless Streamable HTTP), and SQLite FTS5 search run purely on Python's standard library. Standard `pyproject.toml` packaging (`workspace-memory` / `workspace-memory-server`), with `numpy` and `zstandard` as optional accelerators.
 - **Server-Side 3-Way Field-Level Auto-Merge**: When two agents holding the same `expected_revision` concurrently update non-overlapping fields (e.g. Agent A appends `done`, Agent B appends `validation`), the server automatically 3-way merges using the ancestor snapshot and publishes cleanly — eliminating wasted conflict-retry LLM turns. Only genuine same-field scalar or destructive list conflicts are rejected.

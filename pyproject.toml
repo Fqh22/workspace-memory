@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workspace-memory"
-version = "1.1.0"
+version = "1.2.0"
 description = "Cross-client workspace memory, structured handoff, and multi-agent collaboration MCP server."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -30,6 +30,9 @@ workspace-memory-server = "workspace_memory:serve"
 package-dir = { "" = "src" }
 py-modules = [
     "workspace_memory",
+    "wm_clients",
+    "wm_hooks",
+    "wm_onboard",
     "archive",
     "card",
     "changelog",

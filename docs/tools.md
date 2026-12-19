@@ -16,7 +16,7 @@
 | 检查与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 检查运行状态、缓存指标，计划清理或手动扫描会话 |
 | 长文档 | `pages_index`、`pages_search` | 按项目列出页面摘要或检索段落 |
 
-工具参数以 MCP 客户端返回的 `tools/list` 为准。DSH 安装器将服务名配置为 `rag`，因此会显示为 `mcp__rag__handoff_pack` 等名称。HTTP 通用模式默认使用 `core` 工具档位（隐藏 DSH 专属工具以降低上下文开销），stdio 模式默认使用 `full` 档位保留完整 DSH 工具；可通过 `DSH_RAG_TOOL_PROFILE=core|full` 覆盖。非顶层项目路径可在 `data/project-registry.json` 中显式登记。
+工具参数以 MCP 客户端返回的 `tools/list` 为准。DSH 安装器将服务名配置为 `rag`，因此会显示为 `mcp__rag__handoff_pack` 等名称。HTTP 通用模式默认使用 `core` 工具档位（隐藏 DSH 专属工具以降低上下文开销），stdio 模式默认使用 `full` 档位保留完整 DSH 工具；可通过 `DSH_RAG_TOOL_PROFILE=lite|core|full` 覆盖。轻量模式仅提供 `handoff_pack`、`checkpoint_put`、`remember`、`recall` 和 `doctor`。非顶层项目路径可在 `data/project-registry.json` 中显式登记。
 
 `validation` 是已执行的检查及结果列表。`files` 每项可含 `path` 和 `why`，已有的路径字符串也可读取。`source_refs` 每项提供 `session_id` 和非负整数 `seq`，需要定位到已知原文事件。归档草稿可以带来自写入事件的指针，确认后再采纳。
 

@@ -21,7 +21,7 @@ from typing import Any
 import schema
 
 SESSIONS_ROOT = Path.home() / ".dsh" / "sessions"
-LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+LOG_DIR = Path(os.environ.get("DSH_RAG_LOG_DIR") or Path(__file__).resolve().parent.parent / "logs")
 AUTO_INJECT_LOG = LOG_DIR / "auto-inject.log"
 
 
@@ -89,8 +89,8 @@ def _check_auto_inject(store) -> dict[str, Any]:
                     f"最近一次成功注入是{human}，但之后又有会话开始——"
                     "链路可能已断（看 logs/auto-inject.log，或重启 DSH）",
                 )
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        return _check("开场自动注入", "warn", f"无法核对最近会话（{type(exc).__name__}）")
 
     level = "warn" if age_h > 24 * 14 else "ok"
     return _check("开场自动注入", level,
@@ -105,71 +105,7 @@ def _human_bytes(n: int) -> str:
     return f"{n:.1f} GB"
 
 
-def run(store, session_probe: int = 6, verbose: bool = False) -> dict[str, Any]:
-    checks: list[dict[str, Any]] = []
-    conn = store._conn
-
-    # ---------------------------------------------------------------- 结构
-    info = schema.schema_info(conn)
-    if info["version"] == schema.SCHEMA_VERSION:
-        checks.append(_check("结构版本", "ok", f"v{info['version']}"))
-    else:
-        checks.append(_check(
-            "结构版本", "error",
-            f"库是 v{info['version']}，代码要 v{schema.SCHEMA_VERSION}",
-        ))
-
-    leftovers = info.get("leftovers") or []
-    checks.append(_check(
-        "迁移残留", "warn" if leftovers else "ok",
-        f"保留 {', '.join(leftovers)}（确认无误后可 DROP）" if leftovers else "无",
-    ))
-
-    db_path = store.db_path
-    wal = Path(str(db_path) + "-wal")
-    db_size = db_path.stat().st_size if db_path.exists() else 0
-    wal_size = wal.stat().st_size if wal.exists() else 0
-    checks.append(_check(
-        "库体积", "warn" if wal_size > 8 * 1024 * 1024 else "ok",
-        f"db {_human_bytes(db_size)} + wal {_human_bytes(wal_size)}",
-    ))
-
-    # ---------------------------------------------------------------- 索引一致性
-    with store._lock:
-        missing_fts = conn.execute(
-            "SELECT COUNT(*) c FROM memories m LEFT JOIN memories_fts f ON f.rowid=m.id "
-            "WHERE f.rowid IS NULL"
-        ).fetchone()["c"]
-        stray_fts = conn.execute(
-            "SELECT COUNT(*) c FROM memories_fts f LEFT JOIN memories m ON m.id=f.rowid "
-            "WHERE m.id IS NULL"
-        ).fetchone()["c"]
-        stray_vec = conn.execute(
-            "SELECT COUNT(*) c FROM vectors v LEFT JOIN memories m ON m.id=v.memory_id "
-            "WHERE m.id IS NULL"
-        ).fetchone()["c"]
-
-    checks.append(_check(
-        "全文索引", "error" if (missing_fts or stray_fts) else "ok",
-        f"缺 {missing_fts} 条、多 {stray_fts} 条" + ("（跑 scripts/rebuild_fts.py）" if missing_fts or stray_fts else ""),
-    ))
-    checks.append(_check(
-        "向量孤儿", "warn" if stray_vec else "ok",
-        f"{stray_vec} 条向量没有对应记忆" if stray_vec else "无",
-    ))
-
-    try:
-        import embed
-
-        missing_vec = store.missing_vectors(embed.MODEL_NAME)
-        checks.append(_check(
-            "向量覆盖", "warn" if missing_vec else "ok",
-            f"{len(missing_vec)} 条生效记忆没有当前模型的向量（{embed.MODEL_NAME}）"
-            if missing_vec else f"全部已向量化（{embed.MODEL_NAME}）",
-        ))
-    except Exception as exc:  # noqa: BLE001
-        checks.append(_check("向量覆盖", "warn", f"检查失败：{type(exc).__name__}: {exc}"))
-
+def _probe_dsh(store, session_probe, checks):
     # ---------------------------------------------------------------- 会话日志格式
     # 这是最容易被 DSH 升级悄悄打断的一环：格式变了，归档会「成功但抽不到东西」。
     # 注意：**缺 zstandard 和格式变化的表现一样**（都是解析 0 条），
@@ -236,6 +172,80 @@ def run(store, session_probe: int = 6, verbose: bool = False) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         checks.append(_check("开场自动注入", "warn", f"检查失败：{type(exc).__name__}: {exc}"))
 
+
+def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[str, Any]:
+    if session_probe is None:
+        session_probe = 0 if os.getenv("DSH_RAG_DOCTOR_DSH") == "0" else 6
+    checks: list[dict[str, Any]] = []
+    conn = store._conn
+
+    # ---------------------------------------------------------------- 结构
+    info = schema.schema_info(conn)
+    if info["version"] == schema.SCHEMA_VERSION:
+        checks.append(_check("结构版本", "ok", f"v{info['version']}"))
+    else:
+        checks.append(_check(
+            "结构版本", "error",
+            f"库是 v{info['version']}，代码要 v{schema.SCHEMA_VERSION}",
+        ))
+
+    leftovers = info.get("leftovers") or []
+    checks.append(_check(
+        "迁移残留", "warn" if leftovers else "ok",
+        f"保留 {', '.join(leftovers)}（确认无误后可 DROP）" if leftovers else "无",
+    ))
+
+    db_path = store.db_path
+    wal = Path(str(db_path) + "-wal")
+    db_size = db_path.stat().st_size if db_path.exists() else 0
+    wal_size = wal.stat().st_size if wal.exists() else 0
+    checks.append(_check(
+        "库体积", "warn" if wal_size > 8 * 1024 * 1024 else "ok",
+        f"db {_human_bytes(db_size)} + wal {_human_bytes(wal_size)}",
+    ))
+
+    # ---------------------------------------------------------------- 索引一致性
+    with store._lock:
+        missing_fts = conn.execute(
+            "SELECT COUNT(*) c FROM memories m LEFT JOIN memories_fts f ON f.rowid=m.id "
+            "WHERE f.rowid IS NULL"
+        ).fetchone()["c"]
+        stray_fts = conn.execute(
+            "SELECT COUNT(*) c FROM memories_fts f LEFT JOIN memories m ON m.id=f.rowid "
+            "WHERE m.id IS NULL"
+        ).fetchone()["c"]
+        stray_vec = conn.execute(
+            "SELECT COUNT(*) c FROM vectors v LEFT JOIN memories m ON m.id=v.memory_id "
+            "WHERE m.id IS NULL"
+        ).fetchone()["c"]
+
+    checks.append(_check(
+        "全文索引", "error" if (missing_fts or stray_fts) else "ok",
+        f"缺 {missing_fts} 条、多 {stray_fts} 条" + ("（跑 scripts/rebuild_fts.py）" if missing_fts or stray_fts else ""),
+    ))
+    checks.append(_check(
+        "向量孤儿", "warn" if stray_vec else "ok",
+        f"{stray_vec} 条向量没有对应记忆" if stray_vec else "无",
+    ))
+
+    try:
+        import embed
+
+        if embed.BACKEND == "off":
+            checks.append(_check("向量覆盖", "ok", "已关闭，使用本地检索"))
+        else:
+            missing_vec = store.missing_vectors(embed.MODEL_NAME)
+            checks.append(_check(
+                "向量覆盖", "warn" if missing_vec else "ok",
+                f"{len(missing_vec)} 条生效记忆没有当前模型的向量（{embed.MODEL_NAME}）"
+                if missing_vec else f"全部已向量化（{embed.MODEL_NAME}）",
+            ))
+    except Exception as exc:  # noqa: BLE001
+        checks.append(_check("向量覆盖", "warn", f"检查失败：{type(exc).__name__}: {exc}"))
+
+    if session_probe > 0:
+        _probe_dsh(store, session_probe, checks)
+
     # ---------------------------------------------------------------- 内容健康度
     # sync=False：体检不该顺手写 projects 表（overview 默认会 sync）
     ov = store.overview(sync=False)
@@ -295,7 +305,7 @@ def run(store, session_probe: int = 6, verbose: bool = False) -> dict[str, Any]:
 
 def format_report(rep: dict[str, Any]) -> str:
     icon = {"ok": "✓", "warn": "!", "error": "✗"}
-    lines = [f"dsh-rag 体检：{len(rep['checks'])} 项，{rep['errors']} 个错误、{rep['warns']} 个警告"]
+    lines = [f"Workspace Memory 体检：{len(rep['checks'])} 项，{rep['errors']} 个错误、{rep['warns']} 个警告"]
     for c in rep["checks"]:
         lines.append(f"  {icon[c['level']]} {c['name']}：{c['detail']}")
     if rep["errors"]:

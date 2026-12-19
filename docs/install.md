@@ -2,6 +2,24 @@
 
 使用 Git 和 Python 3.10+，按 [README 快速开始](../README_ZH.md#快速开始) 创建虚拟环境并安装依赖。下文命令中的 `python` 指这个虚拟环境的解释器。
 
+## 项目级接入（1.2+）
+
+在目标仓库运行 `uvx workspace-memory setup`，按 PATH 里的 CLI 或已有客户端目录选择接入对象。也可明确指定 `claude`、`codex` 或 `both`。先加 `--dry-run` 检查目标文件。建议先接入再初始化，让首张快照包含配置文件。若先初始化，配置变化也可能让交接显示过期。
+
+| 客户端 | 项目 MCP | 事件配置 | 修改文件时的输入 |
+|---|---|---|---|
+| Claude Code | `.mcp.json` | `.claude/settings.local.json` | Edit、Write、MultiEdit 的 file_path |
+| Codex | `.codex/config.toml` | `.codex/hooks.json` | apply_patch 的 command 中的文件头，最多检查 20 个 |
+
+- 配置只在本项目生效。检查 Git 状态，决定哪些文件适合团队共享。重启客户端，按客户端提示审阅项目和 Hook 信任。Codex 可用 `/hooks` 和 `codex mcp list` 核对。客户端版本或组织策略可能限制执行。
+- 安装器预检目标文件，拒绝覆盖冲突的同名服务或跟随配置符号链接。JSON 会重新排版。已有复杂 TOML 建议用 Python 3.11+。安装记录放在数据目录的 `integrations/`，只记录新增项的归属，不保存完整配置。安装失败尝试回滚。卸载时使用相同的数据目录和项目路径。用户改过的托管段可能需要手工合并。
+- 如果已经按旧 README 手动写过 Hook，请先核对配置来源。不要重复注册用户级、项目级和插件级 Hook。工具只检查项目中的指定文件。自定义命令可能不会被诊断识别。
+- `init` 只提取根目录文档的一级标题、已知构建文件名和 Git 提交标题。过滤部分疑似敏感标题，不能保证识别所有秘密。预览前后都要留意仓库内容，未经核对不要分享。目标和测试结果由实际工作者填写。
+- `resume --budget 1000` 使用和开场相同的上下文。预算是估算值，新鲜度、在途声明和版本提示额外计算。过期或无法比对时优先显示复核提示。已有手工看板始终保留。
+- `doctor` 保留 JSON 输出，附加 `onboarding`。`doctor --plain` 显示配置与事件历史。安装版默认不探测 DSH 日志，需要时用 `doctor --probe 6`。直接运行源码保留 DSH 诊断，可用 `DSH_RAG_DOCTOR_DSH=0` 关闭，或指定 `DSH_RAG_LOG_DIR` 隔离注入日志。
+- `status --stats` 返回累计事件、最后触发时间、路径返回和去重数。模拟输入也会计数，不能证明模型已采纳。诊断库位于主库旁的 `*.hooks.sqlite3`。同一客户端、项目、会话内按决策版本去重，最多保留七天，在收到 compact 或 clear 开场时重置。没有会话 ID 时不去重。去重库不可用时仍返回匹配内容。
+- 如果在嵌套 Git 仓库中提示项目无法识别，检查 `DSH_RAG_PROJECTS_ROOT` 及 `project-registry.json`。不同工作树默认按项目目录分开，不自动同步记忆库。
+
 ## 接入 DSH
 
 配置脚本以已初始化的 profile 为目标，默认安装 stdio MCP 和本地链接的面板。脚本会备份修改的配置。
@@ -65,7 +83,7 @@ python scripts/hooks/git-post-commit.py
 | `DSH_RAG_DB` | SQLite 文件，默认是数据目录下的 `memory.db` |
 | `DSH_RAG_HANDOFFS_ROOT` | 项目目录缺失时的导出位置，默认是仓库的 `data/handoffs/` |
 | `DSH_RAG_EMBED` | 向量后端，默认 `zhipu`，可选 `local` 或 `off` |
-| `DSH_RAG_TOOL_PROFILE` | 工具集档位：`core`（HTTP 默认，13 工具）或 `full`（stdio 默认，全部 19 工具） |
+| `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（可选，5 工具）、`core`（HTTP 默认，13 工具）或 `full`（stdio 默认，全部 19 工具） |
 | `DSH_RAG_PROJECT_AUTHORITY` | 项目归属可信时的事实注入开关，默认关闭，DSH 里使用 `RAG_PROJECT_AUTHORITY` |
 | `DSH_RAG_STARTUP_ARCHIVE` | 设为 `1` 时随 MCP 启动补扫一次 DSH 会话，默认关闭 |
 | `DSH_RAG_SCAN_SECONDS` | 归档守护扫描间隔，默认 300 秒 |

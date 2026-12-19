@@ -13,6 +13,7 @@ def _configure():
     data = os.environ.setdefault("DSH_RAG_DATA", str(Path.home() / ".workspace-memory" / key))
     os.environ.setdefault("DSH_RAG_HANDOFFS_ROOT", str(Path(data) / "handoffs"))
     os.environ.setdefault("DSH_RAG_EMBED", "off")
+    os.environ.setdefault("DSH_RAG_DOCTOR_DSH", "0")
 
 
 def serve():

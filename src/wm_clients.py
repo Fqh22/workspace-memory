@@ -1,0 +1,278 @@
+"""Merge project-local integrations and track ownership without copying user secrets."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import tempfile
+from pathlib import Path
+
+import paths
+import projects
+
+NAME = "workspace-memory"
+FILES = {
+    "claude": (".mcp.json", ".claude/settings.local.json"),
+    "codex": (".codex/config.toml", ".codex/hooks.json"),
+}
+MCP = {"command": "uvx", "args": ["--offline", NAME]}
+BLOCK = (
+    "# workspace-memory:begin\n[mcp_servers.workspace-memory]\n"
+    'command = "uvx"\nargs = ["--offline", "workspace-memory"]\n# workspace-memory:end\n'
+)
+
+
+def _hooks(client):
+    run = {"type": "command", "timeout": 10, "command": f"uvx --offline {NAME} {client}-hook"}
+    return {
+        "SessionStart": {"hooks": [run]},
+        "PreToolUse": {
+            "matcher": "apply_patch" if client == "codex" else "Edit|Write|MultiEdit",
+            "hooks": [run],
+        },
+    }
+
+
+def _read(path):
+    if path.is_symlink() or path.parent.is_symlink() or path.resolve() != path.absolute():
+        raise ValueError(f"Refusing redirected config: {path.name}")
+    return path.read_bytes() if path.exists() else None
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON keys")
+    return obj
+
+
+def _json(raw):
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique) if raw else {}
+    if not isinstance(data, dict):
+        raise TypeError("Expected JSON object")
+    return data
+
+
+def _dump(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def _toml(raw, owned, remove):
+    text = (raw or b"").decode("utf-8")
+    block = owned.get("block", BLOCK)
+    if block not in (BLOCK, "\n" + BLOCK):
+        raise ValueError("Invalid setup receipt")
+    if remove:
+        if "block" not in owned:
+            return raw
+        if text.count(block) != 1:
+            raise ValueError("Codex managed block changed. Review .codex/config.toml.")
+        before, _, after = text.partition(block)
+        following = next(
+            (
+                line.strip()
+                for line in after.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ),
+            "",
+        )
+        if following and not following.startswith("["):
+            raise ValueError("Codex MCP table extended. Review before uninstall.")
+        rest = before + after
+        if rest.strip() and "mcp_servers.workspace-memory" in rest:
+            raise ValueError("Review custom workspace-memory sections before uninstall.")
+        return rest.encode()
+    if text.count(BLOCK) == 1:
+        if "block" in owned and block not in text:
+            raise ValueError("Codex config changed. Review the managed block.")
+        return raw
+    if "block" in owned or "workspace-memory:begin" in text:
+        raise ValueError("Codex configuration changed. Review the managed block.")
+    if text.strip():
+        try:
+            import tomllib
+        except ImportError:
+            # On 3.10, only append when an existing file has no MCP configuration.
+            if "mcp_servers" in text:
+                raise ValueError("Use Python 3.11+ to merge an existing Codex MCP config.")
+        else:
+            servers = tomllib.loads(text).get("mcp_servers", {})
+            if not isinstance(servers, dict):
+                raise TypeError("Invalid Codex mcp_servers table")
+            if NAME in servers:
+                if servers[NAME] == MCP:
+                    return raw
+                raise ValueError("Existing Codex workspace-memory server differs. Not overwritten.")
+            tomllib.loads(text + "\n" + BLOCK)
+    owned["block"] = ("" if not text or text.endswith("\n") else "\n") + BLOCK
+    return (text + owned["block"]).encode()
+
+
+def _edit(raw, rel, client, owned, remove):
+    if remove and (not owned or raw is None):
+        return raw
+    if rel.endswith(".toml"):
+        new = _toml(raw, owned, remove)
+        empty = not new
+    else:
+        config = _json(raw)
+        server = rel == ".mcp.json"
+        key = "mcpServers" if server else "hooks"
+        if not remove and key not in config:
+            owned["container"] = True
+        section = config.setdefault(key, {})
+        if not isinstance(section, dict):
+            raise ValueError(f"Invalid {key} in {rel}")
+        changed = False
+        if server:
+            if remove:
+                if owned.get(NAME) and NAME in section:
+                    if section[NAME] != dict(MCP, type="stdio"):
+                        raise ValueError("Claude MCP entry changed. Review before uninstall.")
+                    del section[NAME]
+                    changed = True
+            elif NAME not in section:
+                section[NAME] = dict(MCP, type="stdio")
+                owned[NAME] = True
+                changed = True
+            elif section[NAME] not in (MCP, dict(MCP, type="stdio")):
+                raise ValueError("Existing Claude workspace-memory server differs. Not overwritten.")
+        else:
+            for event, entry in _hooks(client).items():
+                entries = section.get(event, [])
+                if not isinstance(entries, list) or any(
+                    not isinstance(group, dict)
+                    or not isinstance(group.get("hooks"), list)
+                    or any(not isinstance(h, dict) for h in group["hooks"])
+                    for group in entries
+                ):
+                    raise ValueError(f"Invalid hook list in {rel}")
+                if remove:
+                    if owned.get(event) and entry not in entries and NAME in json.dumps(entries):
+                        raise ValueError(f"Custom {event} hook in {rel}. Review before uninstall.")
+                    if owned.get(event) and entry in entries:
+                        entries.remove(entry)
+                        if not entries and owned.get("new_" + event):
+                            del section[event]
+                        changed = True
+                elif entry not in entries:
+                    if any(
+                        NAME in str(h.get("command", ""))
+                        for group in entries
+                        for h in group.get("hooks", [])
+                    ):
+                        raise ValueError(f"Custom {event} hook in {rel}. Review to avoid duplicates.")
+                    if event not in section:
+                        owned["new_" + event] = True
+                    section.setdefault(event, []).append(entry)
+                    owned[event] = True
+                    changed = True
+        if not changed:
+            return raw
+        if remove and not section and owned.get("container"):
+            del config[key]
+        new, empty = _dump(config), not config
+    if raw is None:
+        owned["created"] = True
+    return None if remove and empty and owned.get("created") else new
+
+
+def _write(path, old, new):
+    if _read(path) != old:
+        raise ValueError(f"{path.name} changed during setup. Please retry.")
+    if new is None:
+        path.unlink()
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            staged = Path(tmp.name)
+            tmp.write(new)
+        if old is not None:
+            staged.chmod(stat.S_IMODE(path.stat().st_mode))
+        staged.replace(path)
+    finally:
+        if staged:
+            staged.unlink(missing_ok=True)
+
+
+def _manifest(root):
+    key = hashlib.sha256(os.fsencode(os.path.normcase(root))).hexdigest()
+    return paths.DATA_ROOT / "integrations" / (key + ".json")
+
+
+def setup(root, client, remove=False, dry=False):
+    manifest = _manifest(root)
+    old = _read(manifest)
+    records = _json(old)
+    if client == "auto":
+        clients = [c for c in FILES if remove or shutil.which(c) or (root / ("." + c)).is_dir()]
+        if not clients:
+            raise ValueError("No client detected. Specify setup claude, setup codex or setup both.")
+    else:
+        clients = list(FILES) if client == "both" else [client]
+    plan = []
+    for c in clients:
+        if c == "claude" and not remove:
+            shared = _json(_read(root / ".claude/settings.json"))
+            if NAME in json.dumps(shared.get("hooks", {})):
+                raise ValueError(
+                    "Existing workspace-memory hook in .claude/settings.json. Review before setup."
+                )
+        for rel in FILES[c]:
+            if remove and rel not in records:
+                continue
+            path = root / rel
+            raw = _read(path)
+            owned = records.get(rel, {})
+            new = _edit(raw, rel, c, owned, remove)
+            if remove:
+                records.pop(rel, None)
+            elif owned:
+                records[rel] = owned
+            if raw != new:
+                plan.append((path, raw, new))
+    changes = [str(p.relative_to(root)) for p, _, _ in plan]
+    receipt = _dump(records) if records else None
+    if old != receipt:
+        plan.append((manifest, old, receipt))
+    if not dry and plan:
+        applied = []
+        with projects.handoff_lock(manifest):
+            try:
+                for item in plan:
+                    _write(*item)
+                    applied.append(item)
+                    if _read(item[0]) != item[2]:
+                        raise ValueError(f"Failed to verify {item[0].name}")
+            except Exception:
+                for path, before, after in reversed(applied):
+                    _write(path, after, before)
+                raise
+    return changes
+
+
+def inspect(root):
+    result = {"uvx": bool(shutil.which("uvx"))}
+    for client, files in FILES.items():
+        status = {"available": bool(shutil.which(client))}
+        for rel in files:
+            try:
+                raw = _read(root / rel)
+                if rel.endswith(".toml"):
+                    status["mcp"] = bool(raw and _toml(raw, {}, False) == raw)
+                elif rel == ".mcp.json":
+                    entry = _json(raw).get("mcpServers", {}).get(NAME)
+                    status["mcp"] = entry in (MCP, dict(MCP, type="stdio"))
+                else:
+                    hooks = _json(raw).get("hooks", {})
+                    for event, expected in _hooks(client).items():
+                        status[event] = expected in hooks.get(event, [])
+            except (ValueError, OSError, TypeError, AttributeError):
+                status["review"] = rel
+        result[client] = status
+    return result

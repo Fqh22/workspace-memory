@@ -22,25 +22,25 @@ import paths
 import projects as projects_mod
 import transport_http
 from mcp_schemas import (
-    CORE_TOOL_NAMES,
     DEFAULT_PROTOCOL,
-    HANDOFF_REVISION_SCHEMA,
     SERVER_INSTRUCTIONS,
     SERVER_NAME,
     SERVER_VERSION,
     TOOLS,
     resolve_tool_profile,
 )
-from mcp_tools import (
-    err as _err,
-    fmt_memory as _fmt_memory,
-    ok as _ok,
-    publish_result as _publish_result,
-    resolve_project_arg as _resolve_project_arg,
-    resolve_worktree_dir as _resolve_worktree_dir,
-    tracked_files_from_cp as _tracked_files_from_cp,
-)
+from mcp_tools import err as _err
 from store import DB_PATH, Store
+
+# Keep the historical module attributes for embedders importing the old server API.
+CORE_TOOL_NAMES = mcp_schemas.CORE_TOOL_NAMES
+HANDOFF_REVISION_SCHEMA = mcp_schemas.HANDOFF_REVISION_SCHEMA
+_fmt_memory = mcp_tools.fmt_memory
+_ok = mcp_tools.ok
+_publish_result = mcp_tools.publish_result
+_resolve_project_arg = mcp_tools.resolve_project_arg
+_resolve_worktree_dir = mcp_tools.resolve_worktree_dir
+_tracked_files_from_cp = mcp_tools.tracked_files_from_cp
 
 ACTIVE_TOOL_PROFILE = "full"
 
@@ -55,7 +55,7 @@ def _code_rev() -> str:
         out = subprocess.run(
             ["git", "-C", str(Path(__file__).resolve().parent.parent),
              "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, text=True, timeout=3, check=False,
         )
         return (out.stdout or "").strip() or "?"
     except Exception:  # noqa: BLE001
@@ -116,8 +116,8 @@ def log(msg: str) -> None:
         ts = datetime.now().astimezone().isoformat(timespec="seconds")
         with open(_LOG_FILE, "a", encoding="utf-8") as f:
             f.write(f"{ts}  {msg}\n")
-    except Exception:  # noqa: BLE001
-        pass
+    except (OSError, UnicodeError):
+        return  # The message has already reached stderr.
 
 
 def _runtime_info() -> dict[str, Any]:
@@ -179,7 +179,9 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
                 "protocolVersion": client_version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                "instructions": SERVER_INSTRUCTIONS,
+                "instructions": (SERVER_INSTRUCTIONS if ACTIVE_TOOL_PROFILE != "lite" else
+                                 "Start with handoff_pack. Use checkpoint_put with expected_revision to save progress. "
+                                 "Use remember and recall for path-specific decisions."),
             },
         }
 
@@ -195,7 +197,7 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
-        if ACTIVE_TOOL_PROFILE == "core" and name not in CORE_TOOL_NAMES:
+        if ACTIVE_TOOL_PROFILE != "full" and name not in {t["name"] for t in _visible_tools()}:
             return {"jsonrpc": "2.0", "id": rid,
                     "error": {"code": -32601, "message": f"工具在当前模式({ACTIVE_TOOL_PROFILE})未启用: {name}"}}
         handler = HANDLERS.get(name)
@@ -307,7 +309,7 @@ def main() -> None:
     log(f"process start pid={os.getpid()} cwd={os.getcwd()}")
     try:
         store = Store()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log(f"Store 初始化失败: {exc}")
         raise
     log(f"ready, db={DB_PATH}")

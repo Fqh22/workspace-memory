@@ -23,7 +23,9 @@ jobs:
           python -m pip install dist/*.whl
           test "v$(python -c 'import importlib.metadata as m; print(m.version("workspace-memory"))')" = "$GITHUB_REF_NAME"
           python scripts/selftest_hooks.py
+          python scripts/selftest_onboarding.py
           cd "$RUNNER_TEMP"
+          workspace-memory demo
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' | workspace-memory | python -c 'import json,sys; assert json.load(sys.stdin)["result"]["serverInfo"]["name"] == "workspace-memory"'
       - uses: actions/upload-artifact@v4
         with:

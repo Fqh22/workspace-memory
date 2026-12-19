@@ -16,16 +16,17 @@
 from __future__ import annotations
 
 import argparse
-import os
 import json
+import os
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import projects as projects_mod  # noqa: E402
-from store import DB_PATH, Store  # noqa: E402
+import projects as projects_mod
+from store import DB_PATH, Store
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
@@ -58,59 +59,13 @@ def publish_handoff(
     )
 
 
-def hook_output(event: dict) -> dict:
-    from contextlib import closing
-
-    name = event.get("hook_event_name")
-    cwd = event.get("cwd")
-    if name not in ("SessionStart", "PreToolUse") or not isinstance(cwd, str):
-        return {}
-    project = projects_mod.project_from_cwd(cwd)
-    if not project:
-        return {}
-    root = projects_mod.project_dir(project)
-    if root is None:
-        return {}
-    if name == "PreToolUse":
-        if event.get("tool_name") not in ("Edit", "Write", "MultiEdit"):
-            return {}
-        file = event.get("tool_input", {}).get("file_path")
-        if not isinstance(file, str) or not file:
-            return {}
-        target = (Path(cwd) / file).resolve()
-        if not target.is_relative_to(root):
-            return {}
-        path = target.relative_to(root).as_posix()
-
-    store = Store()
-    with closing(store._conn):
-        if store.normalize_project(project) != project:
-            return {}
-        if name == "SessionStart":
-            import freshness
-
-            pack = store.handoff_pack(project, budget_tokens=1000)
-            rev = pack.get("handoffRevision")
-            claims = store.active_claims(project, limit=3)
-            if not (claims or pack["hasHandoff"] or pack["checkpoint"] or pack["factCount"]):
-                return {}
-            snap = store.get_snapshot(project, rev) if rev and rev != "missing" else None
-            tail = freshness.format_tail(freshness.evaluate_freshness(snap, root), claims)
-            context = "\n".join([pack["text"], f"expected_revision: {rev}", *tail])
-        else:
-            hits = store.recall("", project=project, path=path, limit=3)
-            if not hits:
-                return {}
-            context = f"{project} / {path}\n" + "\n".join(
-                f"- {m.title[:120]}: {m.content[:500]}" for m in hits
-            )
-    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": context}}
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    import wm_onboard
+    wm_onboard.register(sub)
+    sub.add_parser("codex-hook", help="Read a Codex hook event from stdin")
     sub.add_parser("claude-hook", help="Read a Claude Code hook event from stdin")
     sub.add_parser("state")
     sub.add_parser("projects")
@@ -194,7 +149,8 @@ def main() -> int:
 
     # ---- v0.6：体检 / 清理 / 恢复 / 草稿 ----
     p_doc = sub.add_parser("doctor")
-    p_doc.add_argument("--probe", type=int, default=6)
+    p_doc.add_argument("--plain", action="store_true", help="Show local client setup and diagnostic checks")
+    p_doc.add_argument("--probe", type=int, help="Opt in to inspecting N local DSH session logs")
 
     p_cl = sub.add_parser("cleanup")
     p_cl.add_argument("--apply", action="store_true", help="真的执行（默认只出计划）")
@@ -224,6 +180,7 @@ def main() -> int:
     p_st.add_argument("--project", default="")
     p_st.add_argument("--worktree", default="")
     p_st.add_argument("--plain", action="store_true")
+    p_st.add_argument("--stats", action="store_true", help="Include local hook activity")
 
     # 变更记录 → 记忆（增量、不调模型）
     p_ing = sub.add_parser("ingest")
@@ -235,10 +192,13 @@ def main() -> int:
     p_ing.add_argument("--dry-run", action="store_true")
 
     args = ap.parse_args()
-    if args.cmd == "claude-hook":
+    if args.cmd in wm_onboard.COMMANDS:
+        return wm_onboard.run(args)
+    if args.cmd in ("claude-hook", "codex-hook"):
+        from wm_hooks import hook_output
         try:
-            emit(hook_output(json.load(sys.stdin.buffer)))
-        except Exception as exc:
+            emit(hook_output(json.load(sys.stdin.buffer), args.cmd.split("-")[0]))
+        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, RuntimeError, KeyError) as exc:
             # Context is optional. Never echo event data or block the requested tool.
             print(f"workspace-memory hook skipped ({type(exc).__name__})", file=sys.stderr)
             emit({})
@@ -276,8 +236,8 @@ def main() -> int:
         import changelog as cl
 
         root = Path(args.root) if args.root else None
-        kw = dict(dry_run=args.dry_run, limit=args.limit,
-                  all_entries=args.all_entries)
+        kw = {"dry_run": args.dry_run, "limit": args.limit,
+                  "all_entries": args.all_entries}
         if args.file:
             p = Path(args.file)
             proj = args.project or p.parent.name
@@ -332,8 +292,8 @@ def main() -> int:
                 vecs = embed.embed([f"{args.title}\n{args.content}"])
                 if vecs:
                     s.add_vector(mid, vecs[0], embed.MODEL_NAME)
-            except Exception:  # noqa: BLE001
-                pass
+            except (ImportError, OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                print(f"Embedding skipped ({type(exc).__name__})", file=sys.stderr)
         emit({"ok": True, "id": mid, "created": created})
 
     elif args.cmd == "handoff_put":
@@ -439,7 +399,11 @@ def main() -> int:
         import doctor
 
         rep = doctor.run(s, session_probe=args.probe)
-        emit({"ok": True, **rep, "text": doctor.format_report(rep)})
+        onboarding = wm_onboard.report()
+        if args.plain:
+            print(onboarding["text"], doctor.format_report(rep), sep="\n")
+            return 0 if rep["ok"] else 1
+        emit({**rep, "text": doctor.format_report(rep), "onboarding": onboarding})
 
     elif args.cmd == "cleanup":
         import cleanup
@@ -537,7 +501,9 @@ def main() -> int:
             return 0
         _, rev = s.published_handoff(project)
         saved_snap = s.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None
-        target_dir = Path(wt).resolve() if Path(wt).is_dir() else projects_mod.project_dir(project)
+        target_dir = projects_mod.project_dir(project)
+        if args.worktree and Path(wt).is_dir():
+            target_dir = Path(wt).resolve()
         cp = s.get_checkpoint(project)
         tracked: list[str] = []
         if cp and isinstance(cp.meta, dict):
@@ -548,6 +514,12 @@ def main() -> int:
         fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
         claims = s.active_claims(project, limit=3)
         lines = freshness_mod.format_tail(fresh, claims)
+        stats = {}
+        if args.stats:
+            import wm_hooks
+            stats["activity"] = wm_hooks.activity(project)
+            for row in stats["activity"]:
+                lines.append(f"{row['client']} {wm_hooks.summary(row)}")
         if args.plain:
             sys.stdout.write(f"[workspace-memory:{project}] " + " | ".join(lines) + "\n")
             return 0
@@ -559,6 +531,7 @@ def main() -> int:
             "freshness": fresh,
             "claims": claims,
             "lines": lines,
+            **stats,
         })
 
     return 0

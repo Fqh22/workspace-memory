@@ -14,12 +14,25 @@ python -B scripts/selftest_pack.py
 python -B scripts/selftest_archive.py
 python -B scripts/selftest_collab.py
 python -B scripts/selftest_v1.py
+python -B scripts/selftest_hooks.py
+python -B scripts/selftest_onboarding.py
 python -B scripts/selftest_mcp.py
 python -B scripts/selftest_http.py
 node scripts/selftest_plugin.mjs
 ```
 
 [GitHub Actions 工作流](../.github/workflows/ci.yml) 维护完整检查列表，在 Linux 上使用 Python 3.10 和 3.12，并单独运行面板自测。HTTP 自测使用回环临时端口，涵盖读写版本、并发冲突、手工看板保护、离线发布，以及跨站写入和 DNS 重绑定拒绝。
+
+## 离线安装包验收
+
+准备好 Git、uv 和 Python 后执行以下命令。目标目录应只包含同一版本的一组发行包。
+
+```sh
+uv build --out-dir dist/check
+python -B scripts/selftest_wheel.py dist/check
+```
+
+脚本在 `build/wheel-tests/` 下创建独立的 uv 缓存、工具目录、临时数据库、仓库和第二棵工作树。它从本地 wheel 安装，禁用网络索引，执行生成的命令，检查三档工具数量、两种客户端的模拟事件及卸载保留行为。人工接力验收见[路线图](roadmap.md)。
 
 ## 贡献约定
 

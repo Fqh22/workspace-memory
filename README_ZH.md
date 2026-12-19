@@ -19,7 +19,27 @@ uvx workspace-memory
 | 隐私 | 文件本地保存 | 取决于模型部署位置 | 默认本地 SQLite，hook 内容进入客户端上下文 |
 | 多 agent 并发冲突 | 手动协调 | 取决于具体实现 | 在途声明、版本检查、兼容更新自动合并 |
 
-### Claude Code 自动交接
+### 在 Claude Code 或 Codex 体验交接（1.2+）
+
+第一条命令用临时项目模拟交接、路径命中和重复编辑，可在任意目录运行。其余命令请在可信项目根目录运行。只接入一个客户端时，把 `both` 换成 `claude` 或 `codex`。
+
+```sh
+uvx workspace-memory demo
+uvx workspace-memory setup both --dry-run
+uvx workspace-memory setup both
+uvx workspace-memory init --dry-run
+uvx workspace-memory init
+uvx workspace-memory resume
+uvx workspace-memory doctor --plain
+```
+
+`setup` 在项目内配置 MCP 和 Hook。重启客户端，检查项目和 Hook 信任提示。生成的命令使用 `uvx --offline`，客户端需能访问同一套 uv 和缓存。新版上架前，本地构建可先用 `uv tool install path/to/wheel.whl` 安装。
+
+`init` 参考最近五条提交标题、文档标题和构建文件，保留已有交接。分享前请先查看预览。用 `uvx workspace-memory status --stats --plain` 看触发次数和去重情况。用 `uvx workspace-memory uninstall --dry-run` 预览，再执行 `uvx workspace-memory uninstall` 撤销接入，保留交接和记忆。
+
+[接入细节](docs/install.md) · [路线图和验收步骤](docs/roadmap.md)
+
+### 手动配置 Claude Code Hook（与 setup 二选一）
 
 在可信项目根目录启动 Claude Code。将以下配置合入 `.claude/settings.json`。开场读取交接包，编辑时按相对路径查决策。hook 只补充上下文，不拦截操作，模型可能在下一轮才读到提示。
 
@@ -48,7 +68,7 @@ uvx --offline workspace-memory remember --project shop --kind decision --title P
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## 核心特性（v1.1.0）
+## 核心特性
 
 - **零强制依赖 & 标准封装**：核心交接、MCP（stdio + 无状态 Streamable HTTP）与 SQLite FTS5 中文 bigram 检索均为纯 Python 标准库实现；提供标准 `pyproject.toml`（`workspace-memory` / `workspace-memory-server` 入口），`numpy` 与 `zstandard` 均为可选加速。
 - **字段级三路自动合并**：多 Agent 持旧 `expected_revision` 并发更新互不重叠字段（如一方改 `done`、另一方改 `validation`）或增量追加列表时，服务端基于历史快照自动三路合并并发布，消灭假冲突重试；仅在同标量并发修改或破坏性编辑时拦截冲突。
