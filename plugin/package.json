@@ -12,14 +12,14 @@
     "mcp",
     "sqlite"
   ],
-  "homepage": "https://github.com/Fqh22/dsh-rag",
+  "homepage": "https://github.com/Fqh22/workspace-memory",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Fqh22/dsh-rag.git",
+    "url": "git+https://github.com/Fqh22/workspace-memory.git",
     "directory": "plugin"
   },
   "bugs": {
-    "url": "https://github.com/Fqh22/dsh-rag/issues"
+    "url": "https://github.com/Fqh22/workspace-memory/issues"
   },
   "author": "Fqh22",
   "license": "MIT",

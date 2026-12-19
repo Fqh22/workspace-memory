@@ -26,7 +26,7 @@ def run(*args, event=None, fail=False):
     return json.loads(proc.stdout) if event else proc.stdout
 
 
-def hook(name, session="a"):
+def hook(name, session="a", tool="edit_file", arg_key="Path", target=None):
     return run(
         "antigravity-hook",
         event={
@@ -34,7 +34,7 @@ def hook(name, session="a"):
             "cwd": str(root),
             "workspacePaths": [str(root)],
             "conversationId": session,
-            "toolCall": {"name": "edit_file", "args": {"file_path": "src/pay.py"}},
+            "toolCall": {"name": tool, "args": {arg_key: target or str(root / "src/pay.py")}},
         },
     )
 
@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
         os.environ,
         HOME=tmp,
         USERPROFILE=tmp,
+        CODEX_HOME=str(base / ".codex"),
         DSH_RAG_PROJECTS_ROOT=str(root.parent),
         DSH_RAG_DATA=str(base / "state"),
         DSH_RAG_DB=str(base / "local.db"),
@@ -79,7 +80,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"No changes" in run("setup", "antigravity")
     assert "Test retries" in hook("SessionStart")["injectSteps"][0]["userMessage"]
     assert "LOCAL-ONLY" in hook("PreToolUse")["reason"]
+    queued = hook("PreInvocation")
+    assert "LOCAL-ONLY" in queued["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert hook("PreInvocation") == {}
     assert hook("PreToolUse") == {}
+    assert hook("PreToolUse", "a2", tool="write_file", arg_key="Path") and "LOCAL-ONLY" in hook("PreInvocation", "a2")["injectSteps"][0]["systemMessage"]["systemMessage"]
     run("uninstall", "antigravity")
     assert not cfg.exists() and not hooks.exists()
 
@@ -117,11 +122,17 @@ with tempfile.TemporaryDirectory() as tmp:
             and "HTTP-ONLY" in result["reason"]
             and "LOCAL-ONLY" not in result["reason"]
         )
+        queued_http = hook("PreInvocation", "b")
+        assert "HTTP-ONLY" in queued_http["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert hook("PreInvocation", "b") == {}
         assert not hook("PreToolUse", "b")
         assert (
             json.loads(run("doctor"))["onboarding"]["clients"]["antigravity"]["transport"]
             == "loopback-http"
         )
+        run("setup", "codex")
+        assert b"uses loopback-http while codex uses local stdio" in run("doctor", "--plain")
+        run("uninstall", "codex")
     finally:
         server.terminate()
         server.wait(timeout=8)

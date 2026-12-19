@@ -125,6 +125,57 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         if r.kind not in PROTECTED_KINDS and r.use_count == 0 and r.created_at < cutoff
     ]
 
+    # 6) 路径已消失的绑定决策（默认只提醒；传 include_stale_paths=True 时纳入候选归档）
+    import projects as projects_mod
+
+    stale_paths: list[dict[str, Any]] = []
+    include_stale = bool(overrides.get("include_stale_paths"))
+    for r in repo.scan(kinds=["decision", "pitfall"], status="active"):
+        meta = getattr(r, "meta", None) or {}
+        raw_paths = meta.get("paths") if isinstance(meta, dict) else None
+        if not isinstance(raw_paths, list) or not raw_paths:
+            continue
+        concrete = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip() and not any(c in p for c in "*?[")]
+        globs = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip() and any(c in p for c in "*?[")]
+        if not concrete:
+            continue
+        root = projects_mod.project_dir(r.namespace)
+        if root is None or not root.is_dir():
+            continue
+        root_res = root.resolve()
+        # Conservatively preserve if any path is absolute, escapes project root, or any glob matches/errors.
+        uncertain = False
+        for p in (*concrete, *globs):
+            if Path(p).is_absolute():
+                uncertain = True
+                break
+        if uncertain:
+            continue
+        for g in globs:
+            try:
+                if any(root.glob(g)):
+                    uncertain = True
+                    break
+            except (OSError, ValueError):
+                uncertain = True
+                break
+        if uncertain:
+            continue
+        all_missing = True
+        for p in concrete:
+            try:
+                target = (root / p).resolve()
+                if not target.is_relative_to(root_res) or target.exists():
+                    all_missing = False
+                    break
+            except (OSError, ValueError):
+                all_missing = False
+                break
+        if all_missing:
+            stale_paths.append({"id": int(r.id), "project": r.namespace, "title": r.title, "paths": concrete})
+            if include_stale:
+                add(r, "path-missing", f"绑定路径已不存在：{', '.join(concrete[:3])}")
+
     # 去重（同一条可能同时命中多条规则，保留第一条）
     uniq: dict[int, dict[str, Any]] = {}
     for c in candidates:
@@ -147,6 +198,11 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
             "count": len(never),
             "chars": sum(len(r.content or "") for r in never),
             "note": f"{policy['hard_days']} 天以上、一次没被检索命中过的普通记忆（只提醒，不自动归档）",
+        },
+        "stalePaths": {
+            "count": len(stale_paths),
+            "items": stale_paths[:20],
+            "note": "绑定具体路径已全部不存在的决策/踩坑（传 --stale-paths 可纳入归档候选）",
         },
     }
 
@@ -255,4 +311,8 @@ def format_plan(result: dict[str, Any]) -> str:
     if nu.get("count"):
         lines.append("")
         lines.append(f"提醒：{nu['note']} —— {nu['count']} 条 / {nu['chars'] / 1024:.1f} KB")
+    sp = result.get("stalePaths") or {}
+    if sp.get("count"):
+        lines.append("")
+        lines.append(f"提醒：{sp['note']} —— {sp['count']} 条")
     return "\n".join(lines)

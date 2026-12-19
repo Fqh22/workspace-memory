@@ -38,6 +38,10 @@ DB_PATH = __import__("pathlib").Path(
 # 一个项目最多保留的 active checkpoint 数（更早的自动 superseded，可追溯）
 MAX_ACTIVE_CHECKPOINTS = 1
 
+# 允许被 remember(supersedes_id=...) 替代的用户记忆类型；禁止替代 checkpoint/handoff/baseline/session 等系统记录
+SUPERSEDEABLE_KINDS = ("decision", "pitfall", "fact", "todo", "note")
+_SUPERSEDEABLE_SQL = "('decision','pitfall','fact','todo','note')"
+
 
 def now_iso() -> str:
     return schema.now_iso()
@@ -223,6 +227,61 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
             (int(mid), tokenize_zh(title), tokenize_zh(content)),
         )
 
+    def store_id(self) -> str:
+        """Stable unique identifier for this SQLite store (persisted in meta table)."""
+        import uuid
+
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key='store_id'").fetchone()
+            if row and row["value"]:
+                return str(row["value"])
+            sid = uuid.uuid4().hex
+            self._conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES ('store_id', ?)", (sid,)
+            )
+            self._conn.commit()
+            row2 = self._conn.execute("SELECT value FROM meta WHERE key='store_id'").fetchone()
+            return str(row2["value"]) if row2 and row2["value"] else sid
+
+    def get_memories_by_ids(
+        self, project: str | None, ids: list[int], *, active_only: bool = True
+    ) -> list[Memory]:
+        """Exact primary-key batch lookup (O(k), never limited by recent-window truncation)."""
+        clean = [int(i) for i in dict.fromkeys(ids) if isinstance(i, int) and not isinstance(i, bool) and i > 0][:50]
+        if not clean:
+            return []
+        ph = ",".join("?" * len(clean))
+        sql = f"SELECT * FROM memories WHERE id IN ({ph})"
+        params: list[Any] = list(clean)
+        if project:
+            sql += " AND project = ?"
+            params.append(self.normalize_project(project))
+        if active_only:
+            sql += " AND status = 'active'"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        by_id = {int(r["id"]): self._memory_from_row(r) for r in rows}
+        return [by_id[i] for i in clean if i in by_id]
+
+    def _project_head_commit(self, project: str) -> str:
+        root = projects_mod.project_dir(project)
+        if not root or not (root / ".git").exists():
+            return ""
+        try:
+            import subprocess
+
+            res = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=1,
+                check=True,
+            )
+            sha = res.stdout.strip()
+            return sha if len(sha) >= 7 and all(c in "0123456789abcdef" for c in sha.lower()) else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
     def remember(
         self,
         project: str,
@@ -235,6 +294,7 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         meta: dict[str, Any] | None = None,
         source: str = "manual",
         revive: bool = False,
+        supersedes_id: int | None = None,
     ) -> tuple[int, bool]:
         """写入一条记忆。返回 (id, 是否新建)。内容完全相同时幂等返回旧 id。
 
@@ -248,24 +308,67 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         content = (content or "").strip()
         ts = ts or now_iso()
         h = self._hash(project, title, content)
-        meta_json = json.dumps(meta or {}, ensure_ascii=False, sort_keys=True)
+        meta_dict = dict(meta) if isinstance(meta, dict) else {}
+        if meta_dict.get("paths") and not meta_dict.get("source_commit"):
+            head_sha = self._project_head_commit(project)
+            if head_sha:
+                meta_dict["source_commit"] = head_sha
+        meta_json = json.dumps(meta_dict, ensure_ascii=False, sort_keys=True)
 
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, status FROM memories WHERE content_hash = ?", (h,)
+                "SELECT id, status, kind FROM memories WHERE content_hash = ?", (h,)
             ).fetchone()
             if row:
-                # 内容相同但状态不同时，只有显式要求才改回去。
-                # put_handoff 会先把旧卡置 superseded，再用同样内容写一遍，
-                # 如果这里不恢复 active，结果就是「一张生效的卡都没有」。
-                if revive and row["status"] != status:
+                # 内容相同但状态不同时，只有显式 revive 或以 supersedes_id 恢复用户决策才重新激活。
+                changed = False
+                need_reembed = False
+                effective_status = row["status"]
+                want_reactivate = revive or (
+                    bool(supersedes_id)
+                    and status == "active"
+                    and kind in SUPERSEDEABLE_KINDS
+                    and row["kind"] in SUPERSEDEABLE_KINDS
+                )
+                if want_reactivate and row["status"] != status:
+                    if row["status"] == "archived" and status == "active":
+                        need_reembed = True
+                    if meta_dict:
+                        self._conn.execute(
+                            "UPDATE memories SET status=?, superseded_by=NULL, meta_json=?, updated_at=? WHERE id=?",
+                            (status, meta_json, now_iso(), int(row["id"])),
+                        )
+                    else:
+                        self._conn.execute(
+                            "UPDATE memories SET status=?, superseded_by=NULL, updated_at=? WHERE id=?",
+                            (status, now_iso(), int(row["id"])),
+                        )
+                    effective_status = status
+                    changed = True
+                if (
+                    supersedes_id
+                    and effective_status == "active"
+                    and kind in SUPERSEDEABLE_KINDS
+                    and row["kind"] in SUPERSEDEABLE_KINDS
+                    and int(supersedes_id) != int(row["id"])
+                ):
                     self._conn.execute(
-                        "UPDATE memories SET status=?, updated_at=? WHERE id=?",
-                        (status, ts, int(row["id"])),
+                        f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
+                        f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
+                        (int(row["id"]), now_iso(), int(supersedes_id), project),
                     )
+                    changed = True
+                if changed:
                     self._conn.commit()
-                return int(row["id"]), False
+                mid_existing = int(row["id"])
+            else:
+                mid_existing = None
+        if mid_existing is not None:
+            if need_reembed:
+                self._reembed(mid_existing, title, content)
+            return mid_existing, False
 
+        with self._lock:
             self._touch_project(project, ts)
             cur = self._conn.execute(
                 """INSERT INTO memories
@@ -276,6 +379,12 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
                  source, ts, ts, h),
             )
             mid = int(cur.lastrowid)
+            if supersedes_id and status == "active" and kind in SUPERSEDEABLE_KINDS and int(supersedes_id) != mid:
+                self._conn.execute(
+                    f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
+                    f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
+                    (mid, now_iso(), int(supersedes_id), project),
+                )
             self._fts_put(mid, title, content)
             self._conn.commit()
             self._invalidate_vec_cache()

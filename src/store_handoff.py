@@ -246,7 +246,10 @@ class HandoffMixin:
         meta: dict[str, Any],
         session_id: str | None = None,
         source: str = "archive-draft",
-    ) -> int:
+        *,
+        only_if_stop_or_missing: bool = False,
+        stop_fingerprint: str | None = None,
+    ) -> int | None:
         """写一份状态草稿（不覆盖生效状态）。同项目只留最新一份草稿。"""
         project = self.normalize_project(project)
         payload = dict(meta)
@@ -258,6 +261,14 @@ class HandoffMixin:
 
         with projects_mod.handoff_lock(projects_mod.handoff_path(project)), self._lock:
             prev = self.get_draft(project)
+            if only_if_stop_or_missing and prev is not None:
+                prev_meta = prev.meta if isinstance(prev.meta, dict) else {}
+                if (
+                    not str(prev.source or "").endswith("-stop")
+                    or not prev_meta.get("stop_fingerprint")
+                    or (stop_fingerprint and prev_meta.get("stop_fingerprint") == stop_fingerprint)
+                ):
+                    return None
             if prev is not None:
                 mid = prev.id
                 h = self._hash(project, "项目状态草稿", text)

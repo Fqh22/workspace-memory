@@ -10,8 +10,12 @@ import projects as projects_mod
 
 def fmt_memory(m: Any) -> str:
     bind = ""
-    if isinstance(getattr(m, "meta", None), dict) and m.meta.get("paths"):
-        bind = f" | paths: {', '.join(str(x) for x in m.meta['paths'])}"
+    meta = getattr(m, "meta", None)
+    if isinstance(meta, dict):
+        if meta.get("paths"):
+            bind += f" | paths: {', '.join(str(x) for x in meta['paths'])}"
+        if meta.get("source_commit"):
+            bind += f" | commit: {str(meta['source_commit'])[:7]}"
     return (
         f"### [{m.project}] {m.title}\n"
         f"- 类型: {m.kind} | 状态: {m.status} | 时间: {m.created_at} | id: {m.id}{bind}\n"
@@ -99,6 +103,22 @@ def make_handlers(
     """构建工具名 -> 处理函数映射表；通过 getter 注入状态，保持完全可测试与无循环依赖。"""
 
     def tool_recall(args: dict[str, Any]) -> dict[str, Any]:
+        raw_ids = args.get("ids")
+        if isinstance(raw_ids, list) and raw_ids:
+            clean_ids = [
+                int(x) for x in raw_ids if isinstance(x, int) and not isinstance(x, bool) and x > 0
+            ][:50]
+            if not clean_ids:
+                return err("ids 必须是正整数数组")
+            ms = get_store().get_memories_by_ids(
+                args.get("project") or None,
+                clean_ids,
+                active_only=not bool(args.get("include_superseded")),
+            )
+            if not ms:
+                return ok("未检索到匹配的生效记忆。")
+            head = f"检索到 {len(ms)} 条相关记忆（ids={clean_ids}）：\n\n"
+            return ok(head + "\n".join(fmt_memory(m) for m in ms))
         q = (args.get("query") or "").strip()
         target_path = (args.get("path") or "").strip() or None
         if not q and not target_path:
@@ -128,12 +148,20 @@ def make_handlers(
             if isinstance(raw_paths, list) else []
         )
         meta = {"paths": clean_paths} if clean_paths else None
+        raw_sup = args.get("supersedes_id")
+        sup_id = (
+            int(raw_sup)
+            if (isinstance(raw_sup, int) and not isinstance(raw_sup, bool))
+            or (isinstance(raw_sup, str) and raw_sup.isdigit())
+            else None
+        )
         mid, created = store.remember(
             project=project,
             kind=args.get("kind") or "fact",
             title=args.get("title") or "",
             content=args.get("content") or "",
             meta=meta,
+            supersedes_id=sup_id,
         )
         hint = orphan_project_hint(project)
         if not created:

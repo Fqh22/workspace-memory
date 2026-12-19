@@ -134,21 +134,26 @@ def _edit(raw, rel, client, owned, remove, root):
             expected = ag.handlers()
         if not isinstance(section, dict):
             raise TypeError(f"Invalid {rel}")
-        if NAME in section and section[NAME] != expected:
-            raise ValueError(f"Existing {NAME} in {rel} differs. Review before changing it.")
+        is_hooks = rel == ag.HOOKS
+        if NAME in section:
+            managed = ag.is_managed_hooks(section[NAME]) if is_hooks else section[NAME] == expected
+            if not managed:
+                raise ValueError(f"Existing {NAME} in {rel} differs. Review before changing it.")
         if remove:
             if NAME not in section:
                 return raw
             del section[NAME]
             if not section and owned.get("container"):
                 del config["mcpServers"]
-        elif NAME in section:
+        elif NAME in section and section[NAME] == expected:
             return raw
         else:
             section[NAME] = expected
             owned[NAME] = True
         new, empty = _dump(config), not config
     elif rel.endswith(".toml"):
+        if not remove and ag.codex_endpoint(root) not in ("missing", "stdio"):
+            return raw
         new = _toml(raw, owned, remove)
         empty = not new
     else:
@@ -310,7 +315,14 @@ def inspect(root):
                     for event, expected in ag.handlers().items():
                         status[event] = actual.get(event) == expected and actual.get("enabled", True)
                 elif rel.endswith(".toml"):
-                    status["mcp"] = bool(raw and _toml(raw, {}, False) == raw)
+                    route = ag.codex_endpoint(root)
+                    if route not in ("missing", "stdio"):
+                        status["mcp"] = True
+                        status["transport"] = "loopback-http"
+                    else:
+                        status["mcp"] = bool(raw and _toml(raw, {}, False) == raw)
+                        if status["mcp"]:
+                            status["transport"] = "stdio"
                 elif rel == ".mcp.json":
                     entry = _json(raw).get("mcpServers", {}).get(NAME)
                     status["mcp"] = entry in (MCP, dict(MCP, type="stdio"))

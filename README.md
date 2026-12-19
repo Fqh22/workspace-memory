@@ -1,182 +1,119 @@
 # Workspace Memory
 
-> **Language**: **English** | [中文](README_ZH.md)
-
-Resume work in another coding client. Workspace Memory reads the project handoff from `HANDOFF.md` and surfaces decisions when you edit matching files. From your project directory, start the MCP server with [uv](https://docs.astral.sh/uv/).
-
-```sh
-uvx workspace-memory
-```
-
-The first run installs the package from [PyPI](https://pypi.org/project/workspace-memory/). The server then waits for MCP requests on stdio. Press Ctrl+C to stop it.
-
-![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
-
-| Dimension | Plain Markdown | Background model | workspace-memory |
-|---|---|---|---|
-| Dependencies | Text editor | Model and background job | Python 3.10+ standard library |
-| Token cost | Text you load | Summaries and retrieved text | Budgeted pack, up to 3 path matches |
-| Privacy | Local file | Depends on model hosting | Local SQLite, hook output enters client context |
-| Multi-agent conflicts | Manual coordination | Varies by implementation | Claims, revision checks and compatible merges |
-
-### Try a handoff in Claude Code or Codex (1.2+)
-
-Run `demo` from anywhere. It uses a temporary checkout example and simulated events. Run the remaining commands from a trusted project root. Substitute `claude` or `codex` for `both` to configure just one client.
-
-```sh
-uvx workspace-memory demo
-uvx workspace-memory setup both --dry-run
-uvx workspace-memory setup both
-uvx workspace-memory init --dry-run
-uvx workspace-memory init
-uvx workspace-memory resume
-uvx workspace-memory doctor --plain
-```
-
-Setup adds project-local MCP and hooks. Restart the client and review its trust prompts. The generated commands use `uvx --offline`, so the client needs the same uv installation and cached package. For a local build before PyPI release, install the wheel with `uv tool install path/to/wheel.whl` first.
-
-`init` uses five recent commit subjects, document headings and manifest filenames. Review the preview before sharing. Existing handoffs are preserved. Use `uvx workspace-memory status --stats --plain` to check hook calls and suppressed duplicates. Undo integration with `uvx workspace-memory uninstall --dry-run`, then `uvx workspace-memory uninstall`. Your handoff and memory remain.
-
-[Setup details](docs/install.md) · [Roadmap and acceptance checks](docs/roadmap.md)
-
-For Antigravity use `uvx workspace-memory setup antigravity --dry-run`, then remove `--dry-run`. Run `setup codex` separately for Codex. The `both` shortcut still means Claude Code and Codex. See [Antigravity setup and limits](docs/install.md#antigravity).
-
-### Manual Claude Code hooks (alternative to setup)
-
-Launch Claude Code in a trusted project root. Merge this into `.claude/settings.json`. SessionStart loads the handoff. PreToolUse looks up decisions by relative path. Hooks add context without blocking edits. The model may see it only on the next turn.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
-    ],
-    "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
-    ]
-  }
-}
-```
-
-Run the first command once to cache the wheel for offline hooks. In a directory named `shop`, add a `HANDOFF.md` and bind a decision.
-
-```sh
-uvx --offline workspace-memory remember --project shop --kind decision --title Payments --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
-```
-
-Installed commands use the parent of the current Git repository (or current directory outside Git) as the workspace. Data lives under `~/.workspace-memory/` per workspace. Embeddings default to off. `DSH_RAG_*` keeps the original `dsh-rag` name for compatibility. Set the same `DSH_RAG_PROJECTS_ROOT` and `DSH_RAG_DATA` to share state with a source checkout.
-
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Key Features
+> **Language**: **English** | [中文](README_ZH.md)
 
-- **Zero Mandatory Dependencies**: Core handoffs, MCP transports (stdio + stateless Streamable HTTP), and SQLite FTS5 search run purely on Python's standard library. Standard `pyproject.toml` packaging (`workspace-memory` / `workspace-memory-server`), with `numpy` and `zstandard` as optional accelerators.
-- **Server-Side 3-Way Field-Level Auto-Merge**: When two agents holding the same `expected_revision` concurrently update non-overlapping fields (e.g. Agent A appends `done`, Agent B appends `validation`), the server automatically 3-way merges using the ancestor snapshot and publishes cleanly — eliminating wasted conflict-retry LLM turns. Only genuine same-field scalar or destructive list conflicts are rejected.
-- **Path-Scoped Decision Memory (Zero-Vector Recall)**: Bind decisions or pitfalls to code paths/globs with `remember(..., paths=["src/store*.py", "app_core/memory"])`, and retrieve them deterministically via `recall(..., path="src/store_search.py")` without embeddings or API calls.
-- **3-State Workspace Freshness Traffic Light**: Anchors Git/filesystem fingerprints on every `synced` handoff (excluding `HANDOFF.md` itself). Reading `handoff_pack` or running `cli.py status` reports 🟢 fresh / 🔴 stale (with changed-file summary) / ⚪ unknown (diverged worktrees never get a false green light).
-- **Multi-Agent Work Claims & Anti-Drift Guardrails**: `work_claim` / `work_release` let agents declare active modules (2h default TTL, auto-released on `checkpoint_put`); warns gently on unregistered project names; HTTP mode defaults to a lean `core` tool profile (13 tools) to save prompt tokens.
-- **Clean Modular Architecture**: Protocol dispatch, declarative schemas, handlers, HTTP transport, 3-way merge, and search/handoff/collab stores are cleanly decoupled and CI-guarded for zero circular imports.
+**Switch coding agents without re-explaining your repository.** Workspace Memory keeps your active handoff in `HANDOFF.md` and surfaces path-bound decisions when Claude Code, Codex, or Antigravity edits matching files — using only the Python 3.10+ standard library and local SQLite.
+
+![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
 
 ---
 
-## Quick Start
+## Try It in 30 Seconds (Zero Side Effects)
 
-Requires Git and Python 3.10+.
+Run `demo` from anywhere with [uv](https://docs.astral.sh/uv/). It spins up a disposable checkout repo, simulates `SessionStart` + `PreToolUse` path matching + duplicate suppression, and cleans up automatically:
 
-### Option 1: Stateless HTTP MCP (Recommended, Zero Dependencies)
-
-```bash
-git clone https://github.com/Fqh22/workspace-memory.git
-cd workspace-memory
-
-# Point to your projects parent directory if cloned standalone
-# export DSH_RAG_PROJECTS_ROOT=/path/to/your/projects
-
-python src/server.py --http 127.0.0.1:8765
+```sh
+uvx workspace-memory demo
 ```
 
-Or install as a standard editable CLI package:
+*(Upgrading from an older cached version? Run `uvx --refresh workspace-memory demo` once to refresh your uv cache.)*
 
-```bash
-pip install -e .          # zero third-party dependencies
-# pip install -e ".[all]" # optional: numpy vector acceleration + zstandard
+---
+
+## Set Up in a Trusted Project (1 Minute)
+
+Run from your project root. Every setup step supports `--dry-run` and can be cleanly reversed with `uninstall` without touching your `HANDOFF.md` or memory database.
+
+```sh
+# 1. Configure MCP + native hooks (choose: claude, codex, antigravity, or both for claude+codex)
+uvx workspace-memory setup both --dry-run
+uvx workspace-memory setup both
+# For Antigravity: uvx workspace-memory setup antigravity
+
+# 2. Seed an initial HANDOFF.md from local docs & recent commits (preserves any existing file)
+uvx workspace-memory init --dry-run
+uvx workspace-memory init
+
+# 3. Verify routes, hooks, and database consistency
+uvx workspace-memory doctor --plain
+```
+
+Restart your client and approve project/hook trust when prompted. To undo integration at any time:
+
+```sh
+uvx workspace-memory uninstall --dry-run
+uvx workspace-memory uninstall
+```
+
+Want your agents to follow a clean handoff routine automatically? Drop [docs/SKILL.md](docs/SKILL.md) into your client's skills folder.
+
+---
+
+## Why Workspace Memory?
+
+- **Zero Mandatory Dependencies, Zero Background LLM Calls**: Core handoffs, MCP transports (stdio + stateless Streamable HTTP), and SQLite FTS5 search run purely on Python 3.10+ stdlib. No background summarization daemons, no hidden Git branches, no silent rewriting of your notes.
+- **Deterministic Path-Scoped Decisions + Git Stale Checks**: Bind gotchas to files or globs (`remember(..., paths=["src/pay*.py"])`) and surface them automatically when editing matching files — with zero embeddings required, per-session deduplication, and `git diff` staleness hints (`[verify: path changed since <sha>]`) when the code moves underneath an old decision.
+- **3-State Freshness Traffic Light + 3-Way Auto-Merge**: Every published `HANDOFF.md` anchors a Git/filesystem fingerprint (🟢 fresh / 🔴 stale / ⚪ unknown). When two agents concurrently update non-overlapping fields (`done` vs `validation`), the server 3-way merges cleanly instead of wasting LLM turns on false conflicts.
+- **Multi-Client Single-Store Consistency**: Share one local loopback HTTP MCP server (`http://127.0.0.1:8765/mcp`) across Antigravity, Codex, and other clients; `doctor --plain` checks routes and `store_id` to warn you before clients silently split across two databases.
+
+---
+
+## Where It Fits
+
+| Dimension | `AGENTS.md` / `CLAUDE.md` | Client Native Memory | Background-LLM Memory | **Workspace Memory** |
+|---|---|---|---|---|
+| Best for | Static repo rules & style | Personal chat preferences | Fuzzy long-term recall | **Active handoffs + path-bound decisions** |
+| Dependencies | Text editor | Built into one client | External LLM + vector DB | **Python 3.10+ stdlib + local SQLite** |
+| Token cost | Loaded every turn | Managed by client | Unpredictable retrieval bloat | **Budgeted pack, max 3 path matches, session dedup** |
+| Stale-fact guard | Manual edits | Minimal | High risk of confident drift | **Git freshness traffic light + `[verify]` hints + `supersedes_id`** |
+| Multi-agent safety | Manual merge | Single-client silo | Varies | **Work claims, revision locks, 3-way field auto-merge** |
+
+---
+
+## Boundaries & Known Limits
+
+We prefer stating limits upfront rather than hiding them:
+
+- **Single-developer local workflows only**: HTTP listens on `127.0.0.1` loopback, rejects non-loopback `Host` and cross-site requests (optional `DSH_RAG_TOKEN`), and has **no cloud sync** or multi-user hosting.
+- **No automatic LLM summaries**: `init` and `Stop` drafts only record deterministic local facts (headings, commits, changed files). Writing the actual goal, validation, and decisions stays with the active agent or human.
+- **Antigravity (`agy 1.5.25`) specifics**:
+  - `agy` currently loads MCP servers from global `~/.gemini/config/mcp_config.json` or enabled plugins (not project `.agents/mcp_config.json`). Register globally with `agy mcp add` or reuse the local HTTP service.
+  - Antigravity's native `PreToolUse` does not guarantee model visibility for allow `reason`, so Workspace Memory queues matched IDs (no raw text persisted), re-verifies they are still active, and injects them via `PreInvocation` `injectSteps` on the next model step. This is a **next-step reminder, not a pre-edit hard blocker**.
+- **`Stop` candidate drafts**: Currently generated in local stdio mode only (skipped in HTTP mode); never overwrites manual/archive drafts or published `HANDOFF.md`.
+- **Fail-open by design**: Hook errors or offline HTTP servers never block file edits or silently fall back to a different local database.
+
+---
+
+## Shared HTTP Server & Core Workflow
+
+To share one persistent store across multiple clients on the same machine:
+
+```sh
 workspace-memory-server --http 127.0.0.1:8765
+# Point Streamable HTTP MCP clients to http://127.0.0.1:8765/mcp
+# Health check (includes stable store_id): GET http://127.0.0.1:8765/healthz
 ```
 
-Point any Streamable HTTP MCP client to `http://127.0.0.1:8765/mcp` (health check: `GET http://127.0.0.1:8765/healthz`).
-
-> **Source checkout defaults**
-> - **Projects Root**: Defaults to the **parent directory** of this repository (treating sibling folders as projects). If cloned standalone (e.g. under `~/Downloads`), set `DSH_RAG_PROJECTS_ROOT=/path/to/your/code`.
-> - **Offline & Keyless**: `DSH_RAG_EMBED` defaults to `zhipu`, gracefully falling back to local FTS5 + path-scoped recall when no API key is configured. Set `DSH_RAG_EMBED=off` for silent offline mode.
-> - **No DSH Required**: Originally named `dsh-rag`, environment variables keep the `DSH_RAG_*` prefix for backward compatibility. HTTP mode hides all DSH-specific tools by default and works with any MCP client.
-> - **Scope**: Designed for **single-developer local multi-agent workflows** (`127.0.0.1` loopback). HTTP rejects non-loopback `Host` values and cross-site writes; set `DSH_RAG_TOKEN` to require a Bearer token. No cloud sync.
-
-### Option 2: DeepSeek Harness (DSH) Integration
-
-Open your target DSH profile once, then run the platform installer (`scripts/install.ps1` on Windows or `scripts/install.sh` on macOS/Linux). See [Installation & Setup](docs/install.md).
-
----
-
-## Core Workflow
-
-### 1. Multi-Agent Handoff & Collision Prevention
-
-1. **Read on start**: Call `handoff_pack({"project": "my-project", "worktree": "/abs/path"})` to get the cache-friendly layered pack, freshness traffic light, active claims, and `expected_revision` (`project` can be auto-detected from `worktree`).
-2. **Claim active work (optional)**: Call `work_claim({"project": "my-project", "actor": "codex", "focus": "refactor store", "files": ["src/store.py"]})`.
-3. **Publish on finish**: Call `checkpoint_put` with `expected_revision` (plus `append: true` and `claim_id` when collaborating):
-
-```json
-{
-  "project": "my-project",
-  "expected_revision": "<revision-from-handoff_pack>",
-  "goal": "Complete import pipeline",
-  "done": ["Verified sample CSV import"],
-  "next": ["Test empty-file error handling"],
-  "validation": ["All import unit tests pass"],
-  "files": [{"path": "tests/fixtures/import.csv", "why": "Verified input fixture"}],
-  "append": true,
-  "actor": "codex",
-  "claim_id": "clm_xxxxxxxxxx"
-}
-```
-
-### 2. Path-Scoped Decision Memory
-
-```json
-// Bind a decision to file/directory globs
-remember({
-  "project": "my-project",
-  "kind": "decision",
-  "title": "Keep core storage free of mandatory numpy imports",
-  "content": "Fall back to stdlib array/math when numpy is not installed.",
-  "paths": ["src/store*.py"]
-})
-
-// Deterministically recall before editing matching files (zero vectors required)
-recall({"query": "", "project": "my-project", "path": "src/store_search.py"})
-```
-
-### 3. Lightweight Hooks (Deterministic Status Check)
-
-```bash
-# 1-line freshness traffic light + active claims for SessionStart hooks or terminal
-python -B src/cli.py status --worktree /path/to/repo --plain
-
-# Optional non-blocking Git post-commit hook helper
-python scripts/hooks/git-post-commit.py
-```
+Basic MCP loop (5 tools in `DSH_RAG_TOOL_PROFILE=lite`, 13 in HTTP default `core`, 19 in stdio `full`):
+1. **Start**: `handoff_pack(project, worktree)` → layered context, freshness light, active claims, `expected_revision`.
+2. **Record decisions**: `remember(project, kind="decision", title, content, paths=["src/pay*.py"], supersedes_id?)`.
+3. **Publish**: `checkpoint_put(project, goal, done, next, validation, expected_revision, worktree, actor)`.
 
 ---
 
 ## Documentation
 
-Detailed guides (currently in Chinese):
-- [Installation, Clients & Hooks](docs/install.md)
+- [Installation, Clients, Hooks & Privacy](docs/install.md) (includes Antigravity, Codex, Claude Code, DSH, and `DSH_RAG_*` env vars)
+- [Handoff Skill Template (`SKILL.md`)](docs/SKILL.md)
+- [Roadmap & Acceptance Criteria](docs/roadmap.md)
 - [MCP Tools, 3-Way Merge & Offline Publish](docs/tools.md)
-- [Architecture & SQLite Data Model](docs/design.md)
-- [Operations, Backup & Doctor](docs/ops.md)
+- [Architecture & SQLite Schema](docs/design.md)
+- [Operations, Backup, Cleanup & Doctor](docs/ops.md)
 - [Context Pack Format](docs/pack-format.md)
 - [Development & Testing](docs/dev.md)
 

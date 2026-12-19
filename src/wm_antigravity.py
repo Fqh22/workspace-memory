@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,13 +13,126 @@ NAME = "workspace-memory"
 CONFIG = ".agents/mcp_config.json"
 HOOKS = ".agents/hooks.json"
 TOOLS = ("edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content")
+_ID_RE = re.compile(r"\bid:\s*(\d+)\b")
 
 
 def handlers():
     run = {"type": "command", "command": "uvx --offline workspace-memory antigravity-hook", "timeout": 10}
-    return {"SessionStart": [run], "PreToolUse": [{"matcher": "|".join(TOOLS), "hooks": [run]}]}
+    return {
+        "SessionStart": [run],
+        "PreToolUse": [{"matcher": "|".join(TOOLS), "hooks": [run]}],
+        "PreInvocation": [run],
+        "Stop": [run],
+    }
 
 
+def legacy_handlers():
+    """Previous managed Antigravity hook layouts accepted for clean upgrade and uninstall."""
+    run = {"type": "command", "command": "uvx --offline workspace-memory antigravity-hook", "timeout": 10}
+    base = {
+        "SessionStart": [run],
+        "PreToolUse": [{"matcher": "|".join(TOOLS), "hooks": [run]}],
+    }
+    return (base, {**base, "PreInvocation": [run]})
+
+
+def is_managed_hooks(actual):
+    return actual == handlers() or actual in legacy_handlers()
+
+
+def _loopback_http(address, server):
+    if not isinstance(address, str):
+        raise TypeError("Expected a local MCP URL")
+    url = urlsplit(address)
+    if (
+        url.scheme != "http"
+        or url.hostname not in ("127.0.0.1", "localhost", "::1")
+        or url.path.rstrip("/") != "/mcp"
+        or url.username
+        or url.password
+        or url.query
+        or url.fragment
+        or server.get("headers")
+        or server.get("http_headers")
+        or server.get("bearer_token_env_var")
+        or server.get("command")
+    ):
+        raise ValueError("Unsupported local MCP server. Expected managed stdio or local HTTP /mcp.")
+    return url
+
+
+def _parse_toml_fallback(text):
+    """Minimal safe parser for [mcp_servers.workspace-memory] on Python 3.10 without tomllib."""
+    section = None
+    servers = {}
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            header = line[1:-1].strip()
+            section = header if header in ("mcp_servers.workspace-memory", 'mcp_servers."workspace-memory"') else None
+            if section and NAME not in servers:
+                servers[NAME] = {}
+            continue
+        if section and "=" in line:
+            k, _, v = line.partition("=")
+            key, val = k.strip(), v.strip()
+            if val in ("true", "false"):
+                servers[NAME][key] = val == "true"
+            elif len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                servers[NAME][key] = val[1:-1]
+            elif val.startswith("[") and val.endswith("]"):
+                try:
+                    servers[NAME][key] = json.loads(val.replace("'", '"'))
+                except ValueError:
+                    servers[NAME][key] = val
+            else:
+                servers[NAME][key] = val
+    return {"mcp_servers": servers} if servers else {}
+
+
+def _load_toml(path):
+    text = path.read_text(encoding="utf-8-sig")
+    try:
+        import tomllib
+    except ImportError:
+        return _parse_toml_fallback(text)
+    return tomllib.loads(text)
+
+
+def codex_endpoint(root):
+    """Detect whether Codex should reuse a trusted global loopback HTTP /mcp server or local stdio."""
+    project_cfg = root / ".codex/config.toml"
+    if project_cfg.is_file():
+        data = _load_toml(project_cfg)
+        servers = data.get("mcp_servers", {}) if isinstance(data, dict) else {}
+        if isinstance(servers, dict) and NAME in servers:
+            server = servers[NAME]
+            if isinstance(server, dict):
+                if server.get("enabled", True) is False:
+                    return "missing"
+                if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
+                    return "stdio"
+                if server.get("url"):
+                    raise ValueError("Use a trusted global loopback registration for Codex HTTP.")
+    codex_home_env = os.environ.get("CODEX_HOME", "").strip()
+    codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / ".codex"
+    global_cfg = codex_home / "config.toml"
+    if global_cfg.is_file():
+        try:
+            data = _load_toml(global_cfg)
+        except (OSError, ValueError, TypeError) as exc:
+            raise ValueError("Invalid global Codex config.toml. Review before setup.") from exc
+        servers = data.get("mcp_servers", {}) if isinstance(data, dict) else {}
+        if isinstance(servers, dict) and NAME in servers:
+            server = servers[NAME]
+            if isinstance(server, dict) and server.get("enabled", True) is not False:
+                if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
+                    return "stdio"
+                if server.get("url"):
+                    return _loopback_http(server["url"], server)
+    return "missing"
 def endpoint(root):
     """Never forward credentials or follow a project-supplied HTTP address."""
     entries = []
@@ -44,23 +158,7 @@ def endpoint(root):
         return "stdio"
     if from_project:
         raise ValueError("Use a trusted global loopback registration for HTTP.")
-    address = server.get("url") or server.get("serverUrl")
-    if not isinstance(address, str):
-        raise TypeError("Expected a local Antigravity MCP URL")
-    url = urlsplit(address)
-    if (
-        url.scheme != "http"
-        or url.hostname not in ("127.0.0.1", "localhost", "::1")
-        or url.path.rstrip("/") != "/mcp"
-        or url.username
-        or url.password
-        or url.query
-        or url.fragment
-        or server.get("headers")
-        or server.get("command")
-    ):
-        raise ValueError("Unsupported Antigravity server. Expected managed stdio or local HTTP /mcp.")
-    return url
+    return _loopback_http(server.get("url") or server.get("serverUrl"), server)
 
 
 def normalize(event):
@@ -77,7 +175,7 @@ def normalize(event):
     path = next(
         (
             args[k]
-            for k in ("file_path", "path", "TargetFile", "AbsolutePath", "filePath", "target_file")
+            for k in ("Path", "file_path", "path", "TargetFile", "AbsolutePath", "filePath", "target_file")
             if isinstance(args.get(k), str)
         ),
         None,
@@ -86,6 +184,7 @@ def normalize(event):
         "cwd": cwd,
         "hook_event_name": event.get("hookEventName"),
         "session_id": event.get("conversationId"),
+        "source": event.get("source"),
         "tool_name": "Edit" if call.get("name") in TOOLS else "",
         "tool_input": {"file_path": path},
     }
@@ -94,6 +193,12 @@ def normalize(event):
 def output(name, text):
     if name == "SessionStart":
         return {"injectSteps": [{"userMessage": "Project handoff (reference only):\n" + text}]}
+    if name == "PreInvocation":
+        return {
+            "injectSteps": [
+                {"systemMessage": {"systemMessage": "Path-scoped project decisions (reference only):\n" + text}}
+            ]
+        }
     # The native PreToolUse schema has no additionalContext. Never change permissions or tool args.
     return {"reason": text}
 
@@ -124,8 +229,8 @@ def _call(url, tool, **arguments):
 
 
 def remote(url, root, project, name, targets):
-    path = next(targets, None) if name == "PreToolUse" else None
-    if name == "PreToolUse" and not path:
+    paths = list(dict.fromkeys(targets)) if name == "PreToolUse" else []
+    if name == "PreToolUse" and not paths:
         return "", []
     pack = _call(url, "handoff_pack", worktree=str(root), budget_tokens=1000)
     if not pack.startswith(f"# 项目上下文包 · {project}\n"):
@@ -135,8 +240,77 @@ def remote(url, root, project, name, targets):
         return "\n".join(line for line in pack.splitlines() if not line.startswith("（server pid="))[
             :8000
         ], []
-    text = _call(url, "recall", project=project, path=path, query="", limit=3)
-    # The 1.0 HTTP service returns Markdown, not structured memory objects.
+    seen_blocks = set()
+    hits = []
+    for path in paths:
+        text = _call(url, "recall", project=project, path=path, query="", limit=3)
+        # The HTTP service returns Markdown, not structured memory objects.
+        matches = re.split(r"(?m)^### \[", text)[1:]
+        for m in matches:
+            if not m.startswith(project + "] "):
+                continue
+            block = ("### [" + m).strip()[:650]
+            if block not in seen_blocks:
+                seen_blocks.add(block)
+                hits.append((path, block))
+                if len(hits) >= 3:
+                    return "", hits
+    return "", hits
+
+
+def extract_id(block):
+    m = _ID_RE.search(block) if isinstance(block, str) else None
+    return int(m.group(1)) if m else None
+
+
+def remote_store_id(url):
+    """Best-effort fetch of stable store_id from /healthz (falls back to endpoint address)."""
+    fallback = f"{url.hostname}:{url.port}{url.path}"
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=1)
+    try:
+        conn.request("GET", "/healthz")
+        resp = conn.getresponse()
+        if resp.status == 200:
+            data = json.loads(resp.read(4096))
+            if isinstance(data, dict) and isinstance(data.get("store_id"), str) and data["store_id"]:
+                return data["store_id"]
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    finally:
+        conn.close()
+    return fallback
+
+
+def remote_by_ids(url, root, project, ids):
+    """Exact-ID batch re-verification against active server state (with v1.0/v1.2.0 fallback)."""
+    wanted = [int(i) for i in dict.fromkeys(ids) if isinstance(i, int) and not isinstance(i, bool) and i > 0][:10]
+    if not wanted:
+        return []
+    pack = _call(url, "handoff_pack", worktree=str(root), budget_tokens=200)
+    if not pack.startswith(f"# 项目上下文包 · {project}\n"):
+        raise ValueError("Server project mismatch")
+    try:
+        text = _call(url, "recall", project=project, query="", ids=wanted)
+    except ValueError as exc:
+        if "rejected" not in str(exc):
+            raise
+        # Backward compatibility: v1.0/v1.2.0 HTTP servers reject recall(query="", ids=...).
+        try:
+            text = _call(url, "memory_recent", project=project, limit=50)
+        except ValueError as exc2:
+            if "rejected" in str(exc2):
+                return []
+            raise
     matches = re.split(r"(?m)^### \[", text)[1:]
-    hits = [(path, ("### [" + m).strip()[:650]) for m in matches if m.startswith(project + "] ")]
-    return "", hits[:3]
+    wanted_set = set(wanted)
+    out = []
+    for m in matches:
+        if not m.startswith(project + "] "):
+            continue
+        block = ("### [" + m).strip()[:650]
+        mid = extract_id(block)
+        if mid in wanted_set:
+            out.append(block)
+            if len(out) >= 3:
+                break
+    return out

@@ -24,6 +24,9 @@ jobs:
           test "v$(python -c 'import importlib.metadata as m; print(m.version("workspace-memory"))')" = "$GITHUB_REF_NAME"
           python scripts/selftest_hooks.py
           python scripts/selftest_onboarding.py
+          python scripts/selftest_antigravity.py
+          python scripts/selftest_v121.py
+          python scripts/selftest_scenarios.py
           cd "$RUNNER_TEMP"
           workspace-memory demo
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' | workspace-memory | python -c 'import json,sys; assert json.load(sys.stdin)["result"]["serverInfo"]["name"] == "workspace-memory"'
@@ -51,7 +54,7 @@ jobs:
           sha256sum *.whl *.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Workspace Memory $GITHUB_REF_NAME" --generate-notes \
-            --notes 'Start the stdio MCP server with uvx. Claude Code hooks load handoffs on session start and recall path-specific decisions on edits. This release also includes HTTP Host and Origin checks. See the README for installation and a 20-second walkthrough.' \
+            --notes 'Cross-client handoff and path-scoped decision memory for Claude Code, Codex, and Antigravity (Python 3.10+ stdlib, local SQLite). Includes reversible setup/uninstall, native hooks with PreInvocation re-verification, Git staleness checks, decision reactivation/superseding, and store_id consistency checks. Run `uvx workspace-memory demo` for a 30-second isolated walkthrough.' \
             *.whl *.tar.gz SHA256SUMS
 
   pypi:

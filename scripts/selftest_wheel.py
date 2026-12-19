@@ -25,6 +25,9 @@ with tarfile.open(w.parent / f"workspace_memory-{version}.tar.gz") as tar:
     )
 env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "UV_", "GIT_"))}
 env.update(
+    HOME=str(base / "home"),
+    USERPROFILE=str(base / "home"),
+    CODEX_HOME=str(base / "home/.codex"),
     UV_NO_CONFIG="1",
     UV_NO_INDEX="1",
     UV_PYTHON_DOWNLOADS="never",

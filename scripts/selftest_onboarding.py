@@ -48,6 +48,9 @@ with tempfile.TemporaryDirectory() as tmp:
     root.mkdir(parents=True)
     env = dict(
         os.environ,
+        HOME=str(base / "home"),
+        USERPROFILE=str(base / "home"),
+        CODEX_HOME=str(base / "home/.codex"),
         DSH_RAG_PROJECTS_ROOT=str(root.parent),
         DSH_RAG_DATA=str(base / "data"),
         DSH_RAG_DB=str(base / "test.db"),

@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.2.1"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
@@ -71,6 +71,11 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "检索语句，用自然语言或关键词（按 path 查时可留空）"},
                 "project": {"type": "string", "description": "限定项目名；省略表示不限项目"},
                 "path": {"type": "string", "description": "可选：按代码文件或目录路径精准召回绑定的决策与踩坑"},
+                "ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "可选：按记忆 id 列表精确批量读取并校验生效状态",
+                },
                 "limit": {"type": "integer", "description": "返回条数，默认 8，最大 50"},
                 "kinds": {
                     "type": "array",
@@ -136,6 +141,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "可选：绑定代码文件或目录通配符（如 src/store.py、app_core/*），后续按路径精准召回",
+                },
+                "supersedes_id": {
+                    "type": "integer",
+                    "description": "可选：若新决策替代某条旧记忆，传入旧记忆 id 将其自动标为 superseded",
                 },
             },
             "required": ["project", "kind", "title", "content"],

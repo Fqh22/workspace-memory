@@ -254,6 +254,7 @@ def serve_http(host: str, port: int) -> None:
             "version": SERVER_VERSION,
             "profile": ACTIVE_TOOL_PROFILE,
             "db": str(DB_PATH),
+            "store_id": store.store_id() if store else "",
         },
         log_fn=log,
     )

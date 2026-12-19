@@ -88,6 +88,7 @@ def main() -> int:
     p_m.add_argument("--project", required=True)
     p_m.add_argument("--kind", default="fact")
     p_m.add_argument("--path", action="append", help="Bind to a project-relative path or glob (repeatable)")
+    p_m.add_argument("--supersedes-id", type=int, default=None, help="Mark an older memory id as superseded")
     p_m.add_argument("--title", required=True)
     p_m.add_argument("--content", required=True)
 
@@ -162,6 +163,7 @@ def main() -> int:
     p_cl.add_argument("--keep-superseded", type=int, default=None)
     p_cl.add_argument("--draft-days", type=int, default=None)
     p_cl.add_argument("--purge-days", type=int, default=None)
+    p_cl.add_argument("--stale-paths", action="store_true", help="Include decisions whose bound paths no longer exist")
 
     p_rs = sub.add_parser("restore")
     p_rs.add_argument("--id", type=int, required=True)
@@ -285,7 +287,8 @@ def main() -> int:
 
     elif args.cmd == "remember":
         mid, created = s.remember(args.project, args.kind, args.title, args.content,
-                                  meta={"paths": args.path} if args.path else None)
+                                  meta={"paths": args.path} if args.path else None,
+                                  supersedes_id=args.supersedes_id)
         if created:
             try:
                 import embed
@@ -420,6 +423,7 @@ def main() -> int:
                 keep_handoffs=args.keep_handoffs,
                 keep_superseded=args.keep_superseded,
                 draft_days=args.draft_days,
+                include_stale_paths=args.stale_paths,
             )
             text = cleanup.format_plan(plan)
             if args.apply:

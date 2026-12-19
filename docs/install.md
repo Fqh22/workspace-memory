@@ -24,9 +24,9 @@
 
 在可信项目根目录运行 `uvx workspace-memory setup antigravity --dry-run`。确认后去掉 `--dry-run`。只撤销本工具新增的项目项用 `uninstall antigravity`。自动探测检查 `agy`。保留旧版 `both` 的含义（Claude Code 和 Codex）。
 
-- 使用 [.agents/hooks.json 原生格式](https://antigravity.google/docs/hooks/)。SessionStart 通过 injectSteps 返回交接。PreToolUse 对文件编辑返回 reason，不改权限、参数或工具结果。客户端未必展示允许操作的 reason，不能保证模型在修改前看到它。
-- 未注册时新增 [.agents/mcp_config.json](https://antigravity.google/docs/mcp/) 的离线 stdio 项。已有全局 `~/.gemini/config/mcp_config.json` 的同名无凭证本机 HTTP /mcp 服务时，复用该服务，不再写项目 MCP。暂不支持远端地址、项目提供的 HTTP 地址、重复注册或需要认证的服务。
-- `doctor --plain` 显示配置路由，不代表已连通。HTTP Hook 先按工作树请求 handoff_pack 核对项目名，路径召回读取旧版服务的 Markdown。失败时跳过注入，不回退到另一套库。诊断与会话去重仍在本地。普通 CLI 及其他客户端不会自动切换到该 HTTP 服务，跨客户端使用前要核对双方数据源。
+- 使用 [.agents/hooks.json 原生格式](https://antigravity.google/docs/hooks/)。`SessionStart` 通过 `injectSteps` 返回交接；`PreToolUse` 识别 `edit_file` / `write_file` 的 `Path` 及 `TargetFile` / `file_path` 等路径参数，返回 `reason` 且不改权限、参数或工具结果，同时将本次去重后命中的路径决策暂存并在下一次 `PreInvocation` 通过 `injectSteps`（`systemMessage`）一次性注入模型上下文（属于编辑后下一轮可见的提示，不是编辑前强制拦截）；`Stop` 仅在本地 stdio 模式下检查未覆盖的工作树改动并生成幂等本地草稿（HTTP 模式跳过）。
+- 未注册时新增 `.agents/mcp_config.json` 的离线 stdio 项；注意 `agy 1.5.25` 当前仅读取全局 `~/.gemini/config/mcp_config.json` 与已启用插件的 `mcp_config.json`，若 `agy mcp list` 未显示该服务，请通过 `agy mcp add` 注册全局项或复用本机 HTTP 服务。已有全局 `~/.gemini/config/mcp_config.json` 的同名无凭证本机 HTTP `/mcp` 服务时，复用该服务，不再写项目 MCP。暂不支持远端地址、项目提供的 HTTP 地址、重复注册或需要认证的服务。
+- `doctor --plain` 显示配置路由，不代表已连通；当全局 `~/.codex/config.toml` 也配置了同名无凭证本机 HTTP `/mcp` 服务时，`setup codex` 与 `codex-hook` 同样会复用该 HTTP 服务以保持同库；若双端仍混用 `loopback-http` 与本地 `stdio`，`doctor --plain` 会显式告警。HTTP Hook 先按工作树请求 `handoff_pack` 核对项目名，路径召回读取服务的 Markdown，失败时跳过注入，不回退到另一套库。诊断与会话去重仍在本地。普通 CLI 不会自动切换到该 HTTP 服务，跨客户端使用前要核对双方数据源。
 - 首次安装候选版前先确认客户端所用的 `uvx --offline workspace-memory --help` 包含 antigravity-hook。PyPI 1.1.0 不含这一命令。
 
 ## 接入 DSH

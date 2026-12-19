@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workspace-memory"
-version = "1.2.0"
+version = "1.2.1"
 description = "Cross-client workspace memory, structured handoff, and multi-agent collaboration MCP server."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 # 核心交接 / MCP (stdio + HTTP) / SQLite + FTS5 检索均为纯 Python 标准库零依赖
 dependencies = []

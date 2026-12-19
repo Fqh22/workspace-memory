@@ -193,11 +193,15 @@ def report():
     ]
     for client in wm_clients.FILES:
         checks = config[client]
-        installed = [key for key in ("mcp", *wm_hooks.EVENTS) if checks.get(key)]
+        events = (*wm_hooks.EVENTS, "PreInvocation", "Stop") if client == "antigravity" else wm_hooks.EVENTS
+        installed = [key for key in ("mcp", *events) if checks.get(key)]
         binary = "on PATH" if checks["available"] else "CLI not on PATH"
         lines.append(f"{client} ({binary}) project config: " + (", ".join(installed) or "not detected"))
         if "transport" in checks:
-            lines.append(f"  MCP route: {checks['transport']} (configuration only)")
+            note = "configuration only"
+            if client == "antigravity" and checks["transport"] == "stdio":
+                note += "; agy CLI reads global ~/.gemini/config/mcp_config.json or plugins"
+            lines.append(f"  MCP route: {checks['transport']} ({note})")
         if "review" in checks:
             lines.append(f"Review {checks['review']}")
         for event in wm_hooks.EVENTS:
@@ -206,6 +210,43 @@ def report():
                 lines.append("  " + wm_hooks.summary(seen))
             elif event in installed:
                 lines.append(f"  {event}: configured, no event observed")
+    transports = {}
+    for c in ("antigravity", "codex", "claude"):
+        checks = config.get(c, {})
+        if "review" in checks:
+            continue
+        has_any = any(checks.get(k) for k in ("mcp", *wm_hooks.EVENTS))
+        if not has_any:
+            continue
+        t = checks.get("transport") or "stdio"
+        if t in ("loopback-http", "stdio"):
+            transports[c] = t
+    http_clients = [c for c, t in transports.items() if t == "loopback-http"]
+    stdio_clients = [c for c, t in transports.items() if t == "stdio"]
+    if http_clients and stdio_clients:
+        lines.append(
+            "Warning: mixed MCP transports ("
+            + "/".join(http_clients)
+            + " uses loopback-http while "
+            + "/".join(stdio_clients)
+            + " uses local stdio); verify both clients share the same database."
+        )
+    if len(http_clients) >= 2:
+        import wm_antigravity as ag
+
+        identities = {}
+        for c in http_clients:
+            try:
+                ep = ag.endpoint(root) if c == "antigravity" else ag.codex_endpoint(root)
+                if not isinstance(ep, str):
+                    identities[c] = ag.remote_store_id(ep)
+            except (ValueError, TypeError, OSError):
+                pass
+        if len(set(identities.values())) > 1:
+            detail = ", ".join(f"{c}={sid}" for c, sid in sorted(identities.items()))
+            lines.append(
+                f"Warning: HTTP clients point to different stores ({detail}); verify all clients share the same database."
+            )
     return {
         "matched": True,
         "project": name,
