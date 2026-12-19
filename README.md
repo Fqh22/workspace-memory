@@ -5,14 +5,10 @@
 Resume work in another coding client. Workspace Memory reads the project handoff from `HANDOFF.md` and surfaces decisions when you edit matching files. From your project directory, start the MCP server with [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uvx workspace-memory
+uvx --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory
 ```
 
-The command above uses PyPI. If the package is not indexed yet, use the GitHub tag below. The server waits on stdio until you press Ctrl+C.
-
-```sh
-uvx --from git+https://github.com/Fqh22/workspace-memory.git@v1.1.0 workspace-memory
-```
+PyPI publishing is pending. Once available, use `uvx workspace-memory`. The server waits on stdio until you press Ctrl+C.
 
 ![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
 
@@ -31,19 +27,19 @@ Launch Claude Code in a trusted project root. Merge this into `.claude/settings.
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "uvx --offline --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory claude-hook", "timeout": 10 }] }
     ],
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "uvx --offline --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory claude-hook", "timeout": 10 }] }
     ]
   }
 }
 ```
 
-Run the launch command once to warm the cache. For GitHub installs, replace both `uvx --offline workspace-memory` prefixes and `uvx workspace-memory` below with the full GitHub command above. In a directory named `shop`, add a `HANDOFF.md` and bind a decision.
+Run the first command once to cache the wheel for offline hooks. In a directory named `shop`, add a `HANDOFF.md` and bind a decision.
 
 ```sh
-uvx workspace-memory remember --project shop --kind decision --title Payments --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
+uvx --offline --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory remember --project shop --kind decision --title Payments --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
 ```
 
 Installed commands use the parent of the current Git repository (or current directory outside Git) as the workspace. Data lives under `~/.workspace-memory/` per workspace. Embeddings default to off. `DSH_RAG_*` keeps the original `dsh-rag` name for compatibility. Set the same `DSH_RAG_PROJECTS_ROOT` and `DSH_RAG_DATA` to share state with a source checkout.

@@ -5,14 +5,10 @@
 换个客户端继续上次的工作。Workspace Memory 把交接保存在 `HANDOFF.md`，修改文件时还可以自动带回相关决策。在项目目录用 [uv](https://docs.astral.sh/uv/) 启动 MCP 服务。
 
 ```sh
-uvx workspace-memory
+uvx --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory
 ```
 
-上面的命令从 PyPI 安装。若尚未上架，直接用 GitHub 标签安装。启动后服务等待标准输入，按 Ctrl+C 退出。
-
-```sh
-uvx --from git+https://github.com/Fqh22/workspace-memory.git@v1.1.0 workspace-memory
-```
+PyPI 首发等待授权。上架后可简写为 `uvx workspace-memory`。服务等待标准输入，按 Ctrl+C 退出。
 
 ![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
 
@@ -31,19 +27,19 @@ uvx --from git+https://github.com/Fqh22/workspace-memory.git@v1.1.0 workspace-me
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "uvx --offline --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory claude-hook", "timeout": 10 }] }
     ],
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "uvx --offline --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory claude-hook", "timeout": 10 }] }
     ]
   }
 }
 ```
 
-先运行上面的启动命令预热缓存。若使用 GitHub 版本，把两处 `uvx --offline workspace-memory` 及下面的 `uvx workspace-memory` 换成上面的完整 GitHub 命令。以 `shop` 目录为例，在根目录写好 `HANDOFF.md`，再绑定一条决策。
+先运行顶部命令一次，让离线 hook 能从 uv 缓存加载。以 `shop` 目录为例，在根目录写好 `HANDOFF.md`，再绑定一条决策。
 
 ```sh
-uvx workspace-memory remember --project shop --kind decision --title Payments --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
+uvx --offline --from https://github.com/Fqh22/workspace-memory/releases/download/v1.1.0/workspace_memory-1.1.0-py3-none-any.whl workspace-memory remember --project shop --kind decision --title Payments --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
 ```
 
 安装版默认以当前 Git 仓库（否则为当前目录）的父目录为工作区，数据按工作区保存在 `~/.workspace-memory/`，默认关闭向量。`DSH_RAG_*` 沿用原项目 `dsh-rag` 的名称，兼容已有配置。与源码服务共用时，统一设置 `DSH_RAG_PROJECTS_ROOT` 和 `DSH_RAG_DATA`。
