@@ -39,6 +39,8 @@ uvx workspace-memory doctor --plain
 
 [接入细节](docs/install.md) · [路线图和验收步骤](docs/roadmap.md)
 
+Antigravity 用户请先运行 `uvx workspace-memory setup antigravity --dry-run`，核对后去掉 `--dry-run`。Codex 请另行执行 `setup codex`。`both` 仍指 Claude Code 和 Codex。详见 [Antigravity 接入和限制](docs/install.md#antigravity)。
+
 ### 手动配置 Claude Code Hook（与 setup 二选一）
 
 在可信项目根目录启动 Claude Code。将以下配置合入 `.claude/settings.json`。开场读取交接包，编辑时按相对路径查决策。hook 只补充上下文，不拦截操作，模型可能在下一轮才读到提示。

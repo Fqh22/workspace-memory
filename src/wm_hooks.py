@@ -12,6 +12,7 @@ from pathlib import Path
 
 import freshness
 import projects
+import wm_antigravity as ag
 from mcp_tools import tracked_files_from_cp
 from store import DB_PATH, Store
 
@@ -29,6 +30,7 @@ def _state():
 
 def _record(project, client, name, session, hits, reset=False):
     """Serialize decisions across hook processes. Keep no paths, prompts or raw IDs."""
+    _state().parent.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
     token = _key(project, client, session)
     with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
@@ -43,7 +45,11 @@ def _record(project, client, name, session, hits, reset=False):
             db.execute("DELETE FROM seen WHERE session=?", (token,))
         unique = []
         for path, m in hits:
-            fingerprint = _key(m.id, m.title, m.content, m.updated_at, m.meta.get("paths"))
+            fingerprint = (
+                _key(m)
+                if isinstance(m, str)
+                else _key(m.id, m.title, m.content, m.updated_at, m.meta.get("paths"))
+            )
             if (
                 not session
                 or db.execute(
@@ -127,6 +133,8 @@ def _targets(event, root):
 
 
 def hook_output(event, client="claude"):
+    if client == "antigravity":
+        event = ag.normalize(event)
     name = event.get("hook_event_name")
     cwd = event.get("cwd")
     if name not in EVENTS or not isinstance(cwd, str):
@@ -144,36 +152,49 @@ def hook_output(event, client="claude"):
     ):
         return {}
     session = event.get("session_id")
-    store = Store()
-    with closing(store._conn):
-        if store.normalize_project(project) != project:
-            return {}
-        if name == "SessionStart":
-            text = context(store, project, root)
-            hits = []
-        else:
-            selected = {}
-            for path in dict.fromkeys(_targets(event, root)):
-                for item in store.recall("", project=project, path=path, limit=3):
-                    selected.setdefault(item.id, (path, item))
-                if len(selected) >= 3:
-                    break
-            hits = list(selected.values())[:3]
-        try:
-            hits = _record(
-                project,
-                client,
-                name,
-                session,
-                hits,
-                reset=name == "SessionStart" and event.get("source") in ("compact", "clear"),
+    route = ag.endpoint(root) if client == "antigravity" else "stdio"
+    if route == "missing":
+        raise ValueError("Antigravity registration missing")
+    if route != "stdio":
+        text, hits = ag.remote(route, root, project, name, _targets(event, root))
+    else:
+        store = Store()
+        with closing(store._conn):
+            if store.normalize_project(project) != project:
+                return {}
+            if name == "SessionStart":
+                text = context(store, project, root)
+                hits = []
+            else:
+                selected = {}
+                for path in dict.fromkeys(_targets(event, root)):
+                    for item in store.recall("", project=project, path=path, limit=3):
+                        selected.setdefault(item.id, (path, item))
+                    if len(selected) >= 3:
+                        break
+                hits = list(selected.values())[:3]
+    try:
+        hits = _record(
+            project,
+            client,
+            name,
+            session,
+            hits,
+            reset=name == "SessionStart" and event.get("source") in ("compact", "clear"),
+        )
+    except sqlite3.Error:
+        pass  # Diagnostics must never suppress useful context.
+    if name == "PreToolUse":
+        text = "\n".join(
+            (
+                f"{path}\n{m}"
+                if isinstance(m, str)
+                else f"{project} / {path}\n- {m.title[:120]}: {m.content[:500]}"
             )
-        except sqlite3.Error:
-            pass  # Diagnostics must never suppress useful context.
-        if name == "PreToolUse":
-            text = "\n".join(
-                f"{project} / {path}\n- {m.title[:120]}: {m.content[:500]}" for path, m in hits
-            )
+            for path, m in hits
+        )
     if not text:
         return {}
+    if client == "antigravity":
+        return ag.output(name, text)
     return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}

@@ -20,6 +20,15 @@
 - `status --stats` 返回累计事件、最后触发时间、路径返回和去重数。模拟输入也会计数，不能证明模型已采纳。诊断库位于主库旁的 `*.hooks.sqlite3`。同一客户端、项目、会话内按决策版本去重，最多保留七天，在收到 compact 或 clear 开场时重置。没有会话 ID 时不去重。去重库不可用时仍返回匹配内容。
 - 如果在嵌套 Git 仓库中提示项目无法识别，检查 `DSH_RAG_PROJECTS_ROOT` 及 `project-registry.json`。不同工作树默认按项目目录分开，不自动同步记忆库。
 
+## Antigravity
+
+在可信项目根目录运行 `uvx workspace-memory setup antigravity --dry-run`。确认后去掉 `--dry-run`。只撤销本工具新增的项目项用 `uninstall antigravity`。自动探测检查 `agy`。保留旧版 `both` 的含义（Claude Code 和 Codex）。
+
+- 使用 [.agents/hooks.json 原生格式](https://antigravity.google/docs/hooks/)。SessionStart 通过 injectSteps 返回交接。PreToolUse 对文件编辑返回 reason，不改权限、参数或工具结果。客户端未必展示允许操作的 reason，不能保证模型在修改前看到它。
+- 未注册时新增 [.agents/mcp_config.json](https://antigravity.google/docs/mcp/) 的离线 stdio 项。已有全局 `~/.gemini/config/mcp_config.json` 的同名无凭证本机 HTTP /mcp 服务时，复用该服务，不再写项目 MCP。暂不支持远端地址、项目提供的 HTTP 地址、重复注册或需要认证的服务。
+- `doctor --plain` 显示配置路由，不代表已连通。HTTP Hook 先按工作树请求 handoff_pack 核对项目名，路径召回读取旧版服务的 Markdown。失败时跳过注入，不回退到另一套库。诊断与会话去重仍在本地。普通 CLI 及其他客户端不会自动切换到该 HTTP 服务，跨客户端使用前要核对双方数据源。
+- 首次安装候选版前先确认客户端所用的 `uvx --offline workspace-memory --help` 包含 antigravity-hook。PyPI 1.1.0 不含这一命令。
+
 ## 接入 DSH
 
 配置脚本以已初始化的 profile 为目标，默认安装 stdio MCP 和本地链接的面板。脚本会备份修改的配置。

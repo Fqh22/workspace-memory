@@ -65,6 +65,7 @@ def main() -> int:
 
     import wm_onboard
     wm_onboard.register(sub)
+    sub.add_parser("antigravity-hook", help="Read a native Antigravity event from stdin")
     sub.add_parser("codex-hook", help="Read a Codex hook event from stdin")
     sub.add_parser("claude-hook", help="Read a Claude Code hook event from stdin")
     sub.add_parser("state")
@@ -194,7 +195,7 @@ def main() -> int:
     args = ap.parse_args()
     if args.cmd in wm_onboard.COMMANDS:
         return wm_onboard.run(args)
-    if args.cmd in ("claude-hook", "codex-hook"):
+    if args.cmd in ("claude-hook", "codex-hook", "antigravity-hook"):
         from wm_hooks import hook_output
         try:
             emit(hook_output(json.load(sys.stdin.buffer), args.cmd.split("-")[0]))

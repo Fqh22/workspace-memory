@@ -39,7 +39,7 @@ def register(sub):
     for cmd in ("setup", "uninstall"):
         parser = sub.add_parser(cmd, help=f"{cmd} project-local MCP and event hooks")
         parser.add_argument(
-            "client", choices=["auto", "claude", "codex", "both"], nargs="?", default="auto"
+            "client", choices=["auto", "claude", "codex", "antigravity", "both"], nargs="?", default="auto"
         )
         parser.add_argument("--dry-run", action="store_true")
 
@@ -196,6 +196,8 @@ def report():
         installed = [key for key in ("mcp", *wm_hooks.EVENTS) if checks.get(key)]
         binary = "on PATH" if checks["available"] else "CLI not on PATH"
         lines.append(f"{client} ({binary}) project config: " + (", ".join(installed) or "not detected"))
+        if "transport" in checks:
+            lines.append(f"  MCP route: {checks['transport']} (configuration only)")
         if "review" in checks:
             lines.append(f"Review {checks['review']}")
         for event in wm_hooks.EVENTS:

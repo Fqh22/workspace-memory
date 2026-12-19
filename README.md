@@ -39,6 +39,8 @@ Setup adds project-local MCP and hooks. Restart the client and review its trust 
 
 [Setup details](docs/install.md) · [Roadmap and acceptance checks](docs/roadmap.md)
 
+For Antigravity use `uvx workspace-memory setup antigravity --dry-run`, then remove `--dry-run`. Run `setup codex` separately for Codex. The `both` shortcut still means Claude Code and Codex. See [Antigravity setup and limits](docs/install.md#antigravity).
+
 ### Manual Claude Code hooks (alternative to setup)
 
 Launch Claude Code in a trusted project root. Merge this into `.claude/settings.json`. SessionStart loads the handoff. PreToolUse looks up decisions by relative path. Hooks add context without blocking edits. The model may see it only on the next turn.

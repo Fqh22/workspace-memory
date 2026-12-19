@@ -12,10 +12,12 @@ from pathlib import Path
 
 import paths
 import projects
+import wm_antigravity as ag
 
 NAME = "workspace-memory"
 FILES = {
     "claude": (".mcp.json", ".claude/settings.local.json"),
+    "antigravity": (ag.CONFIG, ag.HOOKS),
     "codex": (".codex/config.toml", ".codex/hooks.json"),
 }
 MCP = {"command": "uvx", "args": ["--offline", NAME]}
@@ -111,10 +113,42 @@ def _toml(raw, owned, remove):
     return (text + owned["block"]).encode()
 
 
-def _edit(raw, rel, client, owned, remove):
+def _edit(raw, rel, client, owned, remove, root):
     if remove and (not owned or raw is None):
         return raw
-    if rel.endswith(".toml"):
+    if client == "antigravity":
+        config = _json(raw)
+        if rel == ag.HOOKS and not remove:
+            shared = Path.home() / ".gemini/config/hooks.json"
+            if shared.is_file() and NAME in shared.read_text(encoding="utf-8-sig"):
+                raise ValueError("Review existing global Antigravity hook before setup.")
+        if rel == ag.CONFIG:
+            if not remove and ag.endpoint(root) != "missing":
+                return raw
+            if not remove and "mcpServers" not in config:
+                owned["container"] = True
+            section = config.setdefault("mcpServers", {})
+            expected = MCP
+        else:
+            section = config
+            expected = ag.handlers()
+        if not isinstance(section, dict):
+            raise TypeError(f"Invalid {rel}")
+        if NAME in section and section[NAME] != expected:
+            raise ValueError(f"Existing {NAME} in {rel} differs. Review before changing it.")
+        if remove:
+            if NAME not in section:
+                return raw
+            del section[NAME]
+            if not section and owned.get("container"):
+                del config["mcpServers"]
+        elif NAME in section:
+            return raw
+        else:
+            section[NAME] = expected
+            owned[NAME] = True
+        new, empty = _dump(config), not config
+    elif rel.endswith(".toml"):
         new = _toml(raw, owned, remove)
         empty = not new
     else:
@@ -210,11 +244,15 @@ def setup(root, client, remove=False, dry=False):
     old = _read(manifest)
     records = _json(old)
     if client == "auto":
-        clients = [c for c in FILES if remove or shutil.which(c) or (root / ("." + c)).is_dir()]
+        clients = [
+            c
+            for c in FILES
+            if remove or shutil.which("agy" if c == "antigravity" else c) or (root / ("." + c)).is_dir()
+        ]
         if not clients:
-            raise ValueError("No client detected. Specify setup claude, setup codex or setup both.")
+            raise ValueError("No client detected. Specify setup claude, setup codex or setup antigravity.")
     else:
-        clients = list(FILES) if client == "both" else [client]
+        clients = ["claude", "codex"] if client == "both" else [client]
     plan = []
     for c in clients:
         if c == "claude" and not remove:
@@ -229,7 +267,7 @@ def setup(root, client, remove=False, dry=False):
             path = root / rel
             raw = _read(path)
             owned = records.get(rel, {})
-            new = _edit(raw, rel, c, owned, remove)
+            new = _edit(raw, rel, c, owned, remove, root)
             if remove:
                 records.pop(rel, None)
             elif owned:
@@ -259,11 +297,19 @@ def setup(root, client, remove=False, dry=False):
 def inspect(root):
     result = {"uvx": bool(shutil.which("uvx"))}
     for client, files in FILES.items():
-        status = {"available": bool(shutil.which(client))}
+        status = {"available": bool(shutil.which("agy" if client == "antigravity" else client))}
         for rel in files:
             try:
                 raw = _read(root / rel)
-                if rel.endswith(".toml"):
+                if rel == ag.CONFIG:
+                    route = ag.endpoint(root)
+                    status["mcp"] = route != "missing"
+                    status["transport"] = route if isinstance(route, str) else "loopback-http"
+                elif rel == ag.HOOKS:
+                    actual = _json(raw).get(NAME, {})
+                    for event, expected in ag.handlers().items():
+                        status[event] = actual.get(event) == expected and actual.get("enabled", True)
+                elif rel.endswith(".toml"):
                     status["mcp"] = bool(raw and _toml(raw, {}, False) == raw)
                 elif rel == ".mcp.json":
                     entry = _json(raw).get("mcpServers", {}).get(NAME)
