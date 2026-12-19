@@ -2,119 +2,94 @@
 
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
-[![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 > **Language**: **English** | [中文](README_ZH.md)
 
-**Switch coding agents without re-explaining your repository.** Workspace Memory keeps your active handoff in `HANDOFF.md` and surfaces path-bound decisions when Claude Code, Codex, or Antigravity edits matching files — using only the Python 3.10+ standard library and local SQLite.
+**Switch coding agents without re-explaining your codebase.**
+
+Today you debug a payment retry gotcha in Claude Code and pin a one-line decision to `src/pay*.py`. Tomorrow you open Codex, Antigravity, or Cursor to edit `src/pay.py` — the new agent immediately sees where work left off, whether the code has moved since then, and the exact constraint not to break.
 
 ![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
 
 ---
 
-## Try It in 30 Seconds (Zero Side Effects)
+## Try It in 30 Seconds
 
-Run `demo` from anywhere with [uv](https://docs.astral.sh/uv/). It spins up a disposable checkout repo, simulates `SessionStart` + `PreToolUse` path matching + duplicate suppression, and cleans up automatically:
+No setup, no API keys, no files left behind. Run with [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uvx workspace-memory demo
 ```
 
-*(Upgrading from an older cached version? Run `uvx --refresh workspace-memory demo` once to refresh your uv cache.)*
+*(Already cached an older release? Run `uvx --refresh workspace-memory demo` once.)*
 
 ---
 
-## Set Up in a Trusted Project (1 Minute)
+## Supported Clients
 
-Run from your project root. Every setup step supports `--dry-run` and can be cleanly reversed with `uninstall` without touching your `HANDOFF.md` or memory database.
+| Clients | Integration | How to Connect |
+|---|---|---|
+| **Claude Code, Codex, Antigravity** | **Full native integration** (MCP + lifecycle hooks) | One-command `setup` / `uninstall` below |
+| **Cursor, Windsurf, Cline, OpenCode, Grok Build** *(any MCP client)* | **Standard MCP** (shared handoff + path recall) | Connect to local HTTP `http://127.0.0.1:8765/mcp` or stdio `uvx workspace-memory`, optionally add [docs/SKILL.md](docs/SKILL.md) |
+| **DeepSeek Harness (DSH)** | **Dedicated bundle** (full MCP + session archive + UI panel) | Run `scripts/install.ps1` / `install.sh` (includes optional [dsh-rag-panel](plugin/README.md)) |
+
+---
+
+## 1-Minute Setup
+
+Run from a trusted project root. Preview any step with `--dry-run`, and reverse cleanly anytime with `uninstall`:
 
 ```sh
-# 1. Configure MCP + native hooks (choose: claude, codex, antigravity, or both for claude+codex)
-uvx workspace-memory setup both --dry-run
-uvx workspace-memory setup both
-# For Antigravity: uvx workspace-memory setup antigravity
-
-# 2. Seed an initial HANDOFF.md from local docs & recent commits (preserves any existing file)
-uvx workspace-memory init --dry-run
-uvx workspace-memory init
-
-# 3. Verify routes, hooks, and database consistency
-uvx workspace-memory doctor --plain
+uvx workspace-memory setup both          # Claude Code + Codex (or: claude / codex / antigravity)
+uvx workspace-memory init                # Creates HANDOFF.md if missing; never overwrites existing ones
+uvx workspace-memory doctor --plain      # Checks routes, hooks, and cross-client database consistency
 ```
 
-Restart your client and approve project/hook trust when prompted. To undo integration at any time:
+To remove all project integration later (keeps your `HANDOFF.md` and memory intact):
 
 ```sh
-uvx workspace-memory uninstall --dry-run
 uvx workspace-memory uninstall
 ```
 
-Want your agents to follow a clean handoff routine automatically? Drop [docs/SKILL.md](docs/SKILL.md) into your client's skills folder.
+**Peace-of-mind defaults:** 100% local (Python 3.10+ stdlib + SQLite) · No API keys or cloud sync · Never touches Git branches or hand-written `HANDOFF.md` · Data lives in `~/.workspace-memory/` (delete that folder to wipe everything).
 
 ---
 
-## Why Workspace Memory?
+## Why Not Just Plain `HANDOFF.md` or Vector Memory?
 
-- **Zero Mandatory Dependencies, Zero Background LLM Calls**: Core handoffs, MCP transports (stdio + stateless Streamable HTTP), and SQLite FTS5 search run purely on Python 3.10+ stdlib. No background summarization daemons, no hidden Git branches, no silent rewriting of your notes.
-- **Deterministic Path-Scoped Decisions + Git Stale Checks**: Bind gotchas to files or globs (`remember(..., paths=["src/pay*.py"])`) and surface them automatically when editing matching files — with zero embeddings required, per-session deduplication, and `git diff` staleness hints (`[verify: path changed since <sha>]`) when the code moves underneath an old decision.
-- **3-State Freshness Traffic Light + 3-Way Auto-Merge**: Every published `HANDOFF.md` anchors a Git/filesystem fingerprint (🟢 fresh / 🔴 stale / ⚪ unknown). When two agents concurrently update non-overlapping fields (`done` vs `validation`), the server 3-way merges cleanly instead of wasting LLM turns on false conflicts.
-- **Multi-Client Single-Store Consistency**: Share one local loopback HTTP MCP server (`http://127.0.0.1:8765/mcp`) across Antigravity, Codex, and other clients; `doctor --plain` checks routes and `store_id` to warn you before clients silently split across two databases.
-
----
-
-## Where It Fits
+Hand-written notes go stale silently, models forget to check them before editing files, and two agents writing at once overwrite each other. Heavy vector/LLM memory tools add token bloat, background costs, and confident hallucinations from outdated facts.
 
 | Dimension | `AGENTS.md` / `CLAUDE.md` | Client Native Memory | Background-LLM Memory | **Workspace Memory** |
 |---|---|---|---|---|
-| Best for | Static repo rules & style | Personal chat preferences | Fuzzy long-term recall | **Active handoffs + path-bound decisions** |
-| Dependencies | Text editor | Built into one client | External LLM + vector DB | **Python 3.10+ stdlib + local SQLite** |
-| Token cost | Loaded every turn | Managed by client | Unpredictable retrieval bloat | **Budgeted pack, max 3 path matches, session dedup** |
-| Stale-fact guard | Manual edits | Minimal | High risk of confident drift | **Git freshness traffic light + `[verify]` hints + `supersedes_id`** |
-| Multi-agent safety | Manual merge | Single-client silo | Varies | **Work claims, revision locks, 3-way field auto-merge** |
+| Best for | Static repo rules & style | Personal chat habits | Fuzzy long-term recall | **Active handoffs + path-bound decisions** |
+| Runtime | Plain text | Single client only | External LLM + vector DB | **Python 3.10+ stdlib + local SQLite** |
+| Stale-fact guard | Manual | Minimal | High risk of outdated drift | **Git freshness light (🟢/🔴/⚪) + change alerts** |
+| Multi-agent edits | Manual merge | Siloed | Varies | **Work claims + automatic field-level merge** |
+
+- **Zero background models**: Deterministic path matching (up to 3 hits, deduplicated per session) with automatic `[verify: path changed]` hints when code changes under an old decision.
+- **No silent split-brain**: Multiple clients can share one local HTTP server (`workspace-memory-server --http 127.0.0.1:8765`), and `doctor --plain` warns if two clients point to different databases.
 
 ---
 
 ## Boundaries & Known Limits
 
-We prefer stating limits upfront rather than hiding them:
-
-- **Single-developer local workflows only**: HTTP listens on `127.0.0.1` loopback, rejects non-loopback `Host` and cross-site requests (optional `DSH_RAG_TOKEN`), and has **no cloud sync** or multi-user hosting.
-- **No automatic LLM summaries**: `init` and `Stop` drafts only record deterministic local facts (headings, commits, changed files). Writing the actual goal, validation, and decisions stays with the active agent or human.
-- **Antigravity (`agy 1.5.25`) specifics**:
-  - `agy` currently loads MCP servers from global `~/.gemini/config/mcp_config.json` or enabled plugins (not project `.agents/mcp_config.json`). Register globally with `agy mcp add` or reuse the local HTTP service.
-  - Antigravity's native `PreToolUse` does not guarantee model visibility for allow `reason`, so Workspace Memory queues matched IDs (no raw text persisted), re-verifies they are still active, and injects them via `PreInvocation` `injectSteps` on the next model step. This is a **next-step reminder, not a pre-edit hard blocker**.
-- **`Stop` candidate drafts**: Currently generated in local stdio mode only (skipped in HTTP mode); never overwrites manual/archive drafts or published `HANDOFF.md`.
-- **Fail-open by design**: Hook errors or offline HTTP servers never block file edits or silently fall back to a different local database.
-
----
-
-## Shared HTTP Server & Core Workflow
-
-To share one persistent store across multiple clients on the same machine:
-
-```sh
-workspace-memory-server --http 127.0.0.1:8765
-# Point Streamable HTTP MCP clients to http://127.0.0.1:8765/mcp
-# Health check (includes stable store_id): GET http://127.0.0.1:8765/healthz
-```
-
-Basic MCP loop (5 tools in `DSH_RAG_TOOL_PROFILE=lite`, 13 in HTTP default `core`, 19 in stdio `full`):
-1. **Start**: `handoff_pack(project, worktree)` → layered context, freshness light, active claims, `expected_revision`.
-2. **Record decisions**: `remember(project, kind="decision", title, content, paths=["src/pay*.py"], supersedes_id?)`.
-3. **Publish**: `checkpoint_put(project, goal, done, next, validation, expected_revision, worktree, actor)`.
+- **Single-developer local use only**: Loopback-only (`127.0.0.1`), no cloud sync, no multi-user hosting.
+- **No auto-generated LLM summaries**: `init` and session-end drafts only record verifiable local facts (headings, commits, changed files) — never fabricated progress.
+- **Antigravity specifics**: MCP servers must be registered globally (or reuse the local HTTP service), and path reminders arrive on the next model turn rather than acting as a pre-edit blocker. See [Installation Guide](docs/install.md#antigravity).
+- **Fail-open by design**: Hook errors or a temporarily offline HTTP server never block file edits or silently fall back to a different database.
 
 ---
 
 ## Documentation
 
-- [Installation, Clients, Hooks & Privacy](docs/install.md) (includes Antigravity, Codex, Claude Code, DSH, and `DSH_RAG_*` env vars)
+- [Installation, Clients, Hooks & Privacy](docs/install.md)
 - [Handoff Skill Template (`SKILL.md`)](docs/SKILL.md)
-- [Roadmap & Acceptance Criteria](docs/roadmap.md)
-- [MCP Tools, 3-Way Merge & Offline Publish](docs/tools.md)
-- [Architecture & SQLite Schema](docs/design.md)
-- [Operations, Backup, Cleanup & Doctor](docs/ops.md)
+- [MCP Tools, Merge Rules & Offline Publish](docs/tools.md)
+- [Architecture & Data Model](docs/design.md)
+- [Operations, Backup, Cleanup & Upgrade](docs/ops.md)
 - [Context Pack Format](docs/pack-format.md)
+- [Roadmap & Release Policy](docs/roadmap.md)
 - [Development & Testing](docs/dev.md)
 
 Licensed under the [MIT License](LICENSE).

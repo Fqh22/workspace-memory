@@ -1,42 +1,41 @@
 # 开发、测试与贡献
 
-按 [安装指南](install.md) 创建 Python 3.10+ 虚拟环境并安装依赖。执行自测时，在仓库根使用该环境的 `python`。面板检查需要 Node.js，CI 使用 Node.js 20。
+## 环境准备
 
-## 本地验证
+需要 Git 与 Python 3.10+（核心测试零第三方依赖；面板静态测试需要 Node.js 18+，CI 使用 Node.js 20）。
 
-为每套测试选择独立的临时目录，隔离 `DSH_RAG_DATA`、`DSH_RAG_DB`、`DSH_RAG_PROJECTS_ROOT` 和 `DSH_RAG_HANDOFFS_ROOT`。自测可在目标临时目录中继续创建夹具。设置 `DSH_RAG_EMBED=off` 和 `DSH_RAG_STARTUP_ARCHIVE=0`，避免使用云向量和启动归档。Windows 控制台可设置 `PYTHONIOENCODING=utf-8`。
+## 本地离线自测
 
-```bash
-python -B scripts/check_imports.py
+所有自测均在临时目录中隔离运行，不触碰生产库与用户配置。执行时统一设置 `DSH_RAG_EMBED=off`（Windows 控制台加 `PYTHONIOENCODING=utf-8`）：
+
+```sh
+python -B scripts/check_imports.py          # 模块边界与零循环依赖守卫
+python -B scripts/selftest_contracts.py
 python -B scripts/selftest_projects.py
 python -B scripts/selftest_store.py
-python -B scripts/selftest_pack.py
-python -B scripts/selftest_archive.py
 python -B scripts/selftest_collab.py
-python -B scripts/selftest_v1.py
 python -B scripts/selftest_hooks.py
 python -B scripts/selftest_onboarding.py
-python -B scripts/selftest_mcp.py
-python -B scripts/selftest_http.py
+python -B scripts/selftest_antigravity.py
+python -B scripts/selftest_v121.py          # 统一 HTTP 路由、source_commit、supersedes_id、Stop 草稿、v1.2.0 升级
+python -B scripts/selftest_scenarios.py     # 子目录中文路径、空 Git 仓库、1000 条噪声、损坏库 Fail-Open、双 HTTP 错库
+python -B scripts/selftest_cleanup_rules.py
 node scripts/selftest_plugin.mjs
 ```
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 维护完整检查列表，在 Linux 上使用 Python 3.10 和 3.12，并单独运行面板自测。HTTP 自测使用回环临时端口，涵盖读写版本、并发冲突、手工看板保护、离线发布，以及跨站写入和 DNS 重绑定拒绝。
+完整 CI 清单见 [.github/workflows/ci.yml](../.github/workflows/ci.yml)（Ubuntu 上覆盖 Python 3.10 与 3.12，以及独立 plugin 任务）。
 
-## 离线安装包验收
+## 离线发行包验收
 
-准备好 Git、uv 和 Python 后执行以下命令。目标目录应只包含同一版本的一组发行包。
+在独立目录构建源码包与 wheel，并脱离源码目录验收离线 `uvx`、三档工具数、模拟 Hook 与卸载保留：
 
 ```sh
 uv build --out-dir dist/check
 python -B scripts/selftest_wheel.py dist/check
 ```
 
-脚本在 `build/wheel-tests/` 下创建独立的 uv 缓存、工具目录、临时数据库、仓库和第二棵工作树。它从本地 wheel 安装，禁用网络索引，执行生成的命令，检查三档工具数量、两种客户端的模拟事件及卸载保留行为。人工接力验收见[路线图](roadmap.md)。
-
 ## 贡献约定
 
-- 保持存储操作经现有仓储或 `Store` 接口完成，页面层沿用自己的事务。
-- 改到 MCP 工具时检查正常入口、约束和错误响应；改到文件写入时验证旧数据、并发和失败后的可读性。
-- 测试结果来自临时环境。验收部署版本时，需要单独确认实际运行的进程及其加载的源码。
-- 提交前检查忽略规则和 diff，运行数据、凭证、会话原文留在本地。
+- **零强制依赖**：核心存储、MCP 协议、HTTP 传输、Hook 与 CLI 禁止引入非标准库强依赖；Python 3.10 兼容路径（如无 `tomllib` 时的降级解析）必须有测试覆盖。
+- **环境隔离**：新增测试必须隔离 `HOME`、`USERPROFILE`、`CODEX_HOME` 与 `DSH_RAG_*`，并在 Windows 上显式关闭 SQLite 连接以防临时目录清理失败。
+- **安全与隐私**：Hook 默认 Fail-Open；`*.hooks.sqlite3` 禁止持久化原始决策正文、路径、提示词或明文会话 ID；凭证与运行数据绝不入库或提交 Git。
