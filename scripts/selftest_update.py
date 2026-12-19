@@ -14,15 +14,20 @@ SRC = ROOT / "src"
 
 tmp = Path(tempfile.mkdtemp(prefix="dshrag-upd-"))
 os.environ["DSH_RAG_DB"] = str(tmp / "t.db")
-# 这里**不能**设 DSH_RAG_EMBED=off：本测试要验证「改完向量按新内容重算」，
-# 关掉 embedding 就只剩关键词，那两条断言会假失败。
+os.environ["DSH_RAG_EMBED"] = "off"
 sys.path.insert(0, str(SRC))
 
 import embed  # noqa: E402
 from store import Store  # noqa: E402
 
 
+def offline_vectors(texts):
+    """Deterministic test encoder. Exercise the real vector writes and search, offline."""
+    return [[float(t.count("事件循环")), float(t.count("数据库")), 1.0] for t in texts]
+
+
 def main() -> int:
+    embed.embed = offline_vectors
     failed = 0
 
     def check(name, fn):
@@ -136,6 +141,7 @@ def main() -> int:
 
     print()
     print("结果:", "全部通过" if failed == 0 else f"{failed} 项失败")
+    s._conn.close()
     return 0 if failed == 0 else 1
 
 

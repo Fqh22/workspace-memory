@@ -103,6 +103,21 @@ def make_handlers(
     """构建工具名 -> 处理函数映射表；通过 getter 注入状态，保持完全可测试与无循环依赖。"""
 
     def tool_recall(args: dict[str, Any]) -> dict[str, Any]:
+        project = (args.get("project") or "").strip() or None
+        if args.get("all_projects") is True:
+            if project:
+                return err("请在 project 和 all_projects 中选择一项。")
+        elif not project:
+            # An HTTP daemon's cwd belongs to the server, never to its callers.
+            if get_runtime().get("transport") == "stdio":
+                cwd = Path.cwd().resolve()
+                project = projects_mod.project_from_cwd(str(cwd))
+                root = projects_mod.project_dir(project) if project else None
+                git = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
+                if not root or (git and git != root and git.is_relative_to(root)):
+                    project = None
+            if not project:
+                return err("无法确定当前项目，请传 project。跨项目检索需显式设置 all_projects=true。")
         raw_ids = args.get("ids")
         if isinstance(raw_ids, list) and raw_ids:
             clean_ids = [
@@ -111,7 +126,7 @@ def make_handlers(
             if not clean_ids:
                 return err("ids 必须是正整数数组")
             ms = get_store().get_memories_by_ids(
-                args.get("project") or None,
+                project,
                 clean_ids,
                 active_only=not bool(args.get("include_superseded")),
             )
@@ -125,7 +140,7 @@ def make_handlers(
             return err("query 与 path 不能同时为空")
         ms = get_store().recall(
             q,
-            project=args.get("project") or None,
+            project=project,
             limit=int(args.get("limit") or 8),
             kinds=args.get("kinds") or None,
             include_superseded=bool(args.get("include_superseded")),
@@ -174,7 +189,8 @@ def make_handlers(
             if vecs:
                 store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
                 return ok(f"已写入记忆 id={mid}（含向量）{path_note}。{hint}")
-            return ok(f"已写入记忆 id={mid}（向量化不可用，仅关键词可检索：{embed_mod.error()}）{path_note}。{hint}")
+            detail = "本地检索" if embed_mod.BACKEND == "off" else "本地检索，向量状态见 doctor"
+            return ok(f"已写入记忆 id={mid}（{detail}）{path_note}。{hint}")
         except Exception as exc:  # noqa: BLE001
             log_fn(
                 f"向量化失败 mid={mid}: {type(exc).__name__}: {exc}\n{traceback.format_exc()}"
@@ -328,7 +344,7 @@ def make_handlers(
             rev = pack.get("handoffRevision") or ""
             saved_snap = store.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None
             target_dir = resolve_worktree_dir(project, args.get("worktree"))
-            tracked = tracked_files_from_cp(pack.get("checkpoint"))
+            tracked = tracked_files_from_cp((saved_snap or {}).get("checkpoint_meta"))
             fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
             claims = store.active_claims(project, limit=3)
             manual_chars = 0

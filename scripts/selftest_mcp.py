@@ -30,7 +30,7 @@ REQUESTS = [
          "project": "dsh-rag", "kind": "decision", "title": "MCP 传输方式（自测）",
          "content": "本地 MCP server 用 stdio + newline-delimited JSON-RPC 2.0，不依赖官方 SDK。"}}},
     {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-     "params": {"name": "recall", "arguments": {"query": "MCP 用什么传输协议", "limit": 3}}},
+     "params": {"name": "recall", "arguments": {"project": "dsh-rag", "query": "MCP 用什么传输协议", "limit": 3}}},
     {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
      "params": {"name": "handoff_put", "arguments": {
          "project": "dsh-rag", "content": "自测写入：交接卡读写正常。"}}},
@@ -42,7 +42,7 @@ REQUESTS = [
      "params": {"name": "memory_update", "arguments": {
          "id": 1, "title": "MCP 传输方式（已改）"}}},
     {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
-     "params": {"name": "recall", "arguments": {"query": "已改", "limit": 3}}},
+     "params": {"name": "recall", "arguments": {"project": "dsh-rag", "query": "已改", "limit": 3}}},
     {"jsonrpc": "2.0", "id": 10, "method": "tools/call",
      "params": {"name": "checkpoint_put", "arguments": {
          "project": "dsh-rag", "baseline": "技术栈：Python + SQLite（自测基线）",

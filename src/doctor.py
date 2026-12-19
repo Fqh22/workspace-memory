@@ -313,5 +313,5 @@ def format_report(rep: dict[str, Any]) -> str:
         lines.append("有错误：先修数据一致性，再谈优化。")
     elif rep["warns"]:
         lines.append("")
-        lines.append("没有硬错误；警告项可以用 cleanup / checkpoint_promote 处理。")
+        lines.append("请按上方警告逐项核对。")
     return "\n".join(lines)

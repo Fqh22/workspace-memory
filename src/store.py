@@ -568,6 +568,8 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
             ).fetchone()
             if not row:
                 return False, f"id={memory_id} 不存在"
+            if row["kind"] in {"handoff", "checkpoint", "baseline"}:
+                return False, "交接和基线必须通过 checkpoint_put 或 handoff_put 校验版本并发布"
 
             new_title = (title if title is not None else row["title"])
             new_title = (new_title or "").strip()[:200] or "(无标题)"

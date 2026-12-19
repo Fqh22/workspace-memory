@@ -34,8 +34,13 @@ def register(sub):
     sub.add_parser("demo", help="Try handoff and decision recall in a disposable project")
     init = sub.add_parser("init", help="Seed a missing HANDOFF.md from local repository evidence")
     init.add_argument("--dry-run", action="store_true")
+    init.add_argument("--goal", help="Current goal, in your own words")
+    init.add_argument("--next", help="First action for the next agent")
+    init.add_argument("--question", help="An open question to carry into the next session")
     resume = sub.add_parser("resume", help="Print the bounded handoff and its freshness")
     resume.add_argument("--budget", type=int, default=1000)
+    resume.add_argument("--path", help="Preview up to three matching decisions without marking them seen")
+    resume.add_argument("--full", action="store_true", help="Include the raw agent context and revision")
     for cmd in ("setup", "uninstall"):
         parser = sub.add_parser(cmd, help=f"{cmd} project-local MCP and event hooks")
         parser.add_argument(
@@ -102,14 +107,20 @@ def evidence(root):
     }
 
 
-def initialize(name, root, dry):
+def initialize(name, root, dry, *, goal=None, next_step=None, question=None):
     path = root / "HANDOFF.md"
     if path.is_symlink():
         raise ValueError("Refusing a linked HANDOFF.md")
     if path.exists():
-        print("Existing HANDOFF.md preserved. Run workspace-memory resume.")
+        print("Existing HANDOFF.md preserved. Run uvx workspace-memory resume.")
         return
     patch = evidence(root)
+    if goal:
+        patch["goal"] = goal
+    if next_step:
+        patch["next"] = [next_step]
+    if question:
+        patch["open_questions"] = [question]
     print(patch["baseline"], card.render_card(name, patch), sep="\n")
     if dry:
         print("Preview only. No files written.")
@@ -138,7 +149,7 @@ def initialize(name, root, dry):
         )
         snap["checkpoint_meta"] = cp.meta
         store.save_snapshot(name, rev, snap)
-    print("Created HANDOFF.md. Review it before sharing. Run workspace-memory resume.")
+    print("Created HANDOFF.md. Review it before sharing. Run uvx workspace-memory resume.")
 
 
 def run(args):
@@ -147,23 +158,24 @@ def run(args):
             return demo()
         name, root = current()
         if args.cmd == "init":
-            initialize(name, root, args.dry_run)
+            initialize(name, root, args.dry_run, goal=args.goal, next_step=args.next, question=args.question)
         elif args.cmd == "resume":
             store = Store()
             with closing(store._conn):
                 if store.normalize_project(name) != name:
                     raise ValueError("Project alias mismatch. Check the project registry.")
-                print(
-                    wm_hooks.context(store, name, root, max(100, min(10000, args.budget)))
-                    or "No handoff yet. Run workspace-memory init --dry-run."
-                )
+                budget = max(100, min(10000, args.budget))
+                print(wm_hooks.context(store, name, root, budget, human=not args.full)
+                      or "No handoff yet. Run uvx workspace-memory init --dry-run.")
+                if args.path:
+                    print(wm_hooks.preview_path(store, name, root, args.path))
         else:
             changes = wm_clients.setup(root, args.client, args.cmd == "uninstall", args.dry_run)
             print(("Preview" if args.dry_run else args.cmd) + f" · {root.name}")
             print("\n".join(changes) or "No changes.")
             if args.cmd == "setup":
                 print(
-                    "Restart your client and review project trust, MCP and hooks. Run workspace-memory doctor --plain."
+                    "Restart your client and review project trust, MCP and hooks. Run uvx workspace-memory doctor --plain."
                 )
         return 0
     except (
@@ -178,13 +190,15 @@ def run(args):
         return 1
 
 
-def report():
+def report(store=None):
     try:
         name, root = current()
     except ValueError as exc:
         return {"matched": False, "text": str(exc)}
     config = wm_clients.inspect(root)
     history = wm_hooks.activity(name)
+    local_id = store.store_id() if store else None
+    warnings = []
     handoff = (root / "HANDOFF.md").is_file() and not (root / "HANDOFF.md").is_symlink()
     lines = [
         f"Project: {name} ({root})",
@@ -199,12 +213,21 @@ def report():
         lines.append(f"{client} ({binary}) project config: " + (", ".join(installed) or "not detected"))
         if "transport" in checks:
             note = "configuration only"
-            if client == "antigravity" and checks["transport"] == "stdio":
-                note += "; agy CLI reads global ~/.gemini/config/mcp_config.json or plugins"
+            scope = checks.get("scope")
+            if scope in ("global", "project", "duplicate"):
+                note += f", {scope}"
+            if scope == "project":
+                note += "; verify workspace loading in your client (agy 1.5.25 may omit it from mcp list)"
+            if scope == "duplicate":
+                warnings.append("Antigravity duplicate stdio entries. Preview setup antigravity --dry-run to consolidate managed entries.")
+            if checks["transport"] == "disabled":
+                warnings.append(f"{client} MCP is disabled. Hooks will skip this route.")
             lines.append(f"  MCP route: {checks['transport']} ({note})")
         if "review" in checks:
-            lines.append(f"Review {checks['review']}")
-        for event in wm_hooks.EVENTS:
+            warnings.append(checks.get("conflict") or f"{client}: Review {checks['review']} and global MCP configuration.")
+        elif not checks.get("mcp") and installed:
+            warnings.append(f"{client}: hooks configured without an active MCP registration.")
+        for event in (*events, "Queued"):
             seen = next((r for r in history if r["client"] == client and r["event"] == event), None)
             if seen:
                 lines.append("  " + wm_hooks.summary(seen))
@@ -215,8 +238,7 @@ def report():
         checks = config.get(c, {})
         if "review" in checks:
             continue
-        has_any = any(checks.get(k) for k in ("mcp", *wm_hooks.EVENTS))
-        if not has_any:
+        if not checks.get("mcp"):
             continue
         t = checks.get("transport") or "stdio"
         if t in ("loopback-http", "stdio"):
@@ -224,35 +246,46 @@ def report():
     http_clients = [c for c, t in transports.items() if t == "loopback-http"]
     stdio_clients = [c for c, t in transports.items() if t == "stdio"]
     if http_clients and stdio_clients:
-        lines.append(
-            "Warning: mixed MCP transports ("
+        warnings.append(
+            "mixed MCP transports ("
             + "/".join(http_clients)
             + " uses loopback-http while "
             + "/".join(stdio_clients)
             + " uses local stdio); verify both clients share the same database."
         )
-    if len(http_clients) >= 2:
+    identities = {}
+    if http_clients:
         import wm_antigravity as ag
 
-        identities = {}
+        probed = {}
         for c in http_clients:
             try:
                 ep = ag.endpoint(root) if c == "antigravity" else ag.codex_endpoint(root)
                 if not isinstance(ep, str):
-                    identities[c] = ag.remote_store_id(ep)
+                    if ep not in probed:
+                        probed[ep] = ag.remote_store_id(ep)
+                    if probed[ep]:
+                        identities[c] = probed[ep]
             except (ValueError, TypeError, OSError):
                 pass
+            if c not in identities:
+                warnings.append(f"{c}: HTTP store unavailable or unverified. Check /healthz and restart the local service.")
         if len(set(identities.values())) > 1:
-            detail = ", ".join(f"{c}={sid}" for c, sid in sorted(identities.items()))
-            lines.append(
-                f"Warning: HTTP clients point to different stores ({detail}); verify all clients share the same database."
-            )
+            warnings.append("HTTP clients point to different stores. Check global MCP configuration.")
+        if local_id and any(sid != local_id for sid in identities.values()):
+            warnings.append("CLI and HTTP use different stores. Check DSH_RAG_DB and the server project root before saving.")
+    if local_id:
+        identities["cli"] = local_id
+        lines.append("Verified stores: " + ", ".join(f"{c}={sid[:8]}" for c, sid in identities.items()))
+    lines.extend("Warning: " + warning for warning in warnings)
     return {
         "matched": True,
         "project": name,
         "root": str(root),
         "handoff": handoff,
         "clients": config,
+        "store_ids": identities,
+        "warnings": warnings,
         "activity": history,
         "text": "\n".join(lines),
     }
@@ -265,8 +298,15 @@ def demo():
         shop = base / "projects" / "shop"
         shop.mkdir(parents=True)
         (shop / "README.md").write_text("# Checkout retries", encoding="utf8")
+        (shop / "src").mkdir()
+        payment = shop / "src/pay.py"
+        payment.write_text("def retry(order): pass\n", encoding="utf8")
+        (base / "home").mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "GIT_"))}
         env.update(
+            HOME=str(base / "home"),
+            USERPROFILE=str(base / "home"),
+            CODEX_HOME=str(base / "home/.codex"),
             GIT_CEILING_DIRECTORIES=str(base),
             DSH_RAG_PROJECTS_ROOT=str(shop.parent),
             DSH_RAG_DATA=str(base / "data"),
@@ -277,50 +317,60 @@ def demo():
             PYTHONIOENCODING="utf-8",
         )
 
-        def invoke(*args, event=None):
+        def invoke(*args, event=None, requests=None):
+            module = "server.py" if requests else "cli.py"
+            data = "\n".join(map(json.dumps, requests)) + "\n" if requests else json.dumps(event)
             result = subprocess.run(
-                [sys.executable, "-B", str(Path(__file__).with_name("cli.py")), *args],
+                [sys.executable, "-B", str(Path(__file__).with_name(module)), *args],
                 check=False,
                 cwd=shop,
                 env=env,
-                input=json.dumps(event).encode(),
+                input=data.encode(),
                 capture_output=True,
                 timeout=15,
             )
             if result.returncode:
-                raise ValueError(f"Demo step failed: {args[0]}")
-            if event is not None:
-                return json.loads(result.stdout).get("hookSpecificOutput", {}).get("additionalContext", "")
+                raise ValueError(f"Demo step failed: {args[0] if args else module}")
+            return json.loads(result.stdout) if event else result.stdout.decode("utf-8")
 
-        invoke("init")
-        invoke(
-            "remember",
-            "--project",
-            "shop",
-            "--kind",
-            "decision",
-            "--title",
-            "Payments",
-            "--content",
-            "Reuse the idempotency key on every retry.",
-            "--path",
-            "src/pay*.py",
-        )
-        start = {"cwd": str(shop), "session_id": "demo", "hook_event_name": "SessionStart"}
-        edit = dict(
-            start, hook_event_name="PreToolUse", tool_name="Edit", tool_input={"file_path": "src/pay.py"}
-        )
-        pack = invoke("claude-hook", event=start)
-        first = invoke("claude-hook", event=edit)
-        repeat = invoke("claude-hook", event=edit)
-        if "Checkout retries" not in pack or "idempotency" not in first or repeat:
-            raise ValueError("Demo did not reproduce the expected handoff and single path match.")
+        invoke("setup", "antigravity")
+        task = "Test checkout retries after a timeout."
+        rule = "Reuse the idempotency key on every retry."
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "codex-demo", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ]
+        for tool, payload in [
+            ("checkpoint_put", {"goal": "Avoid duplicate charges.", "next": [task], "actor": "codex-demo"}),
+            ("remember", {"kind": "decision", "title": "Payments", "content": rule, "paths": ["src/pay*.py"]}),
+        ]:
+            requests.append({"jsonrpc": "2.0", "id": len(requests), "method": "tools/call",
+                             "params": {"name": tool, "arguments": {"project": "shop", **payload}}})
+        replies = [json.loads(line) for line in invoke(requests=requests).splitlines()]
+        if len(replies) != 3 or any("error" in r or r.get("result", {}).get("isError") for r in replies):
+            raise ValueError("Demo MCP handshake or write failed.")
+
+        def hook(name):
+            return invoke("antigravity-hook", event={
+                "cwd": str(shop), "conversationId": "demo", "hookEventName": name,
+                "toolCall": {"name": "edit_file", "args": {"Path": str(payment)}},
+            })
+
+        start = hook("SessionStart")
+        hook("PreToolUse")
+        first = hook("PreInvocation")
+        repeat = hook("PreToolUse") or hook("PreInvocation")
+        if task not in str(start) or rule not in str(first) or repeat:
+            raise ValueError("Demo handoff, path match or suppression check failed.")
         print(
-            "1. Simulated SessionStart",
-            pack,
-            "2. Edit src/pay.py",
-            first,
-            "3. Repeat edit: duplicate suppressed.",
+            "shop  /  simulated clients · real MCP + hooks",
+            "1  Codex saved a handoff and a rule for src/pay*.py.",
+            f"2  Antigravity picked up the next step: {task}",
+            f"3  Edit src/pay.py → next model turn: {rule}",
+            "4  Repeat edit: duplicate suppressed. 0 extra context bytes.",
+            "\nTry your own project: uvx workspace-memory setup --dry-run",
             sep="\n",
         )
     return 0

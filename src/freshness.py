@@ -61,6 +61,8 @@ def _git(cwd: Path, *args: str, strip: bool = True) -> tuple[int, str]:
 
 def _file_short_hash(path: Path) -> str:
     try:
+        if path.is_symlink():
+            return "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()[:12]
         st = path.stat()
         if not path.is_file():
             return "missing"
@@ -69,24 +71,32 @@ def _file_short_hash(path: Path) -> str:
         h = hashlib.sha256()
         h.update(path.read_bytes())
         return h.hexdigest()[:12]
+    except FileNotFoundError:
+        return "missing"
     except OSError:
         return "err"
 
 
 def _git_dirty_entries(repo_root: Path, handoff_rel: str) -> tuple[list[tuple[str, str]], bool]:
     """返回 ([(status_code, rel_path), ...], ok)。排除 HANDOFF.md 自身。"""
-    rc, out = _git(repo_root, "status", "--porcelain=v1", "-uall", strip=False)
-    if rc != 0:
+    rc, out = _git(repo_root, "status", "--porcelain=v1", "-z", "-uall", strip=False)
+    if rc != 0 or "\ufffd" in out:
         return [], False
     entries: list[tuple[str, str]] = []
-    for raw in out.splitlines():
+    # -z returns literal names (including whitespace and non-ASCII bytes).
+    # A rename/copy has its destination first, then a separate source field.
+    fields = iter(out.split("\0"))
+    for raw in fields:
         if len(raw) < 4:
             continue
         code = raw[:2]
-        path_part = raw[3:].strip()
-        if " -> " in path_part:
-            path_part = path_part.split(" -> ", 1)[1].strip()
-        path_part = path_part.strip('"')
+        path_part = raw[3:]
+        if "R" in code or "C" in code:
+            source = next(fields, "")
+            if not source:
+                return [], False
+            if "R" in code and not _is_ignored_rel(source, handoff_rel):
+                entries.append(("D ", source))
         if _is_ignored_rel(path_part, handoff_rel):
             continue
         entries.append((code, path_part.replace("\\", "/")))
@@ -100,15 +110,12 @@ def _dirty_digest(repo_root: Path, entries: list[tuple[str, str]], tracked_files
     tracked_set = {f.replace("\\", "/").lstrip("./") for f in (tracked_files or []) if f}
     h = hashlib.sha256()
     file_hashes: dict[str, str] = {}
-    hashed = 0
-    # 优先哈希 tracked_files 中的脏文件，再哈希其余脏文件（上限 MAX_HASH_FILES）
+    # Sampling priority must not affect the order of the digest.
     ordered = sorted(entries, key=lambda x: (0 if x[1] in tracked_set else 1, x[1]))
-    for code, rel in ordered:
-        fhash = ""
-        if hashed < MAX_HASH_FILES:
-            fhash = _file_short_hash(repo_root / rel)
-            file_hashes[rel] = fhash
-            hashed += 1
+    for _, rel in ordered[:MAX_HASH_FILES]:
+        file_hashes[rel] = _file_short_hash(repo_root / rel)
+    for code, rel in sorted(entries, key=lambda x: (x[1], x[0])):
+        fhash = file_hashes.get(rel, "")
         h.update(f"{code}|{rel}|{fhash}\n".encode("utf-8"))
     return h.hexdigest()[:16], file_hashes
 
@@ -183,6 +190,7 @@ def capture_snapshot(
                 "dirty_digest": digest,
                 "dirty_files": [rel for _, rel in entries],
                 "file_hashes": file_hashes,
+                "partial": len(entries) > MAX_HASH_FILES or "err" in file_hashes.values(),
                 "actor": actor,
                 "captured_at": ts,
             }
@@ -272,12 +280,18 @@ def evaluate_freshness(
     if saved_head == cur_head:
         if same_wt:
             if saved_dirty == cur_dirty:
+                if cur.get("partial") or saved.get("partial"):
+                    base["reason"] = f"无法完整核对未提交文件（最多校验 {MAX_HASH_FILES} 个文件），请检查 git diff"
+                    return base
                 base["state"] = "fresh"
                 base["reason"] = "与交接快照一致"
                 return base
             changed = _diff_dirty_files()
             base["state"] = "stale"
-            base["reason"] = "交接后工作区存在新改动"
+            integrations = {".agents/hooks.json", ".agents/mcp_config.json", ".mcp.json",
+                            ".claude/settings.local.json", ".codex/config.toml", ".codex/hooks.json"}
+            base["reason"] = ("客户端配置文件有变化" if changed and set(changed) <= integrations
+                              else "交接后工作区存在新改动")
             base["changed_files"] = changed[:MAX_ITEMS]
             base["changed_total"] = len(changed)
             return base

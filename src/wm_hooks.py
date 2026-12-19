@@ -40,6 +40,19 @@ def _fingerprint(m):
     )
 
 
+def _count(db, project, client, name, sent, skipped=0):
+    db.execute("""CREATE TABLE IF NOT EXISTS activity (
+        project TEXT, client TEXT, event TEXT, last_seen INTEGER,
+        calls INTEGER, sent INTEGER, skipped INTEGER, PRIMARY KEY(project,client,event))""")
+    db.execute(
+        """INSERT INTO activity VALUES (?,?,?,?,1,?,?)
+        ON CONFLICT(project,client,event) DO UPDATE SET
+        last_seen=excluded.last_seen, calls=calls+1, sent=sent+excluded.sent,
+        skipped=skipped+excluded.skipped""",
+        (project, client, name, int(time.time()), sent, skipped),
+    )
+
+
 def _record(project, client, name, session, hits, reset=False, defer_seen=False, pending_ids=None):
     """Serialize decisions across hook processes. Keep no paths, prompts or raw IDs."""
     _state().parent.mkdir(parents=True, exist_ok=True)
@@ -50,9 +63,6 @@ def _record(project, client, name, session, hits, reset=False, defer_seen=False,
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS seen (
             session TEXT, decision TEXT, ts INTEGER, PRIMARY KEY(session,decision))""")
-        db.execute("""CREATE TABLE IF NOT EXISTS activity (
-            project TEXT, client TEXT, event TEXT, last_seen INTEGER,
-            calls INTEGER, sent INTEGER, skipped INTEGER, PRIMARY KEY(project,client,event))""")
         db.execute("DELETE FROM seen WHERE ts < ?", (now - 86400 * 7,))
         if reset:
             db.execute("DELETE FROM seen WHERE session=?", (token,))
@@ -74,36 +84,23 @@ def _record(project, client, name, session, hits, reset=False, defer_seen=False,
                 "INSERT OR IGNORE INTO seen VALUES (?,?,?)", (token, fingerprint, now)
             ).rowcount:
                 unique.append((path, m))
-        db.execute(
-            """INSERT INTO activity VALUES (?,?,?,?,1,?,?)
-            ON CONFLICT(project,client,event) DO UPDATE SET
-            last_seen=excluded.last_seen, calls=calls+1, sent=sent+excluded.sent,
-            skipped=skipped+excluded.skipped""",
-            (project, client, name, now, len(unique), len(hits) - len(unique)),
-        )
+        _count(db, project, client, name, 0 if defer_seen else len(unique), len(hits) - len(unique))
         return unique
-
-
-def _mark_seen(project, client, session, items):
-    """Commit delivered decision fingerprints to `seen` after PreInvocation succeeds."""
-    if not session or not items:
-        return
-    _state().parent.mkdir(parents=True, exist_ok=True)
-    now = int(time.time())
-    token = _key(project, client, session)
-    with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("""CREATE TABLE IF NOT EXISTS seen (
-            session TEXT, decision TEXT, ts INTEGER, PRIMARY KEY(session,decision))""")
-        for item in items:
-            db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (token, _fingerprint(item), now))
 
 
 def summary(row):
     last = datetime.fromtimestamp(row["last_seen"]).astimezone().isoformat(timespec="seconds")
     detail = f"{row['event']}: {row['calls']} calls, last {last}"
     if row["event"] == "PreToolUse":
-        detail += f", {row['sent']} matches sent, {row['skipped']} duplicates suppressed"
+        if row["client"] != "antigravity":
+            detail += f", {row['sent']} reminders returned"
+        detail += f", {row['skipped']} duplicates suppressed"
+    elif row["event"] == "Queued":
+        detail += f", {row['sent']} queued, {row['skipped']} over capacity"
+    elif row["event"] == "PreInvocation":
+        detail += f", {row['sent']} reminders returned, {row['skipped']} no longer active"
+    elif row["event"] == "Stop":
+        detail += f", {row['sent']} drafts created"
     return detail
 
 
@@ -129,7 +126,7 @@ def _read_activity(project):
         ]
 
 
-def context(store, project, root, budget=1000):
+def context(store, project, root, budget=1000, *, human=False):
     pack = store.handoff_pack(project, budget_tokens=budget)
     rev = pack.get("handoffRevision")
     claims = store.active_claims(project, limit=3)
@@ -141,7 +138,32 @@ def context(store, project, root, budget=1000):
     lines = freshness.format_tail(fresh, claims)
     if fresh["state"] != "fresh":
         lines.append("Verify this handoff against the current checkout before relying on it.")
+    if pack.get("draft"):
+        lines.append(f"Unpublished draft available. Review with uvx workspace-memory draft --project \"{project}\"")
+    if human:
+        import card
+
+        body = pack["text"].split("\n", 2)[-1]
+        if body.startswith(card.BASELINE_HEADER + "Initial repository inventory."):
+            body = body.partition("\n\n")[2]
+        body = body.removeprefix(card.CARD_HEADER)
+        return "\n".join([project, *lines, "", body.strip()])
     return "\n".join([*lines, f"expected_revision: {rev}", pack["text"]])
+
+
+def preview_path(store, project, root, filename):
+    paths = list(_targets({"tool_name": "Edit", "cwd": str(root),
+                           "tool_input": {"file_path": filename}}, root))
+    if not paths:
+        raise ValueError("Choose a path within this project, outside nested repositories.")
+    path = paths[0]
+    items = store.recall("", project=project, path=path, limit=3, record_usage=False)
+    lines = [f"\n{path} · {len(items)} matching decision(s) · local preview"]
+    for item in items:
+        note = _stale_note(root, item, path)
+        patterns = ", ".join(item.meta.get("paths", []))
+        lines.append(f"- {item.title[:120]}: {item.content[:500]}\n  {patterns} {note}".rstrip())
+    return "\n".join(lines)
 
 
 def _targets(event, root):
@@ -167,7 +189,10 @@ def _targets(event, root):
 def _store_key(route):
     if route == "stdio":
         return f"stdio:{DB_PATH.resolve()}"
-    return f"http:{ag.remote_store_id(route)}"
+    identity = ag.remote_store_id(route)
+    if not identity:
+        raise ValueError("Unable to verify HTTP store identity")
+    return f"http:{identity}"
 
 
 def _queue_pending(project, client, session, ids, store_key=""):
@@ -189,7 +214,9 @@ def _queue_pending(project, client, session, ids, store_key=""):
                 prev = [int(x) for x in json.loads(row[0]) if isinstance(x, int) and x > 0]
             except (ValueError, TypeError):
                 prev = []
-        merged = list(dict.fromkeys([*prev, *clean]))[:6]
+        candidates = list(dict.fromkeys([*prev, *clean]))
+        merged = candidates[:6]
+        _count(db, project, client, "Queued", len(merged) - len(prev), len(candidates) - len(merged))
         db.execute(
             "INSERT INTO pending_refs VALUES (?,?,?) ON CONFLICT(session) DO UPDATE SET refs=excluded.refs, ts=excluded.ts",
             (token, json.dumps(merged), now),
@@ -215,7 +242,7 @@ def _peek_pending(project, client, session, store_key=""):
             return []
 
 
-def _ack_pending(project, client, session, store_key=""):
+def _ack_pending(project, client, session, store_key="", batch=None, delivered=()):
     """Remove pending IDs only AFTER re-verification succeeds."""
     if not session or not _state().is_file():
         return
@@ -223,7 +250,22 @@ def _ack_pending(project, client, session, store_key=""):
     with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS pending_refs (session TEXT PRIMARY KEY, refs TEXT, ts INTEGER)")
+        if batch:
+            row = db.execute("SELECT refs FROM pending_refs WHERE session=?", (token,)).fetchone()
+            current = json.loads(row[0]) if row else []
+            if current[:len(batch)] != batch:
+                return False  # Another invocation consumed the same batch.
+            seen_token = _key(project, client, session)
+            for item in delivered:
+                db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",
+                           (seen_token, _fingerprint(item), int(time.time())))
+            _count(db, project, client, "PreInvocation", len(delivered), len(batch) - len(delivered))
+            rest = current[len(batch):]
+            if rest:
+                db.execute("UPDATE pending_refs SET refs=? WHERE session=?", (json.dumps(rest), token))
+                return True
         db.execute("DELETE FROM pending_refs WHERE session=?", (token,))
+        return True
 
 
 def _stale_note_for_patterns(root, item, patterns):
@@ -337,11 +379,14 @@ def _stop_draft(store, project, root, client, session):
     if fresh.get("state") != "stale":
         return False
     cur = freshness.capture_snapshot(root, actor=f"{client}-stop", tracked_files=tracked)
-    fp = _key(rev, cur.get("head_commit"), cur.get("dirty_digest"), fresh.get("summary"))
+    fp = _key(rev, cur.get("head_commit"), cur.get("dirty_digest"))
     cp = store.get_checkpoint(project)
     base_meta = dict(cp.meta) if cp and isinstance(cp.meta, dict) else {}
     notes = list(base_meta.get("next") or [])
-    summary_line = f"Review uncommitted/new changes since last handoff ({fresh.get('summary') or 'worktree changed'})."
+    changes = [str(p)[:100] for p in fresh.get("changed_files", [])[:5]]
+    if fresh.get("commits_behind"):
+        changes.insert(0, f"{fresh['commits_behind']} new commit(s)")
+    summary_line = f"Review uncommitted/new changes since last handoff ({', '.join(changes) or 'worktree changed'})."
     if summary_line not in notes:
         notes.insert(0, summary_line)
     base_meta["next"] = notes[:8]
@@ -385,6 +430,8 @@ def hook_output(event, client="claude"):
             raise ValueError("Antigravity registration missing")
     elif client == "codex":
         cx = ag.codex_endpoint(root)
+        if cx == "disabled" or (cx == "missing" and (root / ".codex/hooks.json").is_file()):
+            return {}
         route = "stdio" if cx in ("missing", "stdio") else cx
     else:
         route = "stdio"
@@ -396,11 +443,11 @@ def hook_output(event, client="claude"):
             return {}
         if not ids:
             return {}
-        text, delivered = _resolve_pending(route, root, project, ids)
+        batch = ids[:3]
+        text, delivered = _resolve_pending(route, root, project, batch)
         try:
-            if delivered:
-                _mark_seen(project, client, session, delivered)
-            _ack_pending(project, client, session, skey)
+            if not _ack_pending(project, client, session, skey, batch, delivered):
+                return {}
         except sqlite3.Error:
             pass
         return ag.output(name, text) if text else {}
@@ -411,7 +458,8 @@ def hook_output(event, client="claude"):
             with closing(store._conn):
                 created_draft = _stop_draft(store, project, root, client, session)
         try:
-            _record(project, client, "Stop", session, [("draft", "1")] if created_draft else [])
+            with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
+                _count(db, project, client, "Stop", int(created_draft))
         except sqlite3.Error:
             pass
         return {}
@@ -434,11 +482,8 @@ def hook_output(event, client="claude"):
                         break
                 hits = list(selected.values())[:3]
     try:
-        pending_ids = (
-            _peek_pending(project, client, session, _store_key(route))
-            if client == "antigravity" and name == "PreToolUse"
-            else None
-        )
+        queue_key = _store_key(route) if client == "antigravity" and name == "PreToolUse" and hits else ""
+        pending_ids = _peek_pending(project, client, session, queue_key) if queue_key else None
         hits = _record(
             project,
             client,
@@ -475,7 +520,8 @@ def hook_output(event, client="claude"):
                 for _, m in hits
             ]
             try:
-                _queue_pending(project, client, session, ids, _store_key(route))
+                if queue_key:
+                    _queue_pending(project, client, session, ids, queue_key)
             except sqlite3.Error:
                 pass
         return ag.output(name, text)

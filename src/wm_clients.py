@@ -123,8 +123,15 @@ def _edit(raw, rel, client, owned, remove, root):
             if shared.is_file() and NAME in shared.read_text(encoding="utf-8-sig"):
                 raise ValueError("Review existing global Antigravity hook before setup.")
         if rel == ag.CONFIG:
-            if not remove and ag.endpoint(root) != "missing":
-                return raw
+            if not remove:
+                route, source = ag.registration(root)
+                if source == "duplicate" and owned.get(NAME):
+                    # Only remove the unchanged registration covered by our receipt.
+                    new = _edit(raw, rel, client, owned, True, root)
+                    owned.clear()
+                    return new
+                if route != "missing":
+                    return raw
             if not remove and "mcpServers" not in config:
                 owned["container"] = True
             section = config.setdefault("mcpServers", {})
@@ -152,8 +159,12 @@ def _edit(raw, rel, client, owned, remove, root):
             owned[NAME] = True
         new, empty = _dump(config), not config
     elif rel.endswith(".toml"):
-        if not remove and ag.codex_endpoint(root) not in ("missing", "stdio"):
-            return raw
+        if not remove:
+            route = ag.codex_endpoint(root)
+            if route == "disabled":
+                raise ValueError("Codex workspace-memory is disabled. Review its configuration before setup.")
+            if route not in ("missing", "stdio"):
+                return raw
         new = _toml(raw, owned, remove)
         empty = not new
     else:
@@ -252,7 +263,8 @@ def setup(root, client, remove=False, dry=False):
         clients = [
             c
             for c in FILES
-            if remove or shutil.which("agy" if c == "antigravity" else c) or (root / ("." + c)).is_dir()
+            if remove or shutil.which("agy" if c == "antigravity" else c)
+            or (root / (".agents" if c == "antigravity" else "." + c)).is_dir()
         ]
         if not clients:
             raise ValueError("No client detected. Specify setup claude, setup codex or setup antigravity.")
@@ -273,7 +285,7 @@ def setup(root, client, remove=False, dry=False):
             raw = _read(path)
             owned = records.get(rel, {})
             new = _edit(raw, rel, c, owned, remove, root)
-            if remove:
+            if remove or not owned:
                 records.pop(rel, None)
             elif owned:
                 records[rel] = owned
@@ -307,7 +319,7 @@ def inspect(root):
             try:
                 raw = _read(root / rel)
                 if rel == ag.CONFIG:
-                    route = ag.endpoint(root)
+                    route, status["scope"] = ag.registration(root)
                     status["mcp"] = route != "missing"
                     status["transport"] = route if isinstance(route, str) else "loopback-http"
                 elif rel == ag.HOOKS:
@@ -316,11 +328,13 @@ def inspect(root):
                         status[event] = actual.get(event) == expected and actual.get("enabled", True)
                 elif rel.endswith(".toml"):
                     route = ag.codex_endpoint(root)
-                    if route not in ("missing", "stdio"):
+                    if route == "disabled":
+                        status.update(mcp=False, transport="disabled")
+                    elif route not in ("missing", "stdio"):
                         status["mcp"] = True
                         status["transport"] = "loopback-http"
                     else:
-                        status["mcp"] = bool(raw and _toml(raw, {}, False) == raw)
+                        status["mcp"] = route == "stdio"
                         if status["mcp"]:
                             status["transport"] = "stdio"
                 elif rel == ".mcp.json":
@@ -330,7 +344,9 @@ def inspect(root):
                     hooks = _json(raw).get("hooks", {})
                     for event, expected in _hooks(client).items():
                         status[event] = expected in hooks.get(event, [])
-            except (ValueError, OSError, TypeError, AttributeError):
+            except (ValueError, OSError, TypeError, AttributeError) as exc:
                 status["review"] = rel
+                if str(exc).startswith("Conflicting Antigravity"):
+                    status["conflict"] = str(exc)
         result[client] = status
     return result

@@ -384,6 +384,18 @@
       // 请求序号：recall 走向量要 1–2 秒，比 280ms 的防抖长。没有序号时，
       // 先发的慢响应会后到并覆盖新结果（甚至把 A 的交接卡盖到 B 上）。
       const listSeq = useRef(0)
+      const switchProject = useCallback((name) => {
+        if (name === project || saving) return
+        listSeq.current++
+        if (timer.current) clearTimeout(timer.current)
+        setHandoff(null)
+        setItems([])
+        setEditing(null)
+        setExpanded({})
+        setError('')
+        setLoading(true)
+        setProject(name)
+      }, [project, saving])
       const loadList = useCallback(async (proj, q) => {
         const my = ++listSeq.current
         setLoading(true)
@@ -476,11 +488,11 @@
           })
           flash('已为 ' + name + ' 建卡')
           await loadOverview()
-          setProject(name)
+          switchProject(name)
         } catch (e) {
           setError(String(e.message || e))
         }
-      }, [loadOverview, flash])
+      }, [loadOverview, flash, switchProject])
 
       const pruneProject = useCallback(async (name) => {
         const ok = window.confirm('删除「' + name + '」的全部记忆？\n\n只删数据库，不会动任何文件夹。此操作不可恢复。')
@@ -537,13 +549,13 @@
       chips.push(h('div', {
         key: '__all',
         style: css.chip(project === null),
-        onClick: () => setProject(null),
+        onClick: () => switchProject(null),
       }, '全部'))
       for (const p of (state && state.projects) || []) {
         chips.push(h('div', {
           key: p.project,
           style: css.chip(project === p.project),
-          onClick: () => setProject(p.project),
+          onClick: () => switchProject(p.project),
           title: p.project,
         }, p.project + ' · ' + p.active))
       }
@@ -599,7 +611,7 @@
             style: Object.assign({}, css.card, orphan
               ? { cursor: 'pointer', borderColor: 'rgba(255,138,138,0.35)' }
               : { cursor: 'pointer' }),
-            onClick: () => setProject(p.project),
+            onClick: () => switchProject(p.project),
             title: p.mdPath || p.project,
           },
             h('div', { style: css.cardHead },
@@ -652,7 +664,7 @@
             key: 'c' + it.id,
             style: css.rowCompact,
             title: it.title,
-            onClick: () => { setProject(it.project); setExpanded({}) },
+            onClick: () => switchProject(it.project),
           },
             h('div', { style: css.kind(it.kind) }, KIND_LABEL[it.kind] || it.kind),
             h('div', { style: css.rowName }, it.title),
@@ -718,7 +730,7 @@
           h('div', { style: css.cardHead },
             h('div', { style: css.kind(it.kind) }, KIND_LABEL[it.kind] || it.kind),
             h('div', { style: css.cardTitle }, highlight(it.title, q)),
-            h('div', {
+            ['handoff', 'checkpoint', 'baseline'].includes(it.kind) ? null : h('div', {
               style: css.editBtn,
               title: '编辑这条记忆',
               onClick: (e) => {

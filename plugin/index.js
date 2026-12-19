@@ -451,6 +451,7 @@ export function apply(ctx) {
       const args = ['recall', '--query', q, '--limit', String(Math.max(1, Math.min(50, Number(sp.get('limit')) || 12)))]
       const project = sp.get('project')
       if (project) args.push('--project', project)
+      else args.push('--all-projects')
       sendJson(res, 200, await runCli(args))
     })
 

@@ -57,21 +57,43 @@ def _norm_rel_path(p: str) -> str:
     return s.rstrip("/").lower()
 
 
-def match_memory_paths(patterns: list[str], target_path: str) -> bool:
-    """判断 target_path 是否命中记忆绑定的路径模式（支持精确路径、目录前缀与 glob 通配符）。"""
+def _glob_matches(pattern: str, target: str) -> bool:
+    """Match components. Only a ** component can span directories."""
+    parts = target.split("/")
+    positions = {0}
+    for component in pattern.split("/"):
+        if component == "**":
+            positions = set(range(min(positions), len(parts) + 1))
+        else:
+            positions = {i + 1 for i in positions if i < len(parts) and fnmatch.fnmatchcase(parts[i], component)}
+        if not positions:
+            return False
+    return len(parts) in positions
+
+
+def path_score(patterns: list[str], target_path: str) -> float:
+    """Prefer exact files, then specific globs, then directories."""
     target = _norm_rel_path(target_path)
     if not target or not patterns:
-        return False
+        return 0.0
+    best = 0.0
     for raw in patterns:
         pat = _norm_rel_path(raw)
         if not pat:
             continue
-        if target == pat or fnmatch.fnmatch(target, pat):
-            return True
-        if not any(ch in pat for ch in "*?["):
-            if target.startswith(pat + "/") or pat.startswith(target + "/"):
-                return True
-    return False
+        if target == pat:
+            return 1.0
+        specificity = min(len(pat.replace("*", "").replace("?", "")), 150) / 1000
+        if any(ch in pat for ch in "*?["):
+            if _glob_matches(pat, target):
+                best = max(best, 0.7 + specificity)
+        elif target.startswith(pat + "/") or pat.startswith(target + "/"):
+            best = max(best, 0.5 + specificity)
+    return best
+
+
+def match_memory_paths(patterns: list[str], target_path: str) -> bool:
+    return path_score(patterns, target_path) > 0
 
 
 def _pack_f32(vec: Iterable[float]) -> tuple[int, bytes]:
@@ -205,6 +227,7 @@ class SearchMixin:
         kinds: list[str] | None = None,
         include_superseded: bool = False,
         path: str | None = None,
+        record_usage: bool = True,
     ) -> list[Any]:
         """混合检索：关键词 + 向量 + 路径绑定决策，RRF 融合，项目隔离。"""
         limit = max(1, min(int(limit), 50))
@@ -245,9 +268,10 @@ class SearchMixin:
                 except ValueError:
                     continue
                 pats = pm.get("paths") if isinstance(pm, dict) else None
-                if isinstance(pats, list) and match_memory_paths(pats, path_clean):
+                score = path_score(pats, path_clean) if isinstance(pats, list) else 0
+                if score:
                     mid = int(pr["id"])
-                    fused[mid] = fused.get(mid, 0.0) + 0.5
+                    fused[mid] = fused.get(mid, 0.0) + score
 
         if not fused:
             return []
@@ -270,7 +294,7 @@ class SearchMixin:
 
         out = [self._memory_from_row(r, score=fused.get(int(r["id"]), 0.0)) for r in rows]
         out = self._rerank(out, limit, diversify=not kinds)
-        if out:
+        if out and record_usage:
             self._touch_usage([m.id for m in out])
         return out
 
@@ -280,7 +304,7 @@ class SearchMixin:
             rule = LOG_KINDS.get(m.kind)
             if rule:
                 m.score *= rule[0]
-        items.sort(key=lambda m: m.score, reverse=True)
+        items.sort(key=lambda m: (m.score, m.updated_at, m.id), reverse=True)
         if not diversify or len(items) <= limit:
             return items[:limit]
 

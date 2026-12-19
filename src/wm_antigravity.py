@@ -117,11 +117,12 @@ def codex_endpoint(root):
             server = servers[NAME]
             if isinstance(server, dict):
                 if server.get("enabled", True) is False:
-                    return "missing"
+                    return "disabled"
                 if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
                     return "stdio"
                 if server.get("url"):
                     raise ValueError("Use a trusted global loopback registration for Codex HTTP.")
+            raise ValueError("Review custom Codex workspace-memory registration.")
     codex_home_env = os.environ.get("CODEX_HOME", "").strip()
     codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / ".codex"
     global_cfg = codex_home / "config.toml"
@@ -133,13 +134,22 @@ def codex_endpoint(root):
         servers = data.get("mcp_servers", {}) if isinstance(data, dict) else {}
         if isinstance(servers, dict) and NAME in servers:
             server = servers[NAME]
-            if isinstance(server, dict) and server.get("enabled", True) is not False:
+            if isinstance(server, dict):
+                if server.get("enabled", True) is False:
+                    return "disabled"
                 if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
                     return "stdio"
                 if server.get("url"):
                     return _loopback_http(server["url"], server)
+            raise ValueError("Review custom global Codex workspace-memory registration.")
     return "missing"
+
+
 def endpoint(root):
+    return registration(root)[0]
+
+
+def registration(root):
     """Never forward credentials or follow a project-supplied HTTP address."""
     entries = []
     from_project = False
@@ -153,18 +163,21 @@ def endpoint(root):
         if NAME in servers:
             entries.append(servers[NAME])
             from_project = path == root / CONFIG
+    managed = {"command": "uvx", "args": ["--offline", NAME]}
     if len(entries) > 1:
-        raise ValueError("Two Antigravity workspace-memory registrations. Resolve the duplicate first.")
+        if entries[0] == entries[1] == managed:
+            return "stdio", "duplicate"
+        raise ValueError("Conflicting Antigravity registrations in .agents/mcp_config.json and ~/.gemini/config/mcp_config.json.")
     if not entries:
-        return "missing"
+        return "missing", "none"
     server = entries[0]
     if not isinstance(server, dict) or server.get("disabled"):
         raise ValueError("Review disabled or invalid Antigravity registration.")
-    if server == {"command": "uvx", "args": ["--offline", NAME]}:
-        return "stdio"
+    if server == managed:
+        return "stdio", "project" if from_project else "global"
     if from_project:
         raise ValueError("Use a trusted global loopback registration for HTTP.")
-    return _loopback_http(server.get("url") or server.get("serverUrl"), server)
+    return _loopback_http(server.get("url") or server.get("serverUrl"), server), "global"
 
 
 def normalize(event):
@@ -270,8 +283,7 @@ def extract_id(block):
 
 
 def remote_store_id(url):
-    """Best-effort fetch of stable store_id from /healthz (falls back to endpoint address)."""
-    fallback = f"{url.hostname}:{url.port}{url.path}"
+    """Return a verified store identity or None when the server cannot be checked."""
     conn = http.client.HTTPConnection(url.hostname, url.port, timeout=1)
     try:
         conn.request("GET", "/healthz")
@@ -284,7 +296,7 @@ def remote_store_id(url):
         pass
     finally:
         conn.close()
-    return fallback
+    return None
 
 
 def remote_by_ids(url, root, project, ids):

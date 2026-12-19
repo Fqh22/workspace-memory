@@ -63,13 +63,14 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "从项目记忆库检索历史信息（关键词 + 语义混合检索）。"
             "用户提到\"之前/上次/以前那个\"或需要跨会话的上下文时主动调用。"
-            "默认只返回当前项目、状态为 active 的记忆。"
+            "默认检索当前项目的 active 记忆。HTTP 或无法识别项目时必须指定 project。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "检索语句，用自然语言或关键词（按 path 查时可留空）"},
-                "project": {"type": "string", "description": "限定项目名；省略表示不限项目"},
+                "project": {"type": "string", "description": "项目名，省略时使用 stdio 启动目录所属项目"},
+                "all_projects": {"type": "boolean", "description": "仅在明确需要跨项目检索时开启，不能与 project 同传"},
                 "path": {"type": "string", "description": "可选：按代码文件或目录路径精准召回绑定的决策与踩坑"},
                 "ids": {
                     "type": "array",

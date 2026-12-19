@@ -60,8 +60,13 @@ def publish_handoff(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    from mcp_schemas import SERVER_VERSION
+    ap = argparse.ArgumentParser(
+        description="Try demo, connect with setup, then run init, resume and doctor --plain.",
+        epilog="Run workspace-memory without arguments to serve MCP on stdio.",
+    )
+    ap.add_argument("--version", action="version", version=f"workspace-memory {SERVER_VERSION}")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND", title="Commands")
 
     import wm_onboard
     wm_onboard.register(sub)
@@ -79,12 +84,14 @@ def main() -> int:
     p_r.add_argument("--project", default=None)
     p_r.add_argument("--limit", type=int, default=30)
 
-    p_q = sub.add_parser("recall")
-    p_q.add_argument("--query", required=True)
+    p_q = sub.add_parser("recall", help="Find decisions by query or --path in this project")
+    p_q.add_argument("--query", default="")
+    p_q.add_argument("--path")
+    p_q.add_argument("--all-projects", action="store_true")
     p_q.add_argument("--project", default=None)
     p_q.add_argument("--limit", type=int, default=10)
 
-    p_m = sub.add_parser("remember")
+    p_m = sub.add_parser("remember", help="Save a decision, optionally bound to a path")
     p_m.add_argument("--project", required=True)
     p_m.add_argument("--kind", default="fact")
     p_m.add_argument("--path", action="append", help="Bind to a project-relative path or glob (repeatable)")
@@ -150,7 +157,7 @@ def main() -> int:
     sub.add_parser("schema")
 
     # ---- v0.6：体检 / 清理 / 恢复 / 草稿 ----
-    p_doc = sub.add_parser("doctor")
+    p_doc = sub.add_parser("doctor", help="Verify local configuration and store routing with --plain")
     p_doc.add_argument("--plain", action="store_true", help="Show local client setup and diagnostic checks")
     p_doc.add_argument("--probe", type=int, help="Opt in to inspecting N local DSH session logs")
 
@@ -179,7 +186,7 @@ def main() -> int:
     p_hk.add_argument("--cwd", default="")
 
     # 轻量 Hook 入口：输出单行新鲜度红绿灯与在途打卡（供 SessionStart / post-commit 使用）
-    p_st = sub.add_parser("status")
+    p_st = sub.add_parser("status", help="Check freshness and hook activity with --stats --plain")
     p_st.add_argument("--project", default="")
     p_st.add_argument("--worktree", default="")
     p_st.add_argument("--plain", action="store_true")
@@ -282,7 +289,17 @@ def main() -> int:
         emit({"ok": True, "items": [m.as_dict() for m in s.recent(args.project, args.limit)]})
 
     elif args.cmd == "recall":
-        ms = s.recall(args.query, project=args.project, limit=args.limit)
+        if not (args.query.strip() or (args.path or "").strip()):
+            ap.error("recall requires --query or --path")
+        if args.all_projects and args.project:
+            ap.error("use either --project or --all-projects")
+        project = args.project or None
+        if not project and not args.all_projects:
+            try:
+                project, _ = wm_onboard.current()
+            except ValueError:
+                ap.error("specify --project or opt into --all-projects")
+        ms = s.recall(args.query, project=project, limit=args.limit, path=args.path)
         emit({"ok": True, "items": [m.as_dict() for m in ms]})
 
     elif args.cmd == "remember":
@@ -403,9 +420,15 @@ def main() -> int:
         import doctor
 
         rep = doctor.run(s, session_probe=args.probe)
-        onboarding = wm_onboard.report()
+        onboarding = wm_onboard.report(s)
+        for warning in onboarding.get("warnings", []):
+            rep["checks"].append({"name": "Integration", "level": "warn", "detail": warning})
+            rep["warns"] += 1
         if args.plain:
-            print(onboarding["text"], doctor.format_report(rep), sep="\n")
+            print(onboarding["text"], doctor.format_report(rep).splitlines()[0], sep="\n")
+            for check in rep["checks"]:
+                if check["level"] != "ok" and check["name"] != "Integration":
+                    print(f"  ! {check['name']}: {check['detail']}")
             return 0 if rep["ok"] else 1
         emit({**rep, "text": doctor.format_report(rep), "onboarding": onboarding})
 
@@ -509,13 +532,8 @@ def main() -> int:
         target_dir = projects_mod.project_dir(project)
         if args.worktree and Path(wt).is_dir():
             target_dir = Path(wt).resolve()
-        cp = s.get_checkpoint(project)
-        tracked: list[str] = []
-        if cp and isinstance(cp.meta, dict):
-            for it in (cp.meta.get("files") or []):
-                p_str = (it.get("path") if isinstance(it, dict) else str(it)).strip()
-                if p_str:
-                    tracked.append(p_str)
+        from mcp_tools import tracked_files_from_cp
+        tracked = tracked_files_from_cp((saved_snap or {}).get("checkpoint_meta"))
         fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
         claims = s.active_claims(project, limit=3)
         lines = freshness_mod.format_tail(fresh, claims)
@@ -526,7 +544,8 @@ def main() -> int:
             for row in stats["activity"]:
                 lines.append(f"{row['client']} {wm_hooks.summary(row)}")
         if args.plain:
-            sys.stdout.write(f"[workspace-memory:{project}] " + " | ".join(lines) + "\n")
+            sep = "\n" if args.stats else " | "
+            sys.stdout.write(f"[workspace-memory:{project}] " + sep.join(lines) + "\n")
             return 0
         emit({
             "ok": True,

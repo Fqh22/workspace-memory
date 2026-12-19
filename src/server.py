@@ -43,6 +43,7 @@ _resolve_worktree_dir = mcp_tools.resolve_worktree_dir
 _tracked_files_from_cp = mcp_tools.tracked_files_from_cp
 
 ACTIVE_TOOL_PROFILE = "full"
+TRANSPORT = "stdio"
 
 
 def _visible_tools() -> list[dict[str, Any]]:
@@ -110,7 +111,7 @@ _LOG_FILE = (paths.DATA_ROOT / "logs" if os.getenv("DSH_RAG_DATA") else paths.RE
 
 
 def log(msg: str) -> None:
-    print(f"[dsh-rag] {msg}", file=sys.stderr, flush=True)
+    print(f"[workspace-memory] {msg}", file=sys.stderr, flush=True)
     try:
         _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -127,6 +128,7 @@ def _runtime_info() -> dict[str, Any]:
         "src_digest": SRC_DIGEST,
         "started_at": SERVER_STARTED,
         "db_path": DB_PATH,
+        "transport": TRANSPORT,
     }
 
 
@@ -305,7 +307,7 @@ _http_addr = transport_http.parse_http_addr
 
 
 def main() -> None:
-    global store, ACTIVE_TOOL_PROFILE
+    global store, ACTIVE_TOOL_PROFILE, TRANSPORT
 
     log(f"process start pid={os.getpid()} cwd={os.getcwd()}")
     try:
@@ -319,6 +321,7 @@ def main() -> None:
         _startup_archive()
 
     addr = _http_addr(sys.argv[1:])
+    TRANSPORT = "http" if addr else "stdio"
     if addr:
         ACTIVE_TOOL_PROFILE = resolve_tool_profile("http")
         host, _, port_s = addr.rpartition(":")
