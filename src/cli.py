@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from datetime import datetime
@@ -57,10 +58,60 @@ def publish_handoff(
     )
 
 
+def hook_output(event: dict) -> dict:
+    from contextlib import closing
+
+    name = event.get("hook_event_name")
+    cwd = event.get("cwd")
+    if name not in ("SessionStart", "PreToolUse") or not isinstance(cwd, str):
+        return {}
+    project = projects_mod.project_from_cwd(cwd)
+    if not project:
+        return {}
+    root = projects_mod.project_dir(project)
+    if root is None:
+        return {}
+    if name == "PreToolUse":
+        if event.get("tool_name") not in ("Edit", "Write", "MultiEdit"):
+            return {}
+        file = event.get("tool_input", {}).get("file_path")
+        if not isinstance(file, str) or not file:
+            return {}
+        target = (Path(cwd) / file).resolve()
+        if not target.is_relative_to(root):
+            return {}
+        path = target.relative_to(root).as_posix()
+
+    store = Store()
+    with closing(store._conn):
+        if store.normalize_project(project) != project:
+            return {}
+        if name == "SessionStart":
+            import freshness
+
+            pack = store.handoff_pack(project, budget_tokens=1000)
+            rev = pack.get("handoffRevision")
+            claims = store.active_claims(project, limit=3)
+            if not (claims or pack["hasHandoff"] or pack["checkpoint"] or pack["factCount"]):
+                return {}
+            snap = store.get_snapshot(project, rev) if rev and rev != "missing" else None
+            tail = freshness.format_tail(freshness.evaluate_freshness(snap, root), claims)
+            context = "\n".join([pack["text"], f"expected_revision: {rev}", *tail])
+        else:
+            hits = store.recall("", project=project, path=path, limit=3)
+            if not hits:
+                return {}
+            context = f"{project} / {path}\n" + "\n".join(
+                f"- {m.title[:120]}: {m.content[:500]}" for m in hits
+            )
+    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": context}}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("claude-hook", help="Read a Claude Code hook event from stdin")
     sub.add_parser("state")
     sub.add_parser("projects")
     sub.add_parser("overview")
@@ -80,6 +131,7 @@ def main() -> int:
     p_m = sub.add_parser("remember")
     p_m.add_argument("--project", required=True)
     p_m.add_argument("--kind", default="fact")
+    p_m.add_argument("--path", action="append", help="Bind to a project-relative path or glob (repeatable)")
     p_m.add_argument("--title", required=True)
     p_m.add_argument("--content", required=True)
 
@@ -183,6 +235,14 @@ def main() -> int:
     p_ing.add_argument("--dry-run", action="store_true")
 
     args = ap.parse_args()
+    if args.cmd == "claude-hook":
+        try:
+            emit(hook_output(json.load(sys.stdin.buffer)))
+        except Exception as exc:
+            # Context is optional. Never echo event data or block the requested tool.
+            print(f"workspace-memory hook skipped ({type(exc).__name__})", file=sys.stderr)
+            emit({})
+        return 0
     if args.cmd == "handoff_publish":
         try:
             status, detail = publish_handoff(args.project, args.file, args.expected_revision)
@@ -263,7 +323,8 @@ def main() -> int:
         emit({"ok": True, "items": [m.as_dict() for m in ms]})
 
     elif args.cmd == "remember":
-        mid, created = s.remember(args.project, args.kind, args.title, args.content)
+        mid, created = s.remember(args.project, args.kind, args.title, args.content,
+                                  meta={"paths": args.path} if args.path else None)
         if created:
             try:
                 import embed

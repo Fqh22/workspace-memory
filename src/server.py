@@ -79,7 +79,13 @@ def _src_digest() -> str:
         if not root.is_dir():
             return "?"
         h = hashlib.sha256()
-        files = sorted(p for p in root.rglob("*") if p.is_file() and _digestable(p))
+        if root.name in {"site-packages", "dist-packages"}:
+            from importlib.metadata import files as installed_files
+
+            files = sorted(root / f for f in installed_files("workspace-memory") or ()
+                           if f.suffix == ".py" and ".." not in f.parts)
+        else:
+            files = sorted(p for p in root.rglob("*") if p.is_file() and _digestable(p))
         for p in files:
             h.update(p.relative_to(root).as_posix().encode())
             h.update(p.read_bytes())
@@ -100,7 +106,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 store: Store | None = None
 
-_LOG_FILE = Path(__file__).resolve().parent.parent / "logs" / "mcp.log"
+_LOG_FILE = (paths.DATA_ROOT / "logs" if os.getenv("DSH_RAG_DATA") else paths.REPO_ROOT / "logs") / "mcp.log"
 
 
 def log(msg: str) -> None:
@@ -280,6 +286,8 @@ def _warn_missing_vectors() -> None:
     try:
         import embed as embed_mod
 
+        if embed_mod.BACKEND == "off":
+            return
         miss = store.missing_vectors(embed_mod.MODEL_NAME)  # type: ignore[union-attr]
         if miss:
             log(
@@ -334,7 +342,7 @@ def main() -> None:
     ACTIVE_TOOL_PROFILE = resolve_tool_profile("stdio")
 
     for line in sys.stdin:
-        line = line.strip()
+        line = line.lstrip("\ufeff").strip()
         if not line:
             continue
         try:

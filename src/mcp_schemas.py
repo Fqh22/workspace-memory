@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (

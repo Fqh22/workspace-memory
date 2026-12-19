@@ -27,7 +27,7 @@ import paths
 
 PROJECTS_ROOT = paths.PROJECTS_ROOT
 RESERVED = ("工作区", "未归类")
-ALIAS_FILE = paths.REPO_ROOT / "data" / "project-aliases.json"
+ALIAS_FILE = paths.DATA_ROOT / "project-aliases.json"
 REGISTRY_FILE = paths.DATA_ROOT / "project-registry.json"
 
 _CACHE: dict[str, Any] = {"at": 0.0, "dirs": []}

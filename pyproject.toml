@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workspace-memory"
-version = "1.0.0"
+version = "1.1.0"
 description = "Cross-client workspace memory, structured handoff, and multi-agent collaboration MCP server."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -18,13 +18,18 @@ dsh = ["zstandard>=0.22"]
 local-embed = ["numpy>=1.26", "fastembed>=0.9"]
 all = ["numpy>=1.26", "zstandard>=0.22"]
 
+[project.urls]
+Homepage = "https://github.com/Fqh22/workspace-memory"
+Issues = "https://github.com/Fqh22/workspace-memory/issues"
+
 [project.scripts]
-workspace-memory = "cli:main"
-workspace-memory-server = "server:main"
+workspace-memory = "workspace_memory:main"
+workspace-memory-server = "workspace_memory:serve"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 py-modules = [
+    "workspace_memory",
     "archive",
     "card",
     "changelog",

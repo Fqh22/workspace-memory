@@ -43,6 +43,7 @@ jobs:
           python scripts/selftest_projects.py
           python scripts/selftest_collab.py
           python scripts/selftest_v1.py
+          python scripts/selftest_hooks.py
           python scripts/selftest_mcp.py
           python scripts/selftest_http.py
 

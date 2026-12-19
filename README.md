@@ -2,20 +2,57 @@
 
 > **Language**: **English** | [中文](README_ZH.md)
 
+Resume work in another coding client. Workspace Memory reads the project handoff from `HANDOFF.md` and surfaces decisions when you edit matching files. From your project directory, start the MCP server with [uv](https://docs.astral.sh/uv/).
+
+```sh
+uvx workspace-memory
+```
+
+The command above uses PyPI. If the package is not indexed yet, use the GitHub tag below. The server waits on stdio until you press Ctrl+C.
+
+```sh
+uvx --from git+https://github.com/Fqh22/workspace-memory.git@v1.1.0 workspace-memory
+```
+
+![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
+
+| Dimension | Plain Markdown | Background model | workspace-memory |
+|---|---|---|---|
+| Dependencies | Text editor | Model and background job | Python 3.10+ standard library |
+| Token cost | Text you load | Summaries and retrieved text | Budgeted pack, up to 3 path matches |
+| Privacy | Local file | Depends on model hosting | Local SQLite, hook output enters client context |
+| Multi-agent conflicts | Manual coordination | Varies by implementation | Claims, revision checks and compatible merges |
+
+### Automatic handoff in Claude Code
+
+Launch Claude Code in a trusted project root. Merge this into `.claude/settings.json`. SessionStart loads the handoff. PreToolUse looks up decisions by relative path. Hooks add context without blocking edits. The model may see it only on the next turn.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [{ "type": "command", "command": "uvx --offline workspace-memory claude-hook", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+Run the launch command once to warm the cache. For GitHub installs, replace both `uvx --offline workspace-memory` prefixes and `uvx workspace-memory` below with the full GitHub command above. In a directory named `shop`, add a `HANDOFF.md` and bind a decision.
+
+```sh
+uvx workspace-memory remember --project shop --kind decision --title Payments --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
+```
+
+Installed commands use the parent of the current Git repository (or current directory outside Git) as the workspace. Data lives under `~/.workspace-memory/` per workspace. Embeddings default to off. `DSH_RAG_*` keeps the original `dsh-rag` name for compatibility. Set the same `DSH_RAG_PROJECTS_ROOT` and `DSH_RAG_DATA` to share state with a source checkout.
+
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-rag-panel)](https://www.npmjs.com/package/dsh-rag-panel)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**A local-first, zero-dependency MCP server for cross-client AI coding handoffs, multi-agent collision prevention, and path-scoped decision memory.**
-
-Built for developers who juggle multiple coding agents and clients (**Claude Code, Codex, Antigravity, Grok Build, Cursor, Windsurf, DeepSeek Harness**, etc.) across sessions and Git worktrees:
-- Hand off active project state cleanly across tools and models via a single structured `HANDOFF.md` + MCP pack;
-- Prevent multi-agent collisions with real-time Git freshness traffic lights, TTL work claims, and server-side **3-way field-level auto-merge**;
-- Run 100% locally on **Python 3.10+ stdlib alone** — no vector DB, no cloud account, no mandatory API keys.
-
----
-
-## Key Features (v1.0.0)
+## Key Features (v1.1.0)
 
 - **Zero Mandatory Dependencies**: Core handoffs, MCP transports (stdio + stateless Streamable HTTP), and SQLite FTS5 search run purely on Python's standard library. Standard `pyproject.toml` packaging (`workspace-memory` / `workspace-memory-server`), with `numpy` and `zstandard` as optional accelerators.
 - **Server-Side 3-Way Field-Level Auto-Merge**: When two agents holding the same `expected_revision` concurrently update non-overlapping fields (e.g. Agent A appends `done`, Agent B appends `validation`), the server automatically 3-way merges using the ancestor snapshot and publishes cleanly — eliminating wasted conflict-retry LLM turns. Only genuine same-field scalar or destructive list conflicts are rejected.
@@ -52,7 +89,7 @@ workspace-memory-server --http 127.0.0.1:8765
 
 Point any Streamable HTTP MCP client to `http://127.0.0.1:8765/mcp` (health check: `GET http://127.0.0.1:8765/healthz`).
 
-> **Defaults & Scope Notes**
+> **Source checkout defaults**
 > - **Projects Root**: Defaults to the **parent directory** of this repository (treating sibling folders as projects). If cloned standalone (e.g. under `~/Downloads`), set `DSH_RAG_PROJECTS_ROOT=/path/to/your/code`.
 > - **Offline & Keyless**: `DSH_RAG_EMBED` defaults to `zhipu`, gracefully falling back to local FTS5 + path-scoped recall when no API key is configured. Set `DSH_RAG_EMBED=off` for silent offline mode.
 > - **No DSH Required**: Originally named `dsh-rag`, environment variables keep the `DSH_RAG_*` prefix for backward compatibility. HTTP mode hides all DSH-specific tools by default and works with any MCP client.

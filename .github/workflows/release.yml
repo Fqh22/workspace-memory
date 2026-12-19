@@ -1,0 +1,65 @@
+name: Python release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*
+          python -m pip install dist/*.whl
+          test "v$(python -c 'import importlib.metadata as m; print(m.version("workspace-memory"))')" = "$GITHUB_REF_NAME"
+          python scripts/selftest_hooks.py
+          cd "$RUNNER_TEMP"
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' | workspace-memory | python -c 'import json,sys; assert json.load(sys.stdin)["result"]["serverInfo"]["name"] == "workspace-memory"'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+
+  github:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - name: Publish release and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Workspace Memory $GITHUB_REF_NAME" --generate-notes \
+            --notes 'Start the stdio MCP server with uvx. Claude Code hooks load handoffs on session start and recall path-specific decisions on edits. This release also includes HTTP Host and Origin checks. See the README for installation and a 20-second walkthrough.' \
+            *.whl *.tar.gz SHA256SUMS
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
