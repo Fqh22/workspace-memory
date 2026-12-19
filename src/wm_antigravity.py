@@ -69,7 +69,9 @@ def _parse_toml_fallback(text):
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
-        if line.startswith("[") and line.endswith("]"):
+        if line.startswith("["):
+            if not line.endswith("]"):
+                raise ValueError("Unclosed TOML table header")
             header = line[1:-1].strip()
             section = header if header in ("mcp_servers.workspace-memory", 'mcp_servers."workspace-memory"') else None
             if section and NAME not in servers:
@@ -85,10 +87,14 @@ def _parse_toml_fallback(text):
             elif val.startswith("[") and val.endswith("]"):
                 try:
                     servers[NAME][key] = json.loads(val.replace("'", '"'))
-                except ValueError:
-                    servers[NAME][key] = val
-            else:
+                except ValueError as exc:
+                    raise ValueError("Invalid TOML array value") from exc
+            elif val.startswith("{") and val.endswith("}"):
                 servers[NAME][key] = val
+            elif re.fullmatch(r"-?\d+(?:\.\d+)?", val):
+                servers[NAME][key] = float(val) if "." in val else int(val)
+            else:
+                raise ValueError("Invalid TOML value")
     return {"mcp_servers": servers} if servers else {}
 
 

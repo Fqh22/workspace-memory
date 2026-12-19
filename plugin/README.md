@@ -4,7 +4,7 @@ DeepSeek Harness 面板插件，用于查看交接卡、浏览和检索项目记
 
 ## 安装
 
-先准备 Python 后端，再运行 [dsh-rag 安装脚本](https://github.com/Fqh22/dsh-rag/blob/main/docs/install.md)。默认将 MCP 和面板装入同一个 DSH profile。安装完成后重启 DSH，从右下角打开面板。
+先准备 Python 后端，再运行 [Workspace Memory 安装脚本](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)。默认将 MCP 和面板装入同一个 DSH profile。安装完成后重启 DSH，从右下角打开面板。
 
 已配置 Python 后端时，可以在目标 DSH profile 目录直接安装 npm 包。
 
@@ -18,7 +18,7 @@ pnpm add dsh-rag-panel
 
 | 设置 | 作用 |
 | --- | --- |
-| `DSH_RAG_ROOT` | 指向 dsh-rag 仓库根目录，内含 `src/cli.py`。未设置时依次探测插件上级目录、`~/Documents/Projects/dsh-rag`、`~/dsh-rag`。 |
+| `DSH_RAG_ROOT` | 指向 Workspace Memory 仓库根目录，内含 `src/cli.py`（兼容旧环境变量名）。未设置时依次探测插件上级目录及默认工作区路径。 |
 | `DSH_RAG_PYTHON` | 显式指定 Python。默认优先使用仓库的 `.venv`，再查找 PATH 上的解释器。 |
 | `DSH_RAG_AUTO_INJECT=off` | 关闭开场提示，面板仍可浏览、检索和编辑。 |
 

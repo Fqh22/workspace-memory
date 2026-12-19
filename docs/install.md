@@ -44,14 +44,14 @@
 
 ```yaml
 - insert:
-    - id: dsh-rag
+    - id: workspace-memory
       name: "@deepseek-ai/dsh-mcp-client"
       config:
         serverName: rag
         transport: stdio
-        command: 'C:\path\to\dsh-rag\.venv\Scripts\python.exe'
-        args: ['C:\path\to\dsh-rag\src\server.py']
-        cwd: 'C:\path\to\dsh-rag\src'
+        command: 'C:\path\to\workspace-memory\.venv\Scripts\python.exe'
+        args: ['C:\path\to\workspace-memory\src\server.py']
+        cwd: 'C:\path\to\workspace-memory\src'
         env:
           PYTHONIOENCODING: utf-8
         toolCallTimeoutMs: 120000
