@@ -30,8 +30,8 @@ def _norm_path(p: Path | str) -> str:
 
 
 def _is_ignored_rel(rel: str, handoff_rel: str) -> bool:
-    norm = rel.replace("\\", "/").lstrip("./")
-    hnorm = handoff_rel.replace("\\", "/").lstrip("./")
+    norm = rel.replace("\\", "/").removeprefix("./")
+    hnorm = handoff_rel.replace("\\", "/").removeprefix("./")
     if norm.lower() == hnorm.lower():
         return True
     name = norm.rsplit("/", 1)[-1]
@@ -107,7 +107,7 @@ def _git_dirty_entries(repo_root: Path, handoff_rel: str) -> tuple[list[tuple[st
 def _dirty_digest(repo_root: Path, entries: list[tuple[str, str]], tracked_files: list[str] | None) -> tuple[str, dict[str, str]]:
     if not entries:
         return "", {}
-    tracked_set = {f.replace("\\", "/").lstrip("./") for f in (tracked_files or []) if f}
+    tracked_set = {f.replace("\\", "/").removeprefix("./") for f in (tracked_files or []) if f}
     h = hashlib.sha256()
     file_hashes: dict[str, str] = {}
     # Sampling priority must not affect the order of the digest.
@@ -263,7 +263,7 @@ def evaluate_freshness(
     saved_dirty = str(saved.get("dirty_digest") or "")
     cur_dirty = str(cur.get("dirty_digest") or "")
 
-    tracked_set = {f.replace("\\", "/").lstrip("./") for f in (tracked_files or []) if f}
+    tracked_set = {f.replace("\\", "/").removeprefix("./") for f in (tracked_files or []) if f}
 
     def _diff_dirty_files() -> list[str]:
         old_hashes = saved.get("file_hashes") or {}
@@ -351,7 +351,9 @@ def format_tail(
         parts: list[str] = []
         if freshness.get("commits_behind"):
             parts.append(f"落后 {freshness['commits_behind']} 个提交")
-        if freshness.get("changed_total"):
+        if freshness.get("reason") == "客户端配置文件有变化":
+            parts.append(freshness["reason"])
+        elif freshness.get("changed_total"):
             parts.append(f"另有 {freshness['changed_total']} 个改动文件")
         summary = "、".join(parts) or freshness.get("reason") or "工作区已有新变动"
         lines.append(f"交接新鲜度：🔴 已过期（{summary}）{ref}")

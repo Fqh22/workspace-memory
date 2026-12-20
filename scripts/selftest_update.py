@@ -14,6 +14,9 @@ SRC = ROOT / "src"
 
 tmp = Path(tempfile.mkdtemp(prefix="dshrag-upd-"))
 os.environ["DSH_RAG_DB"] = str(tmp / "t.db")
+os.environ["DSH_RAG_DATA"] = str(tmp / "data")
+os.environ["DSH_RAG_PROJECTS_ROOT"] = str(tmp / "projects")
+os.environ["DSH_RAG_HANDOFFS_ROOT"] = str(tmp / "cards")
 os.environ["DSH_RAG_EMBED"] = "off"
 sys.path.insert(0, str(SRC))
 
@@ -138,6 +141,20 @@ def main() -> int:
         assert hits and hits[0].id == mid, "改完的条目没排第一"
 
     check("改完仍能被语义召回", t10)
+
+    def scoped_candidates():
+        # More high-ranking matches than the entire unscoped candidate pool.
+        for i in range(105):
+            noise, _ = s.remember("neighbor", "fact", f"retrycode {i}", "retrycode")
+            s.add_vector(noise, [0.0, 0.0, 1.0], embed.MODEL_NAME)
+        wanted, _ = s.remember("shop", "decision", "payment", "retrycode " + "detail " * 120)
+        # Verify keyword matching before this record has a vector.
+        assert [m.id for m in s.recall("retrycode", project="shop", limit=1)] == [wanted]
+        s.add_vector(wanted, [0.1, 0.0, 1.0], embed.MODEL_NAME)
+        # No text matches. Only vector search can return this record.
+        assert [m.id for m in s.recall("unseenword", project="shop", limit=1)] == [wanted]
+
+    check("先限定项目，再截断关键词与向量候选", scoped_candidates)
 
     print()
     print("结果:", "全部通过" if failed == 0 else f"{failed} 项失败")

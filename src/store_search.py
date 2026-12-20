@@ -8,14 +8,19 @@ import array
 import fnmatch
 import math
 import re
+from functools import lru_cache
 from typing import Any, Iterable
 
 import schema
 
-try:
-    import numpy as np
-except ImportError:
-    np = None  # type: ignore[assignment]
+@lru_cache(maxsize=1)
+def _numpy():
+    """Path-only hooks and keyword lookups need no numeric runtime."""
+    try:
+        import numpy
+    except ImportError:
+        return None
+    return numpy
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 _SEG = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
@@ -97,6 +102,7 @@ def match_memory_paths(patterns: list[str], target_path: str) -> bool:
 
 
 def _pack_f32(vec: Iterable[float]) -> tuple[int, bytes]:
+    np = _numpy()
     if np is not None:
         arr = np.asarray(list(vec), dtype=np.float32)
         return int(arr.shape[0]), arr.tobytes()
@@ -163,7 +169,10 @@ class SearchMixin:
 
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
+        if not rows:
+            return [], []
         ids: list[int] = []
+        np = _numpy()
         if np is not None:
             vecs: list[Any] = []
             for r in rows:
@@ -181,24 +190,35 @@ class SearchMixin:
         self._vec_cache = (cache_key, mat, ids)
         return ids, mat
 
-    def _keyword_search(self, query: str, limit: int) -> list[tuple[int, float]]:
+    def _keyword_search(self, query: str, limit: int, scope="", params=()) -> list[tuple[int, float]]:
         q = _fts_query(query)
         if not q:
             return []
         with self._lock:
             rows = self._conn.execute(
-                "SELECT rowid, bm25(memories_fts) AS s FROM memories_fts "
-                "WHERE memories_fts MATCH ? ORDER BY s LIMIT ?",
-                (q, limit * 4),
+                "SELECT memories_fts.rowid AS mid, bm25(memories_fts) AS s FROM memories_fts "
+                "JOIN memories ON memories.id = memories_fts.rowid "
+                f"WHERE memories_fts MATCH ? {scope} ORDER BY s, mid DESC LIMIT ?",
+                (q, *params, limit * 4),
             ).fetchall()
-        return [(int(r["rowid"]), float(r["s"])) for r in rows]
+        return [(int(r["mid"]), float(r["s"])) for r in rows]
 
-    def _vector_search(self, query: str, limit: int) -> list[tuple[int, float]]:
+    def _vector_search(self, query: str, limit: int, scope="", params=()) -> list[tuple[int, float]]:
         from embed import MODEL_NAME, embed  # 延迟导入：纯关键词场景不必付这份开销
 
         ids, mat = self._vectors(MODEL_NAME)
         if not ids:
             return []
+        np = _numpy()
+        if scope:
+            with self._lock:
+                allowed = {r[0] for r in self._conn.execute(f"SELECT id FROM memories WHERE 1 {scope}", params)}
+            positions = [i for i, mid in enumerate(ids) if mid in allowed]
+            if not positions:
+                return []
+            if len(positions) != len(ids):
+                ids = [ids[i] for i in positions]
+                mat = mat[positions] if np is not None else [mat[i] for i in positions]
         out = embed([query])
         if not out:
             return []
@@ -233,10 +253,19 @@ class SearchMixin:
         limit = max(1, min(int(limit), 50))
         if project:
             project = self.normalize_project(project)
+        # Filter before ranking. Otherwise a busy sibling project can occupy every candidate slot.
+        scope = "" if include_superseded else " AND status = 'active'"
+        params: list[Any] = []
+        if project:
+            scope += " AND project = ?"
+            params.append(project)
+        if kinds:
+            scope += f" AND kind IN ({','.join('?' * len(kinds))})"
+            params.extend(kinds)
         pool = max(limit * 3, 24)
         q_clean = (query or "").strip()
-        kw = self._keyword_search(q_clean, pool) if q_clean else []
-        vec = self._vector_search(q_clean, pool) if q_clean else []
+        kw = self._keyword_search(q_clean, pool, scope, params) if q_clean else []
+        vec = self._vector_search(q_clean, pool, scope, params) if q_clean else []
 
         RRF_K = 60
         fused: dict[int, float] = {}
@@ -249,17 +278,8 @@ class SearchMixin:
         path_clean = (path or "").strip()
         if path_clean:
             psql = "SELECT id, meta_json FROM memories WHERE meta_json LIKE '%\"paths\"%'"
-            pparams: list[Any] = []
-            if project:
-                psql += " AND project = ?"
-                pparams.append(project)
-            if not include_superseded:
-                psql += " AND status = 'active'"
-            if kinds:
-                psql += f" AND kind IN ({','.join('?' * len(kinds))})"
-                pparams.extend(kinds)
             with self._lock:
-                prows = self._conn.execute(psql, pparams).fetchall()
+                prows = self._conn.execute(psql + scope, params).fetchall()
             import json as _json
 
             for pr in prows:
@@ -278,19 +298,10 @@ class SearchMixin:
 
         ids = list(fused.keys())
         placeholders = ",".join("?" * len(ids))
-        sql = f"SELECT * FROM memories WHERE id IN ({placeholders})"
-        params: list[Any] = list(ids)
-        if project:
-            sql += " AND project = ?"
-            params.append(project)
-        if not include_superseded:
-            sql += " AND status = 'active'"
-        if kinds:
-            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
-            params.extend(kinds)
+        sql = f"SELECT * FROM memories WHERE id IN ({placeholders}){scope}"
 
         with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+            rows = self._conn.execute(sql, [*ids, *params]).fetchall()
 
         out = [self._memory_from_row(r, score=fused.get(int(r["id"]), 0.0)) for r in rows]
         out = self._rerank(out, limit, diversify=not kinds)

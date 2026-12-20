@@ -59,11 +59,35 @@ def publish_handoff(
     )
 
 
+HOOK_COMMANDS = ("claude-hook", "codex-hook", "antigravity-hook")
+
+
+def _run_hook(command: str) -> int:
+    from wm_hooks import hook_output
+    try:
+        emit(hook_output(json.load(sys.stdin.buffer), command.split("-")[0]))
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, RuntimeError, KeyError) as exc:
+        # Context is optional. Never echo event data or block the requested tool.
+        print(f"workspace-memory hook skipped ({type(exc).__name__})", file=sys.stderr)
+        emit({})
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] in HOOK_COMMANDS:
+        return _run_hook(sys.argv[1])
     from mcp_schemas import SERVER_VERSION
     ap = argparse.ArgumentParser(
         description="Try demo, connect with setup, then run init, resume and doctor --plain.",
-        epilog="Run workspace-memory without arguments to serve MCP on stdio.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "More commands (use COMMAND --help for options)\n"
+            "  Inspect      state  projects  overview  recent  get  schema  sessions\n"
+            "  Handoffs     handoff  handoff_put  pack  checkpoint  draft  relay\n"
+            "  Maintenance  update  prune  cleanup  restore  cache  hook  ingest\n\n"
+            "Run workspace-memory without arguments to serve MCP on stdio.\n"
+            "Use uvx workspace-memory --lite for a five-tool stdio server."
+        ),
     )
     ap.add_argument("--version", action="version", version=f"workspace-memory {SERVER_VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND", title="Commands")
@@ -95,6 +119,7 @@ def main() -> int:
     p_m.add_argument("--project", required=True)
     p_m.add_argument("--kind", default="fact")
     p_m.add_argument("--path", action="append", help="Bind to a project-relative path or glob (repeatable)")
+    p_m.add_argument("--replace-paths", action="store_true", help="Replace all paths on a matching active memory")
     p_m.add_argument("--supersedes-id", type=int, default=None, help="Mark an older memory id as superseded")
     p_m.add_argument("--title", required=True)
     p_m.add_argument("--content", required=True)
@@ -190,7 +215,7 @@ def main() -> int:
     p_st.add_argument("--project", default="")
     p_st.add_argument("--worktree", default="")
     p_st.add_argument("--plain", action="store_true")
-    p_st.add_argument("--stats", action="store_true", help="Include local hook activity")
+    p_st.add_argument("--stats", action="store_true", help="Include recent MCP writes and cumulative hook counts")
 
     # 变更记录 → 记忆（增量、不调模型）
     p_ing = sub.add_parser("ingest")
@@ -204,15 +229,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.cmd in wm_onboard.COMMANDS:
         return wm_onboard.run(args)
-    if args.cmd in ("claude-hook", "codex-hook", "antigravity-hook"):
-        from wm_hooks import hook_output
-        try:
-            emit(hook_output(json.load(sys.stdin.buffer), args.cmd.split("-")[0]))
-        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, RuntimeError, KeyError) as exc:
-            # Context is optional. Never echo event data or block the requested tool.
-            print(f"workspace-memory hook skipped ({type(exc).__name__})", file=sys.stderr)
-            emit({})
-        return 0
+    if args.cmd in HOOK_COMMANDS:
+        return _run_hook(args.cmd)
     if args.cmd == "handoff_publish":
         try:
             status, detail = publish_handoff(args.project, args.file, args.expected_revision)
@@ -303,9 +321,13 @@ def main() -> int:
         emit({"ok": True, "items": [m.as_dict() for m in ms]})
 
     elif args.cmd == "remember":
-        mid, created = s.remember(args.project, args.kind, args.title, args.content,
-                                  meta={"paths": args.path} if args.path else None,
-                                  supersedes_id=args.supersedes_id)
+        try:
+            mid, created = s.remember(args.project, args.kind, args.title, args.content,
+                                      meta={"paths": args.path} if args.path else None,
+                                      supersedes_id=args.supersedes_id, replace_paths=args.replace_paths)
+        except ValueError as exc:
+            emit({"ok": False, "error": str(exc)})
+            return 1
         if created:
             try:
                 import embed
@@ -315,7 +337,17 @@ def main() -> int:
                     s.add_vector(mid, vecs[0], embed.MODEL_NAME)
             except (ImportError, OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 print(f"Embedding skipped ({type(exc).__name__})", file=sys.stderr)
-        emit({"ok": True, "id": mid, "created": created})
+        details = {}
+        if args.path:
+            current = s.get_memory(mid)
+            details["paths"] = current.meta.get("paths", []) if current else []
+            if args.replace_paths:
+                details["paths_replaced"] = True
+            elif current and current.status != "active":
+                details["warning"] = f"Existing record is {current.status}."
+            elif details["paths"] != args.path:
+                details["warning"] = "Paths unchanged. Use --replace-paths with the complete list to rebind."
+        emit({"ok": True, "id": mid, "created": created, **details})
 
     elif args.cmd == "handoff_put":
         publication: dict[str, str] = {}
@@ -540,7 +572,15 @@ def main() -> int:
         stats = {}
         if args.stats:
             import wm_hooks
+            pubs = wm_hooks.publication_stats(project)
+            stats["mcp_7d"] = pubs
+            lines.append(
+                f"MCP (7 UTC days) · {pubs['synced']} handoffs synced · "
+                f"{pubs['merged']} auto-merged · {pubs['conflicts']} conflicting writes blocked"
+            )
             stats["activity"] = wm_hooks.activity(project)
+            if stats["activity"]:
+                lines.append("Hook totals")
             for row in stats["activity"]:
                 lines.append(f"{row['client']} {wm_hooks.summary(row)}")
         if args.plain:

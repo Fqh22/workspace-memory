@@ -13,17 +13,19 @@ python -B scripts/check_imports.py          # 模块边界与零循环依赖守�
 python -B scripts/selftest_contracts.py
 python -B scripts/selftest_projects.py
 python -B scripts/selftest_store.py
+python -B scripts/selftest_update.py        # 离线向量与关键词更新
 python -B scripts/selftest_collab.py
 python -B scripts/selftest_hooks.py
 python -B scripts/selftest_onboarding.py
 python -B scripts/selftest_antigravity.py
+python -B scripts/selftest_experience.py    # 项目范围、路径改绑、跨端提醒、旧版本冲突与本地计数
 python -B scripts/selftest_v121.py          # 统一 HTTP 路由、source_commit、supersedes_id、Stop 草稿、v1.2.0 升级
 python -B scripts/selftest_scenarios.py     # 子目录中文路径、空 Git 仓库、1000 条噪声、损坏库 Fail-Open、双 HTTP 错库
 python -B scripts/selftest_cleanup_rules.py
 node scripts/selftest_plugin.mjs
 ```
 
-完整 CI 清单见 [.github/workflows/ci.yml](../.github/workflows/ci.yml)（Ubuntu 上覆盖 Python 3.10 与 3.12，以及独立 plugin 任务）。
+完整 CI 清单见 [.github/workflows/ci.yml](../.github/workflows/ci.yml)。Ubuntu 上运行 Python 3.10 与 3.12 的自测，另有独立的面板检查和发行包检查。发行包检查安装构建好的 wheel，离开源码目录后执行中英文首页的练习命令，并将文档中的 JSON 配置与安装器的产物逐项比对。
 
 ## 离线发行包验收
 

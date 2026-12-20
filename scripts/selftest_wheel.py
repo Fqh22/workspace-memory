@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -63,6 +65,8 @@ def wm(*args):
 
 
 call("uv", "tool", "install", str(w))
+assert wm("--version").strip() == f"workspace-memory {version}"
+assert "stdio" in call("uvx", "--from", "workspace-memory", "workspace-memory-server", "--help")
 assert "duplicate suppressed" in wm("demo")
 call("git", "init", "-q")
 (root / "README.md").write_text("# Payment retry example", encoding="utf8")
@@ -95,6 +99,16 @@ msg = {
     },
 }
 messages = [msg, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+pack_request = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+    "name": "handoff_pack", "arguments": {"project": "shop", "worktree": str(root)},
+}}
+lite = call("uvx", "workspace-memory", "--lite",
+            data="".join(json.dumps(m) + "\n" for m in [*messages, pack_request]))
+_, listing, pack = map(json.loads, lite.splitlines())
+assert {t["name"] for t in listing["result"]["tools"]} == {
+    "handoff_pack", "checkpoint_put", "remember", "recall", "doctor",
+}
+assert "Payment retry example" in str(pack) and not (base / "last_pack.txt").exists()
 for profile, count in [("full", 19), ("core", 13), ("lite", 5)]:
     env["DSH_RAG_TOOL_PROFILE"] = profile
     server = json.loads((root / ".mcp.json").read_text())["mcpServers"]["workspace-memory"]
@@ -146,4 +160,32 @@ assert "No handoff" in call("uvx", "workspace-memory", "resume", cwd=second)
 assert not (second / "HANDOFF.md").exists()
 print(wm("uninstall"))
 assert (root / "HANDOFF.md").exists() and not (root / ".mcp.json").exists()
+
+# Run both public examples against an installed wheel, away from the checkout.
+source = Path(__file__).resolve().parents[1]
+for readme, expected in (("README.md", "idempotency key"), ("README_ZH.md", "幂等键")):
+    practice = base / readme.replace(".", "-") / "shop"
+    practice.mkdir(parents=True)
+    env["DSH_RAG_PROJECTS_ROOT"] = str(practice.parent)
+    env["DSH_RAG_DB"] = str(practice.parent / "practice.db")
+    env["DSH_RAG_DATA"] = str(practice.parent / "data")
+    env["DSH_RAG_HANDOFFS_ROOT"] = str(practice.parent / "cards")
+    sections = re.findall(r"```sh\n(.*?)\n```", (source / readme).read_text(encoding="utf8"), re.S)
+    example, = [block for block in sections if "remember --project shop" in block]
+    for line in example.splitlines():
+        args = shlex.split(line)
+        assert args[:2] == ["uvx", "workspace-memory"] and args[2] in ("init", "remember", "resume")
+        result = call(*args, cwd=practice)
+    assert expected in result and "1 matching decision" in result, result
+    print(readme, "file reminder OK")
+
+guide = (source / "docs/install.md").read_text(encoding="utf8")
+examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
+call("uvx", "workspace-memory", "setup", "claude", cwd=practice)
+call("uvx", "workspace-memory", "setup", "antigravity", cwd=practice)
+configs = [".claude/settings.local.json", ".mcp.json", ".agents/mcp_config.json"]
+assert len(examples) == len(configs)
+for path, documented in zip(configs, examples):
+    assert json.loads((practice / path).read_text(encoding="utf8")) == documented, path
+print("Claude hooks and Claude/Antigravity MCP examples match setup")
 print("wheel acceptance OK", version)

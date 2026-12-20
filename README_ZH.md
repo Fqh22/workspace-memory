@@ -2,96 +2,101 @@
 
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)
+[![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
 
-> **Language**: [English](README.md) | **中文**
+[English](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/README.md) · **中文**
 
-**在多个 AI 编程客户端之间切换时，不用每次从头再讲一遍项目背景。**
+**换个 Agent，接着上次的决定往下做。**
 
-今天你在 Claude Code 里踩了一个支付重试的坑，顺手记了一条绑定 `src/pay*.py` 的决策；明天切到 Codex、Antigravity 或 Cursor 改 `src/pay.py`——新接手的 Agent 会自动看到上次做到哪、代码期间有没有变，以及那条不能破坏的约束。
+昨天在 Codex 查清了重复扣款的原因。今天打开 Antigravity，就能看到下一步要补的测试。改到支付代码时，还能收到一条提醒，同一笔支付重试必须复用幂等键。
 
-![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
-
----
-
-## 30 秒零风险体验
-
-无需配置、无需 API Key、不改动你电脑上的任何项目文件。装有 [uv](https://docs.astral.sh/uv/) 即可运行：
+装好 [uv](https://docs.astral.sh/uv/) 后，在任意目录试一次完整交接。
 
 ```sh
 uvx workspace-memory demo
 ```
 
-*（如果之前缓存过旧版本，先运行一次 `uvx --refresh workspace-memory demo` 刷新缓存。）*
+演示在临时仓库中模拟客户端事件，运行真实的 MCP 服务和 Hook，无需模型密钥，不改当前项目。给 MCP 客户端配置的启动命令是 `uvx workspace-memory`，手动执行时会等待标准输入里的 JSON-RPC 请求。
 
----
+![20 秒演示，Codex 交接给 Antigravity，重复编辑保持安静，代码变化后提醒复核](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.3.0/docs/demo.gif)
 
-## 支持的客户端
+## 三种做法怎么选
 
-| 客户端 | 支持深度 | 接入方式 |
+|  | 纯 Markdown | 后台模型型记忆 | Workspace Memory 默认配置 |
+|---|---|---|---|
+| 运行依赖 | 文本编辑器 | 模型运行环境或 API，部分方案另需向量索引 | Python 3.10+ 自带 SQLite，无需额外依赖 |
+| Token 成本 | 读入多少内容就占多少上下文 | 摘要生成和检索结果均可能消耗 Token | 无后台模型调用。交接包有预算，单次编辑或每轮最多返回 3 条规则，同会话去重 |
+| 隐私 | 取决于仓库共享范围 | 取决于模型和索引部署位置 | 本地 SQLite 与 `HANDOFF.md`，客户端可能将返回内容转交模型服务商 |
+| 多 Agent 并发 | 手工或 Git 合并 | 取决于存储实现 | 交接版本校验，可兼容的字段改动自动三路合并。可声明在做的工作，不锁源码 |
+
+## 接入客户端
+
+在可信的仓库根目录选择一条命令。先加 `--dry-run` 可以查看将要修改的内容。
+
+| 客户端 | 命令 | 什么时候看到提醒 |
 |---|---|---|
-| **Claude Code、Codex、Antigravity** | **原生深度接入**（MCP + 生命周期 Hook） | 下方一键 `setup` / `uninstall` |
-| **Cursor、Windsurf、Cline、OpenCode、Grok Build** *(任意 MCP 客户端)* | **标准 MCP 接入**（共享交接卡 + 路径决策） | 连接本机 HTTP `http://127.0.0.1:8765/mcp` 或 stdio `uvx workspace-memory`，配合 [docs/SKILL.md](docs/SKILL.md) |
-| **DeepSeek Harness (DSH)** | **专用完整集成**（全量 MCP + 会话归档 + 面板） | 运行 `scripts/install.ps1` / `install.sh`（可选配 [dsh-rag-panel](plugin/README.md)） |
+| Antigravity | `uvx workspace-memory setup antigravity` | `SessionStart` 带入交接，编辑命中后排队，在**下一次模型调用**（`PreInvocation`）提醒 |
+| Codex | `uvx workspace-memory setup codex` | 开场带入交接，`apply_patch` 前提醒 |
+| Claude Code | `uvx workspace-memory setup claude` | 开场带入交接，`Edit`、`Write`、`MultiEdit` 前提醒 |
+| 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | 让 Agent 主动调用 `handoff_pack`、`recall` 和 `checkpoint_put`，可配合 [Skill 模板](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md) |
 
----
+同时使用 Codex 与 Claude Code 可执行 `setup both`。手动接入独立 stdio 客户端时，可用 `uvx workspace-memory --lite` 只提供 5 个工具，分别是 `handoff_pack`、`checkpoint_put`、`remember`、`recall` 和 `doctor`。DeepSeek Harness 用户可查看[安装指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md)和[可选面板](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/plugin/README.md)。
 
-## 1 分钟接入项目
+### 在自己的仓库建第一张卡
 
-在可信项目根目录执行。每一步都支持 `--dry-run` 预览，随时可用 `uninstall` 干净退场：
-
-```sh
-uvx workspace-memory setup both          # 接入 Claude Code + Codex（也可单选 claude / codex / antigravity）
-uvx workspace-memory init                # 缺少 HANDOFF.md 时按本地文档与提交建首卡，已有文件原样保留
-uvx workspace-memory doctor --plain      # 检查路由、Hook 状态与跨客户端是否指向同一个数据库
-```
-
-不想用了随时一键撤销（保留你的 `HANDOFF.md` 和记忆库）：
+`init` 从根目录文档标题、构建清单和最近 5 条 Git 提交标题整理出初始交接。先预览再落盘，已有 `HANDOFF.md` 会原样保留。
 
 ```sh
-uvx workspace-memory uninstall
+uvx workspace-memory init --dry-run
+uvx workspace-memory init
+uvx workspace-memory resume
+uvx workspace-memory doctor --plain
 ```
 
-**零风险默认保证：** 100% 本机运行（Python 3.10+ 标准库 + SQLite） · 无需 API Key 与云同步 · 不碰 Git 分支、绝不覆盖手写 `HANDOFF.md` · 数据统一存放在 `~/.workspace-memory/`（删掉该目录即彻底清空）。
+重启客户端，按提示审阅项目信任与 Hook 权限，再开一个会话。`doctor --plain` 会区分已安装和实际收到过事件的 Hook。`status --stats --plain` 可以查看近 7 个 UTC 日的 MCP 交接结果与 Hook 累计次数。
 
----
+### 在练习仓库验证文件提醒
 
-## 为什么不用纯手写 `HANDOFF.md` 或后台模型记忆？
+以下示例适用于名为 `shop`、还没有交接卡的练习仓库。用于真实项目时，请换成自己的项目名、路径和决策。
 
-手写交接很容易过期却没人提醒，改具体文件时模型也不会主动去翻，双端并行写还会互相覆盖；而后台模型/重向量记忆则容易吃爆 Token，甚至把过时的旧架构高分召回来误导 Agent。
+```sh
+uvx workspace-memory init --goal "避免重复扣款" --next "补支付超时重试测试" --question "超时阈值由谁确认？"
+uvx workspace-memory remember --project shop --kind decision --title "支付重试" --content "同一笔支付重试必须复用幂等键。" --path "src/pay*.py"
+uvx workspace-memory resume --path src/pay.py
+```
 
-| 维度 | `AGENTS.md` / `CLAUDE.md` | 客户端原生记忆 | 后台模型型记忆 | **Workspace Memory** |
-|---|---|---|---|---|
-| 最适合放什么 | 静态项目规范与风格 | 个人聊天偏好 | 模糊长期联想 | **跨端活跃交接态 + 路径绑定决策** |
-| 运行依赖 | 文本编辑器 | 绑定单一客户端 | 外部模型 + 向量库 | **Python 3.10+ 标准库 + 本地 SQLite** |
-| 防过期机制 | 纯手工维护 | 较弱 | 旧记忆易“自信误导” | **Git 红绿灯（🟢/🔴/⚪）+ 变更复核提醒** |
-| 多 Agent 协作 | 手工合并 | 单端孤岛 | 视实现而定 | **开工打卡 + 字段级自动合并防覆盖** |
+预览应该显示“支付重试”，不会把这条规则标为已读。切到第二个客户端，问“上次留下的下一步和未决问题是什么？”，再在同一会话里改两次 `src/pay.py`。同一条规则应只提醒一次。Antigravity 在下一轮返回提醒。仓库后来有了新变化，接手时会提示复核。
 
-- **确定性低噪音**：按代码路径零向量精准召回（最多 3 条、同会话去重），代码变更后自动附带 `[verify: path changed]` 提醒先核对代码。
-- **单机多端防脑裂**：多客户端可共用一个本地 HTTP 服务（`workspace-memory-server --http 127.0.0.1:8765`），`doctor --plain` 会自动检查是否误连了两个不同的库。
+收尾时可以直接把这段话交给 Agent。
 
----
+> 读取当前工作树的 `handoff_pack`，核对项目名。用刚读到的 `expected_revision` 调用 `checkpoint_put`，保留已有成果，追加实际验证结果，留下一条具体的下一步。告诉我 `HANDOFF.md` 是否已同步，遇到冲突请说明原因。
 
-## 边界与已知限制
+## Antigravity 接入与排障
 
-- **仅面向单人本地开发**：仅监听 `127.0.0.1` 回环，不做云同步，不面向多人公网部署。
-- **不做后台 LLM 自动总结**：`init` 与收尾草稿只记录确定的本地事实（文档标题、提交、变更文件），绝不替你杜撰进度。
-- **Antigravity 使用说明**：MCP 需在全局配置注册（或复用本机 HTTP 服务）；路径提醒在编辑后的下一轮自动注入（非编辑前硬拦截）。详见 [安装与接入](docs/install.md#antigravity)。
-- **默认 Fail-Open**：Hook 异常或本机 HTTP 短暂断线时永不阻塞文件编辑，也不会静默回退去读另一套本地库。
+`setup antigravity` 会写入项目 Hook。没有全局 MCP 注册时，它还会写入项目 MCP 配置。实测 `agy 1.5.25` 的 `agy mcp list` 可能漏掉仅在项目中注册的条目，请在工作区内确认工具是否已加载。可选的全局配置见[接入指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md#antigravity)。
 
----
+项目和全局若注册了相同的托管 stdio 命令，Hook 仍可用。先运行 `setup antigravity --dry-run` 预览，正式执行时只移除有安装记录且未经改写的冗余项目项。两处配置指向不同目标时，体检会告警，Hook 返回空结果。
+
+## 常见问题与隐私
+
+- **清缓存后离线 Hook 报错**。执行 `uvx --refresh workspace-memory --help`，重启客户端，再运行 `uvx workspace-memory doctor --plain`。
+- **多端共用本机服务**。在项目根目录运行 `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`，让客户端连接 `http://127.0.0.1:8765/mcp`。用 `doctor --plain` 核对各端的数据库标识。已禁用或无法连接时，Hook 跳过注入，编辑可以继续。
+- **从 1.2 升级**。stdio 下 `recall` 默认检索当前项目。HTTP 需指定项目，跨项目检索要显式设置 `all_projects=true`。单个 `*` 只匹配一级路径，跨目录请用 `**`，详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md)。
+- **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/` 下。交接卡和项目配置留在仓库里，分享前请审阅。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `DSH_RAG_SAVE_LAST_PACK=1` 后保存 `last_pack.txt` 调试副本。
+- **撤销项目接入**。先执行 `uvx workspace-memory uninstall --dry-run`，确认后运行 `uvx workspace-memory uninstall`。这会保留交接卡和历史记忆。一个数据目录可能包含多个项目，删除数据前请阅读[备份与清理指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md)。
 
 ## 文档导航
 
 | 内容 | 入口 |
 | --- | --- |
-| 安装、全客户端接入、Hook、环境变量与隐私 | [安装与接入](docs/install.md) |
-| 跨客户端轻交接 Skill 模板 | [SKILL.md](docs/SKILL.md) |
-| MCP 工具清单、三路合并与离线发布 | [工具与页面层](docs/tools.md) |
-| 架构分层与 SQLite 数据模型 | [设计与数据结构](docs/design.md) |
-| 备份、清理、体检与升级回滚 | [日常运维](docs/ops.md) |
-| 上下文包段序与预算裁剪 | [上下文包格式](docs/pack-format.md) |
-| 路线图与版本策略 | [路线图](docs/roadmap.md) |
-| 本地开发、离线自测与贡献约定 | [开发指南](docs/dev.md) |
+| 安装、全客户端接入、Hook、环境变量与隐私 | [安装与接入](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md) |
+| 跨客户端轻交接 Skill 模板 | [SKILL.md](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md) |
+| MCP 工具清单、三路合并与离线发布 | [工具与页面层](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md) |
+| 架构分层与 SQLite 数据模型 | [设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/design.md) |
+| 备份、清理、体检与升级回滚 | [日常运维](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md) |
+| 上下文包段序与预算裁剪 | [上下文包格式](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/pack-format.md) |
+| 路线图与版本策略 | [路线图](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/roadmap.md) |
+| 本地开发、离线自测与贡献约定 | [开发指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/dev.md) |
 
-许可证为 [MIT](LICENSE)。
+许可证为 [MIT](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)。

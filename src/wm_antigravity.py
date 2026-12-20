@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import re
@@ -110,6 +109,7 @@ def _load_toml(path):
 def codex_endpoint(root):
     """Detect whether Codex should reuse a trusted global loopback HTTP /mcp server or local stdio."""
     project_cfg = root / ".codex/config.toml"
+    project_stdio = False
     if project_cfg.is_file():
         data = _load_toml(project_cfg)
         servers = data.get("mcp_servers", {}) if isinstance(data, dict) else {}
@@ -118,11 +118,11 @@ def codex_endpoint(root):
             if isinstance(server, dict):
                 if server.get("enabled", True) is False:
                     return "disabled"
-                if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
-                    return "stdio"
                 if server.get("url"):
                     raise ValueError("Use a trusted global loopback registration for Codex HTTP.")
-            raise ValueError("Review custom Codex workspace-memory registration.")
+                project_stdio = server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]
+            if not project_stdio:
+                raise ValueError("Review custom Codex workspace-memory registration.")
     codex_home_env = os.environ.get("CODEX_HOME", "").strip()
     codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / ".codex"
     global_cfg = codex_home / "config.toml"
@@ -140,9 +140,11 @@ def codex_endpoint(root):
                 if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
                     return "stdio"
                 if server.get("url"):
+                    if project_stdio:
+                        raise ValueError("Codex project stdio conflicts with global HTTP. Keep one registration.")
                     return _loopback_http(server["url"], server)
             raise ValueError("Review custom global Codex workspace-memory registration.")
-    return "missing"
+    return "stdio" if project_stdio else "missing"
 
 
 def endpoint(root):
@@ -223,6 +225,8 @@ def output(name, text):
 
 
 def _call(url, tool, **arguments):
+    import http.client
+
     body = json.dumps(
         {
             "jsonrpc": "2.0",
@@ -231,8 +235,11 @@ def _call(url, tool, **arguments):
             "params": {"name": tool, "arguments": arguments},
         }
     )
-    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=0.25)
     try:
+        # A stopped loopback server can take seconds to refuse a connection on Windows.
+        conn.connect()
+        conn.sock.settimeout(3)
         conn.request("POST", url.path, body, {"Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status != 200:
@@ -247,6 +254,25 @@ def _call(url, tool, **arguments):
         conn.close()
 
 
+def select_rules(groups):
+    """Give each file a first choice before filling the remaining reminder slots."""
+    first, extra = {}, {}
+    for path, rules in groups:
+        took_one = False
+        for rule in rules:
+            key = rule if isinstance(rule, str) else rule.id
+            if key in first:
+                continue
+            if not took_one:
+                first[key] = (path, rule)
+                took_one = True
+                if len(first) == 3:
+                    return list(first.values())
+            else:
+                extra.setdefault(key, (path, rule))
+    return [*first.values(), *(v for k, v in extra.items() if k not in first)][:3]
+
+
 def remote(url, root, project, name, targets):
     paths = list(dict.fromkeys(targets)) if name == "PreToolUse" else []
     if name == "PreToolUse" and not paths:
@@ -259,22 +285,15 @@ def remote(url, root, project, name, targets):
         return "\n".join(line for line in pack.splitlines() if not line.startswith("（server pid="))[
             :8000
         ], []
-    seen_blocks = set()
-    hits = []
-    for path in paths:
+    def fetch(path):
         text = _call(url, "recall", project=project, path=path, query="", limit=3)
         # The HTTP service returns Markdown, not structured memory objects.
         matches = re.split(r"(?m)^### \[", text)[1:]
         for m in matches:
             if not m.startswith(project + "] "):
                 continue
-            block = ("### [" + m).strip()[:650]
-            if block not in seen_blocks:
-                seen_blocks.add(block)
-                hits.append((path, block))
-                if len(hits) >= 3:
-                    return "", hits
-    return "", hits
+            yield ("### [" + m).strip()[:650]
+    return "", select_rules((path, fetch(path)) for path in paths)
 
 
 def extract_id(block):
@@ -284,8 +303,12 @@ def extract_id(block):
 
 def remote_store_id(url):
     """Return a verified store identity or None when the server cannot be checked."""
-    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=1)
+    import http.client
+
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=0.25)
     try:
+        conn.connect()
+        conn.sock.settimeout(1)
         conn.request("GET", "/healthz")
         resp = conn.getresponse()
         if resp.status == 200:

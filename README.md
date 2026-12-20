@@ -2,95 +2,99 @@
 
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)
 [![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
 
-> **Language**: **English** | [中文](README_ZH.md)
+**English** · [中文](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/README_ZH.md)
 
-**Switch coding agents without re-explaining your codebase.**
+**Switch agents. Keep the decisions behind your code.**
 
-Today you debug a payment retry gotcha in Claude Code and pin a one-line decision to `src/pay*.py`. Tomorrow you open Codex, Antigravity, or Cursor to edit `src/pay.py` — the new agent immediately sees where work left off, whether the code has moved since then, and the exact constraint not to break.
+You found a double-charge bug in Codex. Open Antigravity tomorrow and see the next test to run. When you edit the payment code, get the rule that matters *there* — reuse the same idempotency key on every retry.
 
-![SessionStart and PreToolUse in a checkout project](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.1.0/docs/demo.gif)
-
----
-
-## Try It in 30 Seconds
-
-No setup, no API keys, no files left behind. Run with [uv](https://docs.astral.sh/uv/):
+With [uv](https://docs.astral.sh/uv/) installed, try the whole handoff in a temporary repository.
 
 ```sh
 uvx workspace-memory demo
 ```
 
-*(Already cached an older release? Run `uvx --refresh workspace-memory demo` once.)*
+The demo simulates client events and runs the actual MCP server and hooks. It needs no model key and leaves your repository alone. For an MCP client, use `uvx workspace-memory`. The bare command waits for JSON-RPC on stdin.
 
----
+![20-second demo of Codex handing off a retry fix to Antigravity, a repeated edit staying quiet and a later code change triggering a freshness warning](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.3.0/docs/demo.gif)
 
-## Supported Clients
+## How it compares
 
-| Clients | Integration | How to Connect |
+| | Markdown files | Background model memory | Workspace Memory (defaults) |
+|---|---|---|---|
+| Dependencies | Text editor | Model runtime or API, sometimes a vector index | Python 3.10+ with SQLite, no extra packages |
+| Token use | Loaded sections count toward the prompt | Summarization and retrieved context | No background model calls. A bounded handoff and up to 3 deduplicated rules per edit or turn |
+| Privacy | Files follow repository access | Depends on where the model and index run | Local SQLite and `HANDOFF.md`. Returned text follows your client's model settings |
+| Concurrent agents | Manual or Git merge | Depends on the backend | Revision checks and three-way merges for compatible checkpoint edits. Optional work claims leave source files unlocked |
+
+## Connect a client
+
+Run one setup command at the root of a trusted repository. Append `--dry-run` to inspect the changes first.
+
+| Client | Command | When you see context |
 |---|---|---|
-| **Claude Code, Codex, Antigravity** | **Full native integration** (MCP + lifecycle hooks) | One-command `setup` / `uninstall` below |
-| **Cursor, Windsurf, Cline, OpenCode, Grok Build** *(any MCP client)* | **Standard MCP** (shared handoff + path recall) | Connect to local HTTP `http://127.0.0.1:8765/mcp` or stdio `uvx workspace-memory`, optionally add [docs/SKILL.md](docs/SKILL.md) |
-| **DeepSeek Harness (DSH)** | **Dedicated bundle** (full MCP + session archive + UI panel) | Run `scripts/install.ps1` / `install.sh` (includes optional [dsh-rag-panel](plugin/README.md)) |
+| Antigravity | `uvx workspace-memory setup antigravity` | Handoff on `SessionStart`. Editing a matching file queues a reminder for the **next model call** (`PreInvocation`) |
+| Codex | `uvx workspace-memory setup codex` | Handoff on `SessionStart` and rules before `apply_patch` |
+| Claude Code | `uvx workspace-memory setup claude` | Handoff on `SessionStart` and rules before `Edit`, `Write` or `MultiEdit` |
+| Other MCP clients | `uvx workspace-memory` over stdio | Ask the agent to call `handoff_pack`, `recall` and `checkpoint_put`. See the [skill template](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md) |
 
----
+`setup both` connects Codex and Claude Code. For a smaller tool list in a standalone stdio client, use `uvx workspace-memory --lite`. It exposes only `handoff_pack`, `checkpoint_put`, `remember`, `recall` and `doctor`. For DeepSeek Harness, see the [installation guide](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md) and [optional panel](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/plugin/README.md).
 
-## 1-Minute Setup
+### Start with your own repository
 
-Run from a trusted project root. Preview any step with `--dry-run`, and reverse cleanly anytime with `uninstall`:
-
-```sh
-uvx workspace-memory setup both          # Claude Code + Codex (or: claude / codex / antigravity)
-uvx workspace-memory init                # Creates HANDOFF.md if missing; never overwrites existing ones
-uvx workspace-memory doctor --plain      # Checks routes, hooks, and cross-client database consistency
-```
-
-To remove all project integration later (keeps your `HANDOFF.md` and memory intact):
+`init` previews or creates a first `HANDOFF.md` from local document headings, manifests and up to five recent commit subjects. It preserves existing handoffs. Review the preview before writing or sharing a card.
 
 ```sh
-uvx workspace-memory uninstall
+uvx workspace-memory init --dry-run
+uvx workspace-memory init
+uvx workspace-memory resume
+uvx workspace-memory doctor --plain
 ```
 
-**Peace-of-mind defaults:** 100% local (Python 3.10+ stdlib + SQLite) · No API keys or cloud sync · Never touches Git branches or hand-written `HANDOFF.md` · Data lives in `~/.workspace-memory/` (delete that folder to wipe everything).
+Restart the client, review its project and hook permissions, then open a new session. `doctor --plain` distinguishes installed hooks from observed events. Use `status --stats --plain` for seven days of MCP handoff outcomes and cumulative hook counts.
 
----
+### Try a file reminder
 
-## Why Not Just Plain `HANDOFF.md` or Vector Memory?
+In a **practice repository named `shop`**, run this example before creating your first card. Substitute your project name and a real decision when adapting it.
 
-Hand-written notes go stale silently, models forget to check them before editing files, and two agents writing at once overwrite each other. Heavy vector/LLM memory tools add token bloat, background costs, and confident hallucinations from outdated facts.
+```sh
+uvx workspace-memory init --goal "Avoid duplicate charges" --next "Add a timeout retry test" --question "Who sets the timeout?"
+uvx workspace-memory remember --project shop --kind decision --title "Retry payments" --content "Reuse the idempotency key on every retry." --path "src/pay*.py"
+uvx workspace-memory resume --path src/pay.py
+```
 
-| Dimension | `AGENTS.md` / `CLAUDE.md` | Client Native Memory | Background-LLM Memory | **Workspace Memory** |
-|---|---|---|---|---|
-| Best for | Static repo rules & style | Personal chat habits | Fuzzy long-term recall | **Active handoffs + path-bound decisions** |
-| Runtime | Plain text | Single client only | External LLM + vector DB | **Python 3.10+ stdlib + local SQLite** |
-| Stale-fact guard | Manual | Minimal | High risk of outdated drift | **Git freshness light (🟢/🔴/⚪) + change alerts** |
-| Multi-agent edits | Manual merge | Siloed | Varies | **Work claims + automatic field-level merge** |
+The preview shows the retry rule without marking it seen. Ask another client what test comes next, then edit `src/pay.py` twice in one session. The same decision should appear once. Antigravity returns it on the next model call. A later change to the checkout prompts a review.
 
-- **Zero background models**: Deterministic path matching (up to 3 hits, deduplicated per session) with automatic `[verify: path changed]` hints when code changes under an old decision.
-- **No silent split-brain**: Multiple clients can share one local HTTP server (`workspace-memory-server --http 127.0.0.1:8765`), and `doctor --plain` warns if two clients point to different databases.
+For the next handoff, give your agent this prompt.
 
----
+> Read `handoff_pack` for this worktree. Confirm the project, then use `checkpoint_put` with the revision you just read. Preserve existing work, add the verified results and leave one concrete next step. Report whether `HANDOFF.md` synced and explain any conflict.
 
-## Boundaries & Known Limits
+## Antigravity setup
 
-- **Single-developer local use only**: Loopback-only (`127.0.0.1`), no cloud sync, no multi-user hosting.
-- **No auto-generated LLM summaries**: `init` and session-end drafts only record verifiable local facts (headings, commits, changed files) — never fabricated progress.
-- **Antigravity specifics**: MCP servers must be registered globally (or reuse the local HTTP service), and path reminders arrive on the next model turn rather than acting as a pre-edit blocker. See [Installation Guide](docs/install.md#antigravity).
-- **Fail-open by design**: Hook errors or a temporarily offline HTTP server never block file edits or silently fall back to a different database.
+`setup antigravity` writes project hooks and adds a project MCP entry when no global registration exists. In our `agy 1.5.25` check, `agy mcp list` could omit a project-only entry. Verify the tools inside the workspace. The [setup guide](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md#antigravity) includes the optional global registration.
 
----
+If two registrations match the managed stdio command, hooks keep working. Preview `setup antigravity --dry-run` before removing a duplicate. Setup only removes a project entry it installed and can verify as unchanged. Conflicting targets produce a warning and empty hook output.
+
+## Troubleshooting and privacy
+
+- **Offline hook failed after a cache reset?** Run `uvx --refresh workspace-memory --help` once, restart the client and run `uvx workspace-memory doctor --plain`.
+- **Sharing a local server?** From the project root, run `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`. Configure clients for `http://127.0.0.1:8765/mcp` and check their store IDs with `doctor --plain`. A disabled or unreachable endpoint supplies no context and leaves edits unblocked.
+- **Upgrading from 1.2?** `recall` defaults to the current stdio project. HTTP callers must name the project or explicitly set `all_projects=true`. A single `*` now stays within one path component. Use `**` for nested directories. See [examples](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md).
+- **What stays local?** The installed CLI keeps memory, hook state and setup receipts under `~/.workspace-memory/` by default. Project cards and client configuration live in the repository. A client can send returned context to its model provider. The optional `last_pack.txt` debug copy requires `DSH_RAG_SAVE_LAST_PACK=1` in the installed server.
+- **Leaving a project?** Preview `uvx workspace-memory uninstall --dry-run`, then run `uvx workspace-memory uninstall` to remove managed integration entries. Your handoff and memory remain. One data directory may serve several projects. Review [backup and cleanup](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md) before deleting data.
 
 ## Documentation
 
-- [Installation, Clients, Hooks & Privacy](docs/install.md)
-- [Handoff Skill Template (`SKILL.md`)](docs/SKILL.md)
-- [MCP Tools, Merge Rules & Offline Publish](docs/tools.md)
-- [Architecture & Data Model](docs/design.md)
-- [Operations, Backup, Cleanup & Upgrade](docs/ops.md)
-- [Context Pack Format](docs/pack-format.md)
-- [Roadmap & Release Policy](docs/roadmap.md)
-- [Development & Testing](docs/dev.md)
+- [Installation, Clients, Hooks & Privacy](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md)
+- [Handoff Skill Template (`SKILL.md`)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md)
+- [MCP Tools, Merge Rules & Offline Publish](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md)
+- [Architecture & Data Model](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/design.md)
+- [Operations, Backup, Cleanup & Upgrade](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md)
+- [Context Pack Format](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/pack-format.md)
+- [Roadmap & Release Policy](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/roadmap.md)
+- [Development & Testing](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/dev.md)
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE).

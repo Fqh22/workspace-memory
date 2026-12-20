@@ -20,6 +20,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import PureWindowsPath
 from typing import Any
 
 import paths
@@ -295,6 +296,7 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         source: str = "manual",
         revive: bool = False,
         supersedes_id: int | None = None,
+        replace_paths: bool = False,
     ) -> tuple[int, bool]:
         """写入一条记忆。返回 (id, 是否新建)。内容完全相同时幂等返回旧 id。
 
@@ -309,6 +311,17 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         ts = ts or now_iso()
         h = self._hash(project, title, content)
         meta_dict = dict(meta) if isinstance(meta, dict) else {}
+        if replace_paths:
+            if supersedes_id is not None or revive or status != "active" or kind not in SUPERSEDEABLE_KINDS:
+                raise ValueError("Replace paths only on an existing active decision, fact, todo, note or pitfall.")
+            paths_in = meta_dict.get("paths")
+            if not isinstance(paths_in, list) or not 1 <= len(paths_in) <= 12 or any(
+                not isinstance(p, str) or not p.strip() or PureWindowsPath(p.strip()).anchor
+                or ".." in PureWindowsPath(p.strip()).parts for p in paths_in
+            ):
+                raise ValueError("Supply 1 to 12 project-relative paths to replace the bindings.")
+            bindings = list(dict.fromkeys(p.strip() for p in paths_in))
+            return self._replace_paths(h, project, kind, bindings), False
         if meta_dict.get("paths") and not meta_dict.get("source_commit"):
             head_sha = self._project_head_commit(project)
             if head_sha:
@@ -398,6 +411,31 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
     # 归档会自动写「状态草稿」：status='draft'，**不参与检索、不进 pack**。
     # 模型只需看一眼、确认后 promote —— 把「手写交接」变成「审阅草稿」。
 
+
+    def _replace_paths(self, digest: str, project: str, kind: str, bindings: list[str]) -> int:
+        """Rebind a matching active record without reviving, reindexing or rewriting its text."""
+        head = self._project_head_commit(project)
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT id, meta_json FROM memories WHERE content_hash=? AND project=? AND kind=? AND status='active'",
+                (digest, project, kind),
+            ).fetchone()
+            if row is None:
+                raise ValueError("No active memory with this project, kind, title and content.")
+            meta = json.loads(row["meta_json"] or "{}")
+            meta["paths"] = bindings
+            meta.pop("source_commit", None)
+            if head:
+                meta["source_commit"] = head
+            updated = self._conn.execute(
+                "UPDATE memories SET meta_json=?, updated_at=? WHERE id=? AND content_hash=? "
+                "AND kind=? AND status='active' AND meta_json IS ?",
+                (json.dumps(meta, ensure_ascii=False, sort_keys=True), now_iso(),
+                 row["id"], digest, kind, row["meta_json"]),
+            )
+            if not updated.rowcount:
+                raise ValueError("Memory changed concurrently. Read it again before replacing paths.")
+            return int(row["id"])
 
     # --------------------------------------------------------------- 归档/恢复
     def archive_memories(self, ids: list[int]) -> int:

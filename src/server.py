@@ -210,7 +210,7 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
             result = handler(args)
         except projects_mod.HandoffConflict as exc:
             cur_rev = ""
-            proj = str(args.get("project") or "").strip()
+            proj = _resolve_project_arg(args)
             if proj and store is not None:
                 try:
                     _, cur_rev = store.published_handoff(proj)
@@ -230,6 +230,17 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
             result = _err(f"工具执行失败: {type(exc).__name__}: {exc}")
+        if name in ("checkpoint_put", "handoff_put") and store is not None:
+            try:
+                from wm_hooks import record_publication
+
+                data = result.get("structuredContent", {})
+                status = data.get("publication", {}).get("status")
+                project = _resolve_project_arg(args)
+                if project and status:
+                    record_publication(store.db_path, store.normalize_project(project), status, bool(data.get("auto_merged")))
+            except Exception:  # noqa: BLE001
+                pass  # Optional local counters must never change a completed write's response.
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
     if rid is not None:

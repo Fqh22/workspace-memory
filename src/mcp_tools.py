@@ -1,6 +1,7 @@
 """MCP 工具业务处理器（与 JSON-RPC 传输层解耦）。"""
 from __future__ import annotations
 
+import os
 import traceback
 from pathlib import Path
 from typing import Any, Callable
@@ -158,6 +159,10 @@ def make_handlers(
         store = get_store()
         project = args.get("project") or "未归类"
         raw_paths = args.get("paths")
+        replace_paths = args.get("replace_paths") is True
+        if replace_paths and (not isinstance(raw_paths, list) or not 1 <= len(raw_paths) <= 12
+                              or any(not isinstance(p, str) or not p.strip() for p in raw_paths)):
+            return err("重绑需要提供完整的 paths 列表，包含 1 至 12 个项目相对路径。")
         clean_paths = (
             [str(p).strip() for p in raw_paths if str(p).strip()][:12]
             if isinstance(raw_paths, list) else []
@@ -177,10 +182,20 @@ def make_handlers(
             content=args.get("content") or "",
             meta=meta,
             supersedes_id=sup_id,
+            replace_paths=replace_paths,
         )
         hint = orphan_project_hint(project)
         if not created:
-            return ok(f"已存在相同内容，跳过写入（id={mid}）。{hint}")
+            existing = store.get_memory(mid)
+            bound = existing.meta.get("paths", []) if existing else []
+            if replace_paths:
+                return ok(f"已更新记忆 id={mid} 的路径绑定（{', '.join(bound)}）。{hint}")
+            if existing and existing.status != "active":
+                return ok(f"相同内容已存在（id={mid}，状态 {existing.status}），未重新启用。{hint}")
+            note = ""
+            if clean_paths and clean_paths != bound:
+                note = "路径未改变。确认替换时请提供完整的 paths 并设置 replace_paths=true。"
+            return ok(f"已存在相同内容（id={mid}）。{note}{hint}")
         path_note = f"（已绑定路径：{', '.join(clean_paths)}）" if clean_paths else ""
         try:
             import embed as embed_mod
@@ -360,10 +375,11 @@ def make_handlers(
             log_fn("handoff_pack 计算新鲜度失败:\n" + traceback.format_exc())
 
         body = pack["text"] + "\n".join(tail)
-        try:
-            (Path(rt["db_path"]).parent / "last_pack.txt").write_text(body, encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
+        if os.getenv("DSH_RAG_SAVE_LAST_PACK", "1") == "1":
+            try:
+                (Path(rt["db_path"]).parent / "last_pack.txt").write_text(body, encoding="utf-8")
+            except OSError:
+                pass
         return ok(body)
 
     def tool_checkpoint_put(args: dict[str, Any]) -> dict[str, Any]:

@@ -64,9 +64,14 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DSH_RAG_")}
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONPATH"] = str(SRC)
+    env["HOME"] = env["USERPROFILE"] = str(tmp / "home")
+    env["CODEX_HOME"] = str(tmp / "home/.codex")
+    env["DSH_RAG_DATA"] = str(tmp / "data")
+    env["DSH_RAG_STARTUP_ARCHIVE"] = "0"
+    env["DSH_RAG_DOCTOR_DSH"] = "0"
     # 用临时库跑，绝不污染正式记忆
     env["DSH_RAG_DB"] = str(tmp / "selftest.db")
     # 库是临时的不够：handoff_put / checkpoint_put 还会把卡导出成 md，

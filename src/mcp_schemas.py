@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "1.2.1"
+SERVER_VERSION = "1.3.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
@@ -63,7 +63,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "从项目记忆库检索历史信息（关键词 + 语义混合检索）。"
             "用户提到\"之前/上次/以前那个\"或需要跨会话的上下文时主动调用。"
-            "默认检索当前项目的 active 记忆。HTTP 或无法识别项目时必须指定 project。"
+            "提供 query、path 或 ids。默认检索当前项目的 active 记忆。HTTP 或无法识别项目时必须指定 project。"
         ),
         "inputSchema": {
             "type": "object",
@@ -88,7 +88,6 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "是否包含已失效的旧记录，默认 false",
                 },
             },
-            "required": ["query"],
         },
     },
     {
@@ -142,6 +141,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "可选：绑定代码文件或目录通配符（如 src/store.py、app_core/*），后续按路径精准召回",
+                },
+                "replace_paths": {
+                    "type": "boolean",
+                    "description": "仅在确认要重绑同项目、同类型、同标题和正文的生效记忆时设为 true，paths 传入完整的新列表",
                 },
                 "supersedes_id": {
                     "type": "integer",

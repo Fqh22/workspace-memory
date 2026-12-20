@@ -141,6 +141,11 @@ class HandoffMixin:
         if session_id is None and prev and not reset_fields:
             session_id = prev.session_id
         meta: dict[str, Any] = dict(prev.meta) if prev and not reset_fields else {}
+        # The first inventory is historical evidence. Never carry it into a user's progress report.
+        if source == "init" and patch.get("recent_commits"):
+            meta["recent_commits"] = patch["recent_commits"][:5]
+        else:
+            meta.pop("recent_commits", None)
         for key in ("baseline", "goal"):
             if key in patch and patch[key] is not None:
                 meta[key] = str(patch[key]).strip()

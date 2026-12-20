@@ -504,6 +504,11 @@ def test_live_cross_site(port: int) -> None:
 
     legit_hit = recalled(legit)
     forged_hit = recalled(forged)
+    code, ambiguous = post(port, {"jsonrpc": "2.0", "id": 45, "method": "tools/call", "params": {
+        "name": "recall", "arguments": {"query": legit},
+    }})
+    check("HTTP recall 省略项目时要求明确范围",
+          code == 200 and ambiguous["result"].get("isError") and legit not in str(ambiguous))
     check("合法写入能被检索到", "未检索到" not in legit_hit and "检索到" in legit_hit, legit_hit[:220])
     check("伪造请求没有写入记忆", "未检索到" in forged_hit, forged_hit[:220])
 

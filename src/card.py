@@ -104,7 +104,10 @@ def render_card(project: str, cp: dict[str, Any]) -> str:
     if goal:
         out += ["### 当前目标", goal, ""]
 
-    for key, title in (("next", "下一步"), ("validation", "验收结果"), ("done", "已完成"), ("doing", "进行中")):
+    for key, title in (
+        ("next", "下一步"), ("validation", "验收结果"), ("done", "已完成"),
+        ("doing", "进行中"), ("recent_commits", "近期提交（仅供参考）"),
+    ):
         items = [str(x) for x in (cp.get(key) or []) if str(x).strip()]
         if items:
             out += [f"### {title}", _bullets(items), ""]

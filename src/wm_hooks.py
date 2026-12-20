@@ -10,6 +10,7 @@ import subprocess
 import time
 from contextlib import closing
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 
 import freshness
@@ -28,8 +29,42 @@ def _key(*items):
     return hashlib.sha256(repr(items).encode()).hexdigest()
 
 
-def _state():
-    return DB_PATH.with_name(DB_PATH.name + ".hooks.sqlite3")
+def _state(db_path=DB_PATH):
+    return db_path.with_name(db_path.name + ".hooks.sqlite3")
+
+
+def record_publication(db_path, project, status, merged):
+    """Count only confirmed MCP outcomes. Keep no revisions, actors or card content."""
+    if not project or status not in ("synced", "conflict"):
+        return
+    day = int(time.time()) // 86400
+    with closing(sqlite3.connect(_state(db_path), timeout=0.1)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS publication_days (
+            project TEXT, day INTEGER, synced INTEGER, merged INTEGER, conflicts INTEGER,
+            PRIMARY KEY(project,day))""")
+        db.execute(
+            """INSERT INTO publication_days VALUES (?,?,?,?,?)
+            ON CONFLICT(project,day) DO UPDATE SET synced=synced+excluded.synced,
+            merged=merged+excluded.merged, conflicts=conflicts+excluded.conflicts""",
+            (project, day, int(status == "synced"), int(status == "synced" and merged), int(status == "conflict")),
+        )
+        db.execute("DELETE FROM publication_days WHERE day < ?", (day - 6,))
+
+
+def publication_stats(project):
+    totals = {"synced": 0, "merged": 0, "conflicts": 0}
+    if _state().is_file():
+        day = int(time.time()) // 86400
+        try:
+            with closing(sqlite3.connect(_state().resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+                row = db.execute(
+                    "SELECT SUM(synced), SUM(merged), SUM(conflicts) FROM publication_days "
+                    "WHERE project=? AND day BETWEEN ? AND ?", (project, day - 6, day),
+                ).fetchone()
+                totals = {key: value or 0 for key, value in zip(totals, row)}
+        except sqlite3.Error:
+            pass  # An older hooks database may have no publication table yet.
+    return totals
 
 
 def _fingerprint(m):
@@ -273,11 +308,11 @@ def _stale_note_for_patterns(root, item, patterns):
     root_res = root.resolve()
     for raw in patterns:
         p = str(raw).strip().replace("\\", "/")
-        if not p:
+        if not p or Path(p).anchor or ".." in Path(p).parts:
             continue
         if any(ch in p for ch in "*?["):
             try:
-                for match in list(root.glob(p))[:5]:
+                for match in islice(root.glob(p), 5):
                     if match.is_file() and match.resolve().is_relative_to(root_res):
                         rel = match.resolve().relative_to(root_res).as_posix()
                         note = _stale_note(root, item, rel)
@@ -424,6 +459,11 @@ def hook_output(event, client="claude"):
     ):
         return {}
     session = event.get("session_id")
+    targets = []
+    if name == "PreToolUse":
+        targets = list(dict.fromkeys(_targets(event, root)))
+        if not targets:
+            return {}
     if client == "antigravity":
         route = ag.endpoint(root)
         if route == "missing":
@@ -464,7 +504,7 @@ def hook_output(event, client="claude"):
             pass
         return {}
     if route != "stdio":
-        text, hits = ag.remote(route, root, project, name, _targets(event, root))
+        text, hits = ag.remote(route, root, project, name, targets)
     else:
         store = Store()
         with closing(store._conn):
@@ -474,13 +514,9 @@ def hook_output(event, client="claude"):
                 text = context(store, project, root)
                 hits = []
             else:
-                selected = {}
-                for path in dict.fromkeys(_targets(event, root)):
-                    for item in store.recall("", project=project, path=path, limit=3):
-                        selected.setdefault(item.id, (path, item))
-                    if len(selected) >= 3:
-                        break
-                hits = list(selected.values())[:3]
+                hits = ag.select_rules(
+                    (path, store.recall("", project=project, path=path, limit=3)) for path in targets
+                )
     try:
         queue_key = _store_key(route) if client == "antigravity" and name == "PreToolUse" and hits else ""
         pending_ids = _peek_pending(project, client, session, queue_key) if queue_key else None

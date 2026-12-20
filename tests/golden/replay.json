@@ -78,13 +78,13 @@
   {
    "id": 5,
    "kind": "checkpoint",
-   "score": 0.01587,
+   "score": 0.01613,
    "title": "项目状态"
   },
   {
    "id": 6,
    "kind": "handoff",
-   "score": 0.01562,
+   "score": 0.01587,
    "title": "项目交接卡"
   }
  ],
