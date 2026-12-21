@@ -25,6 +25,7 @@ _ISO = Path(tempfile.mkdtemp(prefix="dshrag-pack-"))
 os.environ["DSH_RAG_PROJECTS_ROOT"] = str(_ISO / "projects")
 os.environ["DSH_RAG_HANDOFFS_ROOT"] = str(_ISO / "handoffs")
 os.environ["DSH_RAG_EMBED"] = "off"      # 纯文本测试，不联网
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 
 PASS = 0
 FAIL = 0

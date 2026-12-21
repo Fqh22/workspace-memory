@@ -179,9 +179,12 @@ def context(store, project, root, budget=1000, *, human=False):
         import card
 
         body = pack["text"].split("\n", 2)[-1]
-        if body.startswith(card.BASELINE_HEADER + "Initial repository inventory."):
-            body = body.partition("\n\n")[2]
-        body = body.removeprefix(card.CARD_HEADER)
+        for b_hdr in card.ALL_BASELINE_HEADERS:
+            if body.startswith(b_hdr + "Initial repository inventory."):
+                body = body.partition("\n\n")[2]
+                break
+        for c_hdr in card.ALL_CARD_HEADERS:
+            body = body.removeprefix(c_hdr)
         return "\n".join([project, *lines, "", body.strip()])
     return "\n".join([*lines, f"expected_revision: {rev}", pack["text"]])
 

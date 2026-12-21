@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import envcfg
+import projects as projects_mod
 import schema
 
 SESSIONS_ROOT = Path.home() / ".dsh" / "sessions"
@@ -259,7 +260,7 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
     archived = {r[0] for r in conn.execute(
         "SELECT name FROM projects WHERE archived_at IS NOT NULL")}
     orphans = [p for p in ov
-               if p["project"] not in ("工作区", "未归类")
+               if p["project"] not in projects_mod.RESERVED
                and p["project"] not in archived and not p["hasDir"]]
     checks.append(_check(
         "孤儿项目", "warn" if orphans else "ok",
@@ -269,7 +270,7 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
     no_cp = [
         p for p in ov
         if p["hasDir"] and p["total"] > 0 and p["kinds"].get("checkpoint", 0) == 0
-        and p["project"] not in ("工作区", "未归类") and p["project"] not in archived
+        and p["project"] not in projects_mod.RESERVED and p["project"] not in archived
     ]
     checks.append(_check(
         "结构化状态覆盖", "warn" if no_cp else "ok",

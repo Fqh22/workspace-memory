@@ -625,6 +625,7 @@ def main() -> int:
         "DSH_RAG_HANDOFFS_ROOT": str(tmp / "handoffs"),
         "DSH_RAG_EMBED": "off",
         "DSH_RAG_STARTUP_ARCHIVE": "0",
+        "WORKSPACE_MEMORY_LANG": "zh",
     })
     env.pop("DSH_RAG_TOKEN", None)
     env.pop("WORKSPACE_MEMORY_TOKEN", None)

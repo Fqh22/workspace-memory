@@ -8,8 +8,11 @@ P2 拆层拆到一半才发现。
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))

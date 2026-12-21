@@ -13,10 +13,14 @@
 | **Claude Code** | 项目 `.mcp.json` | `.claude/settings.local.json` | `SessionStart` 注入交接；`PreToolUse`（`Edit`/`Write`/`MultiEdit` 的 `file_path`）当场返回最多 3 条匹配规则 |
 | **Codex** | 自动复用全局回环 HTTP，否则写项目 `.codex/config.toml` | `.codex/hooks.json` | `SessionStart` 注入交接；`PreToolUse`（`apply_patch` 中的文件头，最多 20 个）当场返回最多 3 条匹配规则 |
 | **Antigravity** | 全局 `~/.gemini/config/mcp_config.json` 或项目 `.agents/mcp_config.json` | `.agents/hooks.json` | `SessionStart` 注入交接；`PreToolUse` 排队，`PreInvocation` 在**下一轮模型调用**分批提醒（每批最多 3 条）；`Stop` 本地生成待审草稿 |
+| **Cursor** | `.cursor/mcp.json`（`mcpServers`） | — | Agent 主动调用 MCP 工具（可配合 [SKILL.md](SKILL.md)） |
+| **VS Code** | `.vscode/mcp.json`（`servers` + `type: "stdio"`） | — | Agent 主动调用 MCP 工具（可配合 [SKILL.md](SKILL.md)） |
 
 使用要点：
-- **安全合并与可逆卸载**：安装器会预检冲突、拒绝跟随符号链接、保留用户手工修改的配置段；安装归属记录保存在数据目录 `integrations/`。执行 `uvx workspace-memory uninstall --dry-run` 预览后再 `uninstall`，只移除本工具新增的托管段，保留 `HANDOFF.md`、SQLite 记忆库与其他工具配置。
-- **信任确认与刷新缓存**：接入后重启客户端，按提示审阅项目与 Hook 信任。生成的 Hook 使用 `uvx --offline` 避免每次联网；升级版本或清空 `uv` 缓存后，请先手动执行一次 `uvx --refresh workspace-memory --help`，再重启客户端并用 `doctor --plain` 复验。
+- **安全合并与可逆卸载**：安装器会预检冲突、拒绝仓库内的符号链接（同时兼容 macOS/Linux 上仓库祖先目录为软链的路径）、保留用户手工修改的配置段；安装归属记录保存在数据目录 `integrations/`。执行 `uvx workspace-memory uninstall --dry-run` 预览后再 `uninstall`，只移除本工具新增的托管段，保留 `HANDOFF.md`、SQLite 记忆库与其他工具配置。
+- **MCP 去掉 `--offline`，Hook 保留 `--offline`**：托管 MCP 注册默认写入 `uvx workspace-memory`，避免团队仓库新克隆或清缓存后启动失败（旧版 `["--offline", "workspace-memory"]` 仍兼容升级与卸载）。高频 Hook 继续使用 `uvx --offline` 零网络触发；清空 `uv` 缓存后请先执行一次 `uvx --refresh workspace-memory --help`。
+- **仅在本地保留 `HANDOFF.md`**：`uvx workspace-memory init --git-exclude` 可将 `HANDOFF.md` 幂等写入 `.git/info/exclude`，不改动 `.gitignore` 也不污染 PR。
+- **跨目录 git worktree 同库**：未显式设置 `PROJECTS_ROOT` 时，linked git worktree 自动锚定主仓库父目录共享同一份 `memory.db`。
 - 在 `setup` 后运行 `init --dry-run` 预览首卡，再运行 `init`。以下示例适用于名为 `shop` 的练习仓库。
   ```sh
   uvx workspace-memory init --goal "避免重复扣款" --next "补支付超时重试测试" --question "超时阈值由谁确认"
@@ -52,7 +56,7 @@
 ```json
 {
   "mcpServers": {
-    "workspace-memory": {"type": "stdio", "command": "uvx", "args": ["--offline", "workspace-memory"]}
+    "workspace-memory": {"type": "stdio", "command": "uvx", "args": ["workspace-memory"]}
   }
 }
 ```
@@ -89,7 +93,7 @@ uvx workspace-memory doctor --plain
 ```json
 {
   "mcpServers": {
-    "workspace-memory": {"command": "uvx", "args": ["--offline", "workspace-memory"]}
+    "workspace-memory": {"command": "uvx", "args": ["workspace-memory"]}
   }
 }
 ```
@@ -129,7 +133,8 @@ python src/server.py --http 127.0.0.1:8765
 | `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | 向量模型名，默认 `text-embedding-3-small` |
 | `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | 可选输出维度；未设置时由服务端模型原生维度决定且不传 `dimensions` |
 | `WORKSPACE_MEMORY_EMBED_API_KEY` / `OPENAI_API_KEY` | OpenAI 兼容接口密钥（专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于全局 `OPENAI_API_KEY`）；本机回环地址（如 Ollama / vLLM）可免 Key |
-| `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（HTTP 默认，13 工具）、`full`（stdio 默认，19 工具） |
+| `WORKSPACE_MEMORY_LANG` / `DSH_RAG_LANG` | 看板、上下文包与新鲜度输出语言：`en`（默认）或 `zh`（兼容旧版 `dsh-rag` 中文看板） |
+| `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（stdio 与 HTTP 均默认，13 工具）、`full`（19 工具，含 DSH 工具） |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | 可选 HTTP Bearer 令牌；未设置时依赖本机回环与跨站校验 |
 | `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | 长期事实自动进包开关，默认关闭（DSH 中对应 `RAG_PROJECT_AUTHORITY`） |
 | `WORKSPACE_MEMORY_STARTUP_ARCHIVE` / `DSH_RAG_STARTUP_ARCHIVE` | 设为 `1` 时随 MCP 启动补扫一次 DSH 会话，默认关闭 |

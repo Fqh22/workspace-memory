@@ -21,7 +21,7 @@
  "cleanup_reasons": [],
  "pack": {
   "checkpoint": true,
-  "estTokens": 200,
+  "estTokens": 126,
   "factCount": 3,
   "hasHandoff": true,
   "sections": {
@@ -30,9 +30,9 @@
    "facts": 160,
    "next": 0
   },
-  "text": "# 项目上下文包 · demo\n<!-- 由 dsh-rag 生成；基线不变则这一段字节不变，可跨会话复用前缀缓存 -->\n## 0 · 基线（稳定）\n技术栈：Python + SQLite\n\n## 1 · 长期事实（按时间顺序，不改写）\n[decision] 选 SQLite\n不引入向量数据库，用 SQLite + numpy。\n\n[fact] 项目位置\n项目都在 ~/Documents/Projects 下。\n\n[pitfall] FTS5 不切中文\nunicode61 不切中文，必须 bigram。\n\n## 2 · 当前状态\n### 当前目标\n验证重放\n\n### 下一步\n- 向量检索\n\n### 已完成\n- 存储层\n- FTS\n",
+  "text": "# 项目上下文包 · demo\n<!-- 由 workspace-memory 生成；基线不变则这一段字节不变，可跨会话复用前缀缓存 -->\n## 0 · 基线（稳定）\n技术栈：Python + SQLite\n\n## 1 · 长期事实（按时间顺序，不改写）\n[decision] 选 SQLite\n不引入向量数据库，用 SQLite + numpy。\n\n[fact] 项目位置\n项目都在 ~/Documents/Projects 下。\n\n[pitfall] FTS5 不切中文\nunicode61 不切中文，必须 bigram。\n\n## 2 · 当前状态\n### 当前目标\n验证重放\n\n### 下一步\n- 向量检索\n\n### 已完成\n- 存储层\n- FTS\n",
   "truncated": [],
-  "version": "8791c7ac"
+  "version": "011d79ec"
  },
  "recall:FTS": [
   {

@@ -54,7 +54,7 @@ class HandoffMixin:
                 base = str((cp.meta or {}).get("baseline") or "").strip() if cp else ""
                 if base:
                     md_content = (
-                        projects_mod.CHECKPOINT_BASELINE_HEADER + base
+                        projects_mod.checkpoint_baseline_header() + base
                         + projects_mod.CHECKPOINT_CARD_SEPARATOR + content
                     )
             except Exception:  # noqa: BLE001

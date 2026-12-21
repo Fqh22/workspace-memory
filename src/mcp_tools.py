@@ -344,24 +344,43 @@ def make_handlers(
             budget = 3000
         import card as card_mod
 
+        zh = envcfg.lang() == "zh"
         pack = store.handoff_pack(
             project, budget_tokens=budget, with_meta=bool(args.get("with_meta"))
         )
-        tail = ["", "---", f"（{card_mod.describe_pack_header(pack)}）"]
-        tail.append(
-            f"（server pid={rt['pid']} · codeRev={rt['code_rev']} · srcDigest={rt['src_digest']} · "
+        hdr = card_mod.describe_pack_header(pack)
+        srv_line = (
+            f"server pid={rt['pid']} · codeRev={rt['code_rev']} · srcDigest={rt['src_digest']} · "
             f"startedAt={rt['started_at']} · "
-            f"authority={'on' if pack.get('projectAuthority', True) else 'off'}）"
+            f"authority={'on' if pack.get('projectAuthority', True) else 'off'}"
         )
+        tail = [
+            "",
+            "---",
+            f"（{hdr}）" if zh else f"({hdr})",
+            f"（{srv_line}）" if zh else f"({srv_line})",
+        ]
         if not pack.get("projectAuthority", True):
-            tail.append("（project 归属未校验：facts 段已被闸门拦下，不是没有记忆；"
-                        "要查请直接读仓库根的 HANDOFF.md）")
+            tail.append(
+                "（project 归属未校验：facts 段已被闸门拦下，不是没有记忆；要查请直接读仓库根的 HANDOFF.md）"
+                if zh
+                else "(project authority off: long-term facts are withheld from pack; read HANDOFF.md at repo root)"
+            )
         if pack.get("resume", {}).get("advice"):
-            tail.append(f"（续接建议：{pack['resume']['advice']}）")
+            advice = pack["resume"]["advice"]
+            tail.append(f"（续接建议：{advice}）" if zh else f"(Resume advice: {advice})")
         if pack.get("handoffRevision"):
-            tail.append(f"交接版本（expected_revision）: {pack['handoffRevision']}")
+            tail.append(
+                f"交接版本（expected_revision）: {pack['handoffRevision']}"
+                if zh
+                else f"expected_revision: {pack['handoffRevision']}"
+            )
         if not pack["hasHandoff"] and not pack["checkpoint"]:
-            tail.append("（这个项目还没有交接卡；先干活，收尾时用 checkpoint_put 写一份）")
+            tail.append(
+                "（这个项目还没有交接卡；先干活，收尾时用 checkpoint_put 写一份）"
+                if zh
+                else "(No handoff yet for this project; use checkpoint_put when wrapping up.)"
+            )
 
         try:
             import freshness as freshness_mod
@@ -374,7 +393,7 @@ def make_handlers(
             claims = store.active_claims(project, limit=3)
             manual_chars = 0
             pub_text, _ = store.published_handoff(project)
-            if pub_text is not None and pub_text.split("\n", 1)[0].strip() != projects_mod.HANDOFF_MARKER:
+            if pub_text is not None and pub_text.split("\n", 1)[0].strip() not in projects_mod.HANDOFF_MARKERS:
                 manual_chars = len(pub_text)
             tail.extend(freshness_mod.format_tail(
                 fresh, claims,

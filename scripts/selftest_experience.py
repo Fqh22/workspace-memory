@@ -313,7 +313,7 @@ def test_explicit_path_replacement(base: Path) -> None:
 def test_recent_handoff_outcomes(base: Path) -> None:
     h = Harness(base, "outcomes")
     intro = h.cli("init", "--goal", "Initial goal")
-    assert "近期提交" in intro and "已完成" not in intro
+    assert "Recent Commits" in intro and "### Done" not in intro
     state = json.loads(h.cli("status", "--stats"))
     assert not any(state["mcp_7d"].values())
     args = {"worktree": str(h.work), "expected_revision": state["revision"]}
@@ -328,7 +328,7 @@ def test_recent_handoff_outcomes(base: Path) -> None:
     assert json.loads(h.cli("status", "--stats"))["mcp_7d"] == {"synced": 2, "merged": 1, "conflicts": 1}
     view = h.cli("resume")
     assert "New goal" in view and "Retry passed" in view
-    assert "近期提交" not in view and "Stale overwrite" not in view
+    assert "Recent Commits" not in view and "Stale overwrite" not in view
 
 
 def test_freshness_consistency_unicode_and_sampling(base: Path) -> None:

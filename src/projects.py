@@ -23,10 +23,11 @@ from tempfile import NamedTemporaryFile
 from threading import local
 from typing import Any
 
+import envcfg
 import paths
 
 PROJECTS_ROOT = paths.PROJECTS_ROOT
-RESERVED = ("工作区", "未归类")
+RESERVED = ("workspace", "uncategorized", "工作区", "未归类")
 ALIAS_FILE = paths.DATA_ROOT / "project-aliases.json"
 REGISTRY_FILE = paths.DATA_ROOT / "project-registry.json"
 
@@ -111,7 +112,7 @@ def normalize(name: str | None, known: list[str] | None = None) -> str:
     """
     s = re.sub(r"\s+", " ", str(name or "").strip())
     if not s:
-        return "未归类"
+        return "未归类" if envcfg.lang() == "zh" else "uncategorized"
     if s in RESERVED:
         return s
 
@@ -208,14 +209,28 @@ def project_from_cwd(cwd: str | None) -> str | None:
     return None
 
 
-HANDOFF_MARKER = "<!-- dsh-rag: shared-handoff -->"
-FILE_ONLY_MARKER = "<!-- dsh-rag: file-only -->"
-CHECKPOINT_MARKER = "<!-- dsh-rag: checkpoint -->"
-CHECKPOINT_BASELINE_HEADER = "## 基线（稳定）\n"
-CHECKPOINT_CARD_SEPARATOR = "\n\n---\n<!-- dsh-rag: checkpoint card -->\n\n"
+HANDOFF_MARKER = "<!-- workspace-memory: shared-handoff -->"
+FILE_ONLY_MARKER = "<!-- workspace-memory: file-only -->"
+CHECKPOINT_MARKER = "<!-- workspace-memory: checkpoint -->"
+CHECKPOINT_CARD_SEPARATOR = "\n\n---\n<!-- workspace-memory: checkpoint card -->\n\n"
+LEGACY_HANDOFF_MARKER = "<!-- dsh-rag: shared-handoff -->"
+LEGACY_FILE_ONLY_MARKER = "<!-- dsh-rag: file-only -->"
+LEGACY_CHECKPOINT_MARKER = "<!-- dsh-rag: checkpoint -->"
+LEGACY_CHECKPOINT_CARD_SEPARATOR = "\n\n---\n<!-- dsh-rag: checkpoint card -->\n\n"
+HANDOFF_MARKERS = (HANDOFF_MARKER, LEGACY_HANDOFF_MARKER)
+FILE_ONLY_MARKERS = (FILE_ONLY_MARKER, LEGACY_FILE_ONLY_MARKER)
+CHECKPOINT_MARKERS = (CHECKPOINT_MARKER, LEGACY_CHECKPOINT_MARKER)
+CHECKPOINT_BASELINE_HEADER = "## Baseline (stable)\n"
+LEGACY_CHECKPOINT_BASELINE_HEADER = "## 基线（稳定）\n"
+CHECKPOINT_BASELINE_HEADERS = (CHECKPOINT_BASELINE_HEADER, LEGACY_CHECKPOINT_BASELINE_HEADER)
+UPDATED_PREFIXES = ("Updated: ", "更新时间：")
 _LEGACY_STORE_NOTE = "> 由本地记忆服务（MCP）自动同步，数据源：`dsh-rag/data/memory.db`"
 MISSING_REVISION = "missing"
 _HELD_HANDOFF_LOCK = local()
+
+
+def checkpoint_baseline_header() -> str:
+    return LEGACY_CHECKPOINT_BASELINE_HEADER if envcfg.lang() == "zh" else CHECKPOINT_BASELINE_HEADER
 
 
 class HandoffConflict(ValueError):
@@ -236,12 +251,13 @@ def read_handoff_md(path: Path) -> tuple[str | None, str]:
 def handoff_write_status(
     text: str | None, revision: str, expected_revision: str | None, *, require_revision: bool,
 ) -> str | None:
-    if text is not None and text.split("\n", 1)[0].strip() != HANDOFF_MARKER:
+    if text is not None and text.split("\n", 1)[0].strip() not in HANDOFF_MARKERS:
         return "manual"
     if expected_revision is not None and expected_revision != revision:
         return "conflict"
+    second_line = text.splitlines()[1].strip() if text is not None and len(text.splitlines()) > 1 else ""
     if expected_revision is None and text is not None and (
-        require_revision or text.splitlines()[1:2] == [FILE_ONLY_MARKER]
+        require_revision or second_line in FILE_ONLY_MARKERS
     ):
         return "conflict"
     return None
@@ -251,27 +267,30 @@ def is_file_only_handoff(text: str | None) -> bool:
     if text is None:
         return False
     lines = text.splitlines()
-    if not lines or lines[0].strip() != HANDOFF_MARKER:
+    if not lines or lines[0].strip() not in HANDOFF_MARKERS:
         return False
-    if lines[1:2] == [CHECKPOINT_MARKER]:
+    if len(lines) > 1 and lines[1].strip() in CHECKPOINT_MARKERS:
         return False
     # Older file-only exports share the same heading but lack SQLite's source note.
     return _LEGACY_STORE_NOTE not in lines[:7]
 
 
 def checkpoint_handoff_parts(text: str) -> tuple[str, str] | None:
-    """Read the baseline and card from a published checkpoint snapshot."""
+    """Read the baseline and card from a published checkpoint snapshot (new or legacy markers)."""
     lines = text.replace("\r\n", "\n").split("\n")
-    if lines[:2] != [HANDOFF_MARKER, CHECKPOINT_MARKER] or len(lines) < 7:
+    if len(lines) < 7:
         return None
-    if not lines[4].startswith("更新时间：") or lines[5]:
+    if lines[0].strip() not in HANDOFF_MARKERS or lines[1].strip() not in CHECKPOINT_MARKERS:
+        return None
+    if not any(lines[4].startswith(prefix) for prefix in UPDATED_PREFIXES) or lines[5]:
         return None
     body = "\n".join(lines[6:]).strip()
-    if body.startswith(CHECKPOINT_BASELINE_HEADER):
-        separator = CHECKPOINT_CARD_SEPARATOR if CHECKPOINT_CARD_SEPARATOR in body else "\n\n---\n\n"
-        if body.count(separator) == 1:
-            baseline, card = body[len(CHECKPOINT_BASELINE_HEADER):].split(separator)
-            return baseline, card
+    for base_hdr in CHECKPOINT_BASELINE_HEADERS:
+        if body.startswith(base_hdr):
+            for sep in (CHECKPOINT_CARD_SEPARATOR, LEGACY_CHECKPOINT_CARD_SEPARATOR, "\n\n---\n\n"):
+                if sep in body and body.count(sep) == 1:
+                    baseline, card = body[len(base_hdr):].split(sep)
+                    return baseline, card
     return "", body
 
 
@@ -315,7 +334,8 @@ def handoff_path(name: str) -> Path:
     d = project_dir(name)
     if d is not None:
         return d / "HANDOFF.md"
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name) or "未命名"
+    fallback = "未命名" if envcfg.lang() == "zh" else "untitled"
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", name) or fallback
     return paths.HANDOFFS_ROOT / f"{safe}.md"
 
 
@@ -330,10 +350,13 @@ def write_handoff_md(
         marker += f"{CHECKPOINT_MARKER}\n"
     elif file_only:
         marker += f"{FILE_ONLY_MARKER}\n"
+    if envcfg.lang() == "zh":
+        heading = f"# {name} · 共享交接\n\n更新时间：{updated_at}\n\n"
+    else:
+        heading = f"# {name} · Shared Handoff\n\nUpdated: {updated_at}\n\n"
     body = (
         marker +
-        f"# {name} · 共享交接\n\n"
-        f"更新时间：{updated_at}\n\n"
+        heading +
         f"{content.strip()}\n"
     )
     staged = None

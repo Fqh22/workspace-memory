@@ -26,6 +26,7 @@ for _d in ("dsh-rag", "my-api-server"):
 os.environ["DSH_RAG_PROJECTS_ROOT"] = str(FIXTURE_ROOT)
 os.environ["DSH_RAG_HANDOFFS_ROOT"] = str(tmp / "handoffs")
 os.environ["DSH_RAG_EMBED"] = "off"      # 自测不联网、不花钱
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 
 import projects as P  # noqa: E402
 from store import Store  # noqa: E402

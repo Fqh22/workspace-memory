@@ -5,7 +5,7 @@
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)
 [![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
 
-[English](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/README.md) · **中文**
+[English](https://github.com/Fqh22/workspace-memory/blob/main/README.md) · **中文**
 
 **换个 Agent，接着上次的决定往下做。**
 
@@ -39,9 +39,10 @@ uvx workspace-memory demo
 | Antigravity | `uvx workspace-memory setup antigravity` | `SessionStart` 带入交接，编辑命中后排队，在**下一次模型调用**（`PreInvocation`）提醒 |
 | Codex | `uvx workspace-memory setup codex` | 开场带入交接，`apply_patch` 前提醒 |
 | Claude Code | `uvx workspace-memory setup claude` | 开场带入交接，`Edit`、`Write`、`MultiEdit` 前提醒 |
-| 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | 让 Agent 主动调用 `handoff_pack`、`recall` 和 `checkpoint_put`，可配合 [Skill 模板](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md) |
+| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`），可配合 [Skill 模板](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
+| 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | 让 Agent 主动调用 `handoff_pack`、`recall` 和 `checkpoint_put`，可配合 [Skill 模板](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
 
-同时使用 Codex 与 Claude Code 可执行 `setup both`。手动接入独立 stdio 客户端时，可用 `uvx workspace-memory --lite` 只提供 5 个工具，分别是 `handoff_pack`、`checkpoint_put`、`remember`、`recall` 和 `doctor`。DeepSeek Harness 用户可查看[安装指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md)和[可选面板](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/plugin/README.md)。
+同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 19 工具（含 DSH 工具）可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。DeepSeek Harness 用户可查看[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)和[可选面板](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md)。
 
 ### 在自己的仓库建第一张卡
 
@@ -74,7 +75,7 @@ uvx workspace-memory resume --path src/pay.py
 
 ## Antigravity 接入与排障
 
-`setup antigravity` 会写入项目 Hook。没有全局 MCP 注册时，它还会写入项目 MCP 配置。实测 `agy 1.5.25` 的 `agy mcp list` 可能漏掉仅在项目中注册的条目，请在工作区内确认工具是否已加载。可选的全局配置见[接入指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md#antigravity)。
+`setup antigravity` 会写入项目 Hook。没有全局 MCP 注册时，它还会写入项目 MCP 配置。实测 `agy 1.5.25` 的 `agy mcp list` 可能漏掉仅在项目中注册的条目，请在工作区内确认工具是否已加载。可选的全局配置见[接入指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md#antigravity)。
 
 项目和全局若注册了相同的托管 stdio 命令，Hook 仍可用。先运行 `setup antigravity --dry-run` 预览，正式执行时只移除有安装记录且未经改写的冗余项目项。两处配置指向不同目标时，体检会告警，Hook 返回空结果。
 
@@ -82,21 +83,23 @@ uvx workspace-memory resume --path src/pay.py
 
 - **清缓存后离线 Hook 报错**。执行 `uvx --refresh workspace-memory --help`，重启客户端，再运行 `uvx workspace-memory doctor --plain`。
 - **多端共用本机服务**。在项目根目录运行 `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`，让客户端连接 `http://127.0.0.1:8765/mcp`。用 `doctor --plain` 核对各端的数据库标识。已禁用或无法连接时，Hook 跳过注入，编辑可以继续。
-- **从 1.2 升级**。stdio 下 `recall` 默认检索当前项目。HTTP 需指定项目，跨项目检索要显式设置 `all_projects=true`。单个 `*` 只匹配一级路径，跨目录请用 `**`，详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md)。
+- **从 1.2 升级**。stdio 下 `recall` 默认检索当前项目。HTTP 需指定项目，跨项目检索要显式设置 `all_projects=true`。单个 `*` 只匹配一级路径，跨目录请用 `**`，详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)。
+- **仅在本地保留 `HANDOFF.md` / 切换中文输出**。执行 `uvx workspace-memory init --git-exclude` 可将 `HANDOFF.md` 幂等写入 `.git/info/exclude`，不污染 `.gitignore`。看板与新鲜度默认英文输出，设 `WORKSPACE_MEMORY_LANG=zh` 切换中文（兼容旧版 `<!-- dsh-rag: ... -->` 中文看板）。
 - **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/` 下。交接卡和项目配置留在仓库里，分享前请审阅。默认关闭向量，零外部向量请求；如需可选语义检索，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai` 开启，详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)）。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。
-- **撤销项目接入**。先执行 `uvx workspace-memory uninstall --dry-run`，确认后运行 `uvx workspace-memory uninstall`。这会保留交接卡和历史记忆。一个数据目录可能包含多个项目，删除数据前请阅读[备份与清理指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md)。
+- **撤销项目接入**。先执行 `uvx workspace-memory uninstall --dry-run`，确认后运行 `uvx workspace-memory uninstall`。这会保留交接卡和历史记忆。一个数据目录可能包含多个项目，删除数据前请阅读[备份与清理指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md)。
 
 ## 文档导航
 
 | 内容 | 入口 |
 | --- | --- |
-| 安装、全客户端接入、Hook、环境变量与隐私 | [安装与接入](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md) |
-| 跨客户端轻交接 Skill 模板 | [SKILL.md](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md) |
-| MCP 工具清单、三路合并与离线发布 | [工具与页面层](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md) |
-| 架构分层与 SQLite 数据模型 | [设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/design.md) |
-| 备份、清理、体检与升级回滚 | [日常运维](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md) |
-| 上下文包段序与预算裁剪 | [上下文包格式](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/pack-format.md) |
-| 路线图与版本策略 | [路线图](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/roadmap.md) |
-| 本地开发、离线自测与贡献约定 | [开发指南](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/dev.md) |
+| 安装、全客户端接入、Hook、环境变量与隐私 | [安装与接入](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md) |
+| 跨客户端轻交接 Skill 模板 | [SKILL.md](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
+| MCP 工具清单、三路合并与离线发布 | [工具与页面层](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md) |
+| 架构分层与 SQLite 数据模型 | [设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md) |
+| 备份、清理、体检与升级回滚 | [日常运维](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md) |
+| 上下文包段序与预算裁剪 | [上下文包格式](https://github.com/Fqh22/workspace-memory/blob/main/docs/pack-format.md) |
+| 路线图与版本策略 | [路线图](https://github.com/Fqh22/workspace-memory/blob/main/docs/roadmap.md) |
+| 本地开发、离线自测与贡献约定 | [开发指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/dev.md) |
+| 安全、贡献与变更记录 | [SECURITY.md](https://github.com/Fqh22/workspace-memory/blob/main/SECURITY.md) · [CONTRIBUTING.md](https://github.com/Fqh22/workspace-memory/blob/main/CONTRIBUTING.md) · [CHANGELOG.md](https://github.com/Fqh22/workspace-memory/blob/main/CHANGELOG.md) |
 
 许可证为 [MIT](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)。

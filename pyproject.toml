@@ -7,6 +7,20 @@ name = "workspace-memory"
 version = "1.3.0"
 description = "Resume coding across agents with local handoffs, Git freshness checks and file-specific decisions."
 readme = "README.md"
+authors = [{ name = "Fqh22" }]
+keywords = ["mcp", "agent-memory", "handoff", "claude-code", "codex", "cursor", "vscode", "sqlite"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: Software Development :: Version Control :: Git",
+]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
@@ -20,6 +34,9 @@ all = ["numpy>=1.26", "zstandard>=0.22"]
 
 [project.urls]
 Homepage = "https://github.com/Fqh22/workspace-memory"
+Repository = "https://github.com/Fqh22/workspace-memory"
+Documentation = "https://github.com/Fqh22/workspace-memory/tree/main/docs/en"
+Changelog = "https://github.com/Fqh22/workspace-memory/blob/main/CHANGELOG.md"
 Issues = "https://github.com/Fqh22/workspace-memory/issues"
 
 [project.scripts]

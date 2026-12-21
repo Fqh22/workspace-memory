@@ -32,6 +32,7 @@ SUFFIXES = (
     "EMBED_API_KEY",
     "ROOT",
     "PYTHON",
+    "LANG",
 )
 
 
@@ -51,6 +52,13 @@ def apply_aliases() -> None:
         legacy = os.environ.get(LEGACY_PREFIX + suffix)
         if current and current.strip() and not (legacy and legacy.strip()):
             os.environ[LEGACY_PREFIX + suffix] = current.strip()
+
+
+def lang() -> str:
+    """Output language for rendered handoffs/packs/freshness: 'en' (default) or 'zh'."""
+    if get("LANG").lower().startswith("zh"):
+        return "zh"
+    return "en"
 
 
 apply_aliases()

@@ -22,6 +22,7 @@ os.environ["DSH_RAG_PROJECTS_ROOT"] = str(FIXTURE_ROOT)
 os.environ["DSH_RAG_HANDOFFS_ROOT"] = str(tmp / "handoffs")
 os.environ["DSH_RAG_EMBED"] = "off"
 os.environ["DSH_RAG_STARTUP_ARCHIVE"] = "0"
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 
 import schema as schema_mod  # noqa: E402
 from store import Store  # noqa: E402

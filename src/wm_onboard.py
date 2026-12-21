@@ -38,6 +38,7 @@ def register(sub):
     init.add_argument("--goal", help="Current goal, in your own words")
     init.add_argument("--next", help="First action for the next agent")
     init.add_argument("--question", help="An open question to carry into the next session")
+    init.add_argument("--git-exclude", action="store_true", help="Add HANDOFF.md to .git/info/exclude so it stays local and untracked")
     resume = sub.add_parser("resume", help="Print the bounded handoff and its freshness")
     resume.add_argument("--budget", type=int, default=1000)
     resume.add_argument("--path", help="Preview up to three matching decisions without marking them seen")
@@ -45,20 +46,22 @@ def register(sub):
     for cmd in ("setup", "uninstall"):
         parser = sub.add_parser(cmd, help=f"{cmd} project-local MCP and event hooks")
         parser.add_argument(
-            "client", choices=["auto", "claude", "codex", "antigravity", "both"], nargs="?", default="auto"
+            "client", choices=["auto", "claude", "codex", "antigravity", "cursor", "vscode", "both"], nargs="?", default="auto"
         )
         parser.add_argument("--dry-run", action="store_true")
 
 
 def current():
-    cwd = Path.cwd()
+    cwd = Path.cwd().resolve()
     name = projects.project_from_cwd(str(cwd))
     root = projects.project_dir(name) if name else None
+    if root is not None:
+        root = root.resolve()
     if not root or not cwd.is_relative_to(root):
-        raise ValueError("Unknown project. Run inside a project under DSH_RAG_PROJECTS_ROOT.")
+        raise ValueError("Unknown project. Run inside a project under WORKSPACE_MEMORY_PROJECTS_ROOT / DSH_RAG_PROJECTS_ROOT.")
     git_root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
-    if git_root and root != git_root and git_root.is_relative_to(root):
-        raise ValueError("Nested repository. Register it or set DSH_RAG_PROJECTS_ROOT to its parent.")
+    if git_root and root != git_root.resolve() and git_root.resolve().is_relative_to(root):
+        raise ValueError("Nested repository. Register it or set WORKSPACE_MEMORY_PROJECTS_ROOT / DSH_RAG_PROJECTS_ROOT to its parent.")
     return name, root
 
 
@@ -70,10 +73,11 @@ def _excerpt(text):
 
 
 def evidence(root):
+    root_res = root.resolve()
     files = []
     for name in ("README.md", "README.rst", "README", "AGENTS.md", "CLAUDE.md", *MANIFESTS):
         path = root / name
-        if path.is_symlink() or not path.is_file() or path.resolve().parent != root:
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != root_res:
             continue
         why = MANIFESTS.get(name)
         if not why:
@@ -108,12 +112,42 @@ def evidence(root):
     }
 
 
-def initialize(name, root, dry, *, goal=None, next_step=None, question=None):
+def _ensure_git_exclude(root):
+    if not (root / ".git").exists():
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-path", "info/exclude"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf8",
+            errors="replace",
+            timeout=2,
+            check=True,
+        )
+        rel = result.stdout.strip()
+        if not rel:
+            return False
+        exclude = Path(rel) if Path(rel).is_absolute() else (root / rel)
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+        if "HANDOFF.md" in [line.strip() for line in existing.splitlines()]:
+            return False
+        sep = "" if (not existing or existing.endswith("\n")) else "\n"
+        exclude.write_text(existing + sep + "HANDOFF.md\n", encoding="utf-8")
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def initialize(name, root, dry, *, goal=None, next_step=None, question=None, git_exclude=False):
     path = root / "HANDOFF.md"
     if path.is_symlink():
         raise ValueError("Refusing a linked HANDOFF.md")
     if path.exists():
         print("Existing HANDOFF.md preserved. Run uvx workspace-memory resume.")
+        if git_exclude and not dry and _ensure_git_exclude(root):
+            print("Added HANDOFF.md to .git/info/exclude.")
         return
     patch = evidence(root)
     if goal:
@@ -150,6 +184,8 @@ def initialize(name, root, dry, *, goal=None, next_step=None, question=None):
         )
         snap["checkpoint_meta"] = cp.meta
         store.save_snapshot(name, rev, snap)
+    if git_exclude and _ensure_git_exclude(root):
+        print("Added HANDOFF.md to .git/info/exclude.")
     print("Created HANDOFF.md. Review it before sharing. Run uvx workspace-memory resume.")
 
 
@@ -159,7 +195,15 @@ def run(args):
             return demo()
         name, root = current()
         if args.cmd == "init":
-            initialize(name, root, args.dry_run, goal=args.goal, next_step=args.next, question=args.question)
+            initialize(
+                name,
+                root,
+                args.dry_run,
+                goal=args.goal,
+                next_step=args.next,
+                question=args.question,
+                git_exclude=args.git_exclude,
+            )
         elif args.cmd == "resume":
             store = Store()
             with closing(store._conn):
@@ -208,7 +252,12 @@ def report(store=None):
     ]
     for client in wm_clients.FILES:
         checks = config[client]
-        events = (*wm_hooks.EVENTS, "PreInvocation", "Stop") if client == "antigravity" else wm_hooks.EVENTS
+        if client == "antigravity":
+            events = (*wm_hooks.EVENTS, "PreInvocation", "Stop")
+        elif client in ("cursor", "vscode"):
+            events = ()
+        else:
+            events = wm_hooks.EVENTS
         installed = [key for key in ("mcp", *events) if checks.get(key)]
         binary = "on PATH" if checks["available"] else "CLI not on PATH"
         lines.append(f"{client} ({binary}) project config: " + (", ".join(installed) or "not detected"))
@@ -228,14 +277,14 @@ def report(store=None):
             warnings.append(checks.get("conflict") or f"{client}: Review {checks['review']} and global MCP configuration.")
         elif not checks.get("mcp") and installed:
             warnings.append(f"{client}: hooks configured without an active MCP registration.")
-        for event in (*events, "Queued"):
+        for event in ((*events, "Queued") if events else ()):
             seen = next((r for r in history if r["client"] == client and r["event"] == event), None)
             if seen:
                 lines.append("  " + wm_hooks.summary(seen))
             elif event in installed:
                 lines.append(f"  {event}: configured, no event observed")
     transports = {}
-    for c in ("antigravity", "codex", "claude"):
+    for c in wm_clients.FILES:
         checks = config.get(c, {})
         if "review" in checks:
             continue

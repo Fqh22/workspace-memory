@@ -25,6 +25,7 @@ _ISO = Path(tempfile.mkdtemp(prefix="dshrag-replay-"))
 os.environ["DSH_RAG_PROJECTS_ROOT"] = str(_ISO / "projects")
 os.environ["DSH_RAG_HANDOFFS_ROOT"] = str(_ISO / "handoffs")
 os.environ["DSH_RAG_EMBED"] = "off"
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 # golden 里 pack 的 facts 段（3 条 / 160 字）是在 4633917 加闸门之前录的。
 # 闸门默认关掉 facts，会让重放整段对不上——这里显式打开，保持 golden 原意。
 # 用不带 DSH_ 前缀的名字：stdio 桥会剥掉所有 DSH_* 变量。

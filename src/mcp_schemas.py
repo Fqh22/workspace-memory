@@ -1,20 +1,24 @@
-"""MCP 工具声明清单与工具集档位（纯声明层，只读取 envcfg）。"""
+"""Declarative MCP tool definitions, annotations and profiles (imports only envcfg)."""
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from typing import Any
 
 import envcfg
 
 SERVER_NAME = "workspace-memory"
-SERVER_VERSION = "1.3.0"
+try:
+    SERVER_VERSION = _pkg_version("workspace-memory")
+except PackageNotFoundError:
+    SERVER_VERSION = "1.3.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
-    "跨平台工作区记忆与多 Agent 协作交接服务。开场、准备动手改文件前及中断恢复时，"
-    "调用 handoff_pack(project, worktree?) 核对交接新鲜度红绿灯与在途声明；"
-    "准备修改核心代码前可调 work_claim 打卡防撞车；"
-    "交付收尾时调 checkpoint_put 写入已确认状态（附 expected_revision、worktree、actor 与 claim_id）。"
-    "如遇版本冲突，请重读看板并合并保留对方刚提交的 validation / done 条目后再提交。"
+    "Cross-client workspace memory and multi-agent handoff server. "
+    "Call handoff_pack(project, worktree?) at session start, before editing core code, or after interruption "
+    "to check freshness status and active claims. Optionally call work_claim before editing shared modules. "
+    "Before wrapping up, call checkpoint_put with expected_revision, worktree, actor and claim_id to save "
+    "verified progress. On revision conflict, re-read the handoff and merge the other agent's validation and done items."
 )
 
 LITE_TOOL_NAMES = frozenset({"handoff_pack", "checkpoint_put", "remember", "recall", "doctor"})
@@ -35,18 +39,32 @@ CORE_TOOL_NAMES = frozenset({
     "doctor",
 })
 
+_READ_ONLY_ANNOTATIONS: dict[str, bool] = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+
+_WRITE_ANNOTATIONS: dict[str, bool] = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+
 HANDOFF_REVISION_SCHEMA: dict[str, Any] = {
     "type": "string",
-    "description": "已有托管看板时必填，使用刚读到的 expected_revision",
+    "description": "Required when a managed HANDOFF.md exists; pass the expected_revision you just read.",
 }
 
 
 def resolve_tool_profile(transport: str) -> str:
-    """按传输模式或环境变量决定工具集档位：HTTP 默认 core，stdio 默认 full。"""
+    """Resolve active tool profile from env or default to 'core' for both HTTP and stdio."""
     raw = envcfg.get("TOOL_PROFILE").lower()
     if raw in ("lite", "core", "full"):
         return raw
-    return "core" if transport == "http" else "full"
+    return "core"
 
 
 def visible_tools(profile: str, tools: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -62,31 +80,33 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "recall",
         "description": (
-            "从项目记忆库检索历史信息（关键词 + 语义混合检索）。"
-            "用户提到\"之前/上次/以前那个\"或需要跨会话的上下文时主动调用。"
-            "提供 query、path 或 ids。默认检索当前项目的 active 记忆。HTTP 或无法识别项目时必须指定 project。"
+            "Search project memory (local FTS5 keyword, optional OpenAI-compatible vector, and path matching). "
+            "Use when recalling prior decisions, pitfalls, or cross-session context. "
+            "Provide query, path, or ids. Defaults to active memories in the current stdio project; "
+            "HTTP callers must pass project or explicitly set all_projects=true."
         ),
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "检索语句，用自然语言或关键词（按 path 查时可留空）"},
-                "project": {"type": "string", "description": "项目名，省略时使用 stdio 启动目录所属项目"},
-                "all_projects": {"type": "boolean", "description": "仅在明确需要跨项目检索时开启，不能与 project 同传"},
-                "path": {"type": "string", "description": "可选：按代码文件或目录路径精准召回绑定的决策与踩坑"},
+                "query": {"type": "string", "description": "Natural-language query or keywords (optional when filtering by path or ids)."},
+                "project": {"type": "string", "description": "Project name; defaults to the stdio working directory project."},
+                "all_projects": {"type": "boolean", "description": "Search across all projects explicitly; cannot be combined with project."},
+                "path": {"type": "string", "description": "Optional file or directory path to match path-scoped decisions and pitfalls."},
                 "ids": {
                     "type": "array",
                     "items": {"type": "integer"},
-                    "description": "可选：按记忆 id 列表精确批量读取并校验生效状态",
+                    "description": "Optional memory IDs to fetch directly and verify active status.",
                 },
-                "limit": {"type": "integer", "description": "返回条数，默认 8，最大 50"},
+                "limit": {"type": "integer", "description": "Maximum results to return (default 8, max 50)."},
                 "kinds": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "限定类型：handoff/decision/fact/todo/session 等",
+                    "description": "Filter by kind: handoff, decision, fact, todo, pitfall, session, etc.",
                 },
                 "include_superseded": {
                     "type": "boolean",
-                    "description": "是否包含已失效的旧记录，默认 false",
+                    "description": "Include superseded records (default false).",
                 },
             },
         },
@@ -94,15 +114,16 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "pages_search",
         "description": (
-            "在长文档（页面层）里做段落级检索。记忆库里的 recall 适合「事实/结论」，"
-            "要查文档里的具体段落、命令、步骤时用这个。"
+            "Search paragraph-level excerpts in indexed long documents (page layer). "
+            "Use recall for concise facts/decisions and pages_search for detailed procedures, commands, or steps."
         ),
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "要查的内容，自然语言"},
-                "project": {"type": "string", "description": "限定项目；省略表示不限"},
-                "limit": {"type": "integer", "description": "返回几段，默认 3"},
+                "query": {"type": "string", "description": "Natural-language search query."},
+                "project": {"type": "string", "description": "Optional project filter; omit to search all projects."},
+                "limit": {"type": "integer", "description": "Maximum excerpts to return (default 3)."},
             },
             "required": ["query"],
         },
@@ -110,46 +131,47 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "pages_index",
         "description": (
-            "长文档的目录：标题 + 摘要 + 是否过期。想知道某个项目有哪些文档、"
-            "每篇讲什么时用；比把全文读进来便宜得多。"
+            "List indexed long documents with title, summary, and staleness status. "
+            "Cheaper than reading full documents into context."
         ),
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "限定项目；省略表示不限"},
-                "limit": {"type": "integer", "description": "最多几篇，默认 40"},
+                "project": {"type": "string", "description": "Optional project filter; omit to list all projects."},
+                "limit": {"type": "integer", "description": "Maximum documents to return (default 40)."},
             },
         },
     },
     {
         "name": "remember",
         "description": (
-            "把一条值得跨会话保留的信息写入项目记忆库。"
-            "适合：已确认的决策、踩过的坑、环境事实、进行中的计划。"
-            "不适合：临时调试细节、一次性命令输出。内容相同会自动去重。"
+            "Save a durable decision, pitfall, environment fact, or todo to project memory. "
+            "Avoid temporary debugging noise. Identical content is deduplicated automatically."
         ),
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名，与 Projects 下的目录名对齐"},
+                "project": {"type": "string", "description": "Project name matching the repository directory."},
                 "kind": {
                     "type": "string",
-                    "description": "类型：decision（决策）/ fact（事实）/ todo（待办）/ pitfall（坑）",
+                    "description": "Record kind: decision, fact, todo, or pitfall.",
                 },
-                "title": {"type": "string", "description": "一句话标题"},
-                "content": {"type": "string", "description": "正文，写清背景、结论、影响"},
+                "title": {"type": "string", "description": "Concise one-line title."},
+                "content": {"type": "string", "description": "Full explanation: context, decision, and impact."},
                 "paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "可选：绑定代码文件或目录通配符（如 src/store.py、app_core/*），后续按路径精准召回",
+                    "description": "Optional relative file or glob patterns (e.g. src/store.py, src/**/*.py) for path-scoped recall.",
                 },
                 "replace_paths": {
                     "type": "boolean",
-                    "description": "仅在确认要重绑同项目、同类型、同标题和正文的生效记忆时设为 true，paths 传入完整的新列表",
+                    "description": "When rebinding paths on an existing active memory with matching project/kind/title/content, set true with the full replacement paths list.",
                 },
                 "supersedes_id": {
                     "type": "integer",
-                    "description": "可选：若新决策替代某条旧记忆，传入旧记忆 id 将其自动标为 superseded",
+                    "description": "Optional existing memory ID to mark as superseded by this record.",
                 },
             },
             "required": ["project", "kind", "title", "content"],
@@ -157,26 +179,28 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "handoff_get",
-        "description": "读取指定项目的交接卡（当前状态、关键决策、下一步）。新会话开局应优先调用。",
+        "description": "Read the full published HANDOFF.md for a project (falls back to SQLite if no file exists).",
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
-            "properties": {"project": {"type": "string", "description": "项目名"}},
+            "properties": {"project": {"type": "string", "description": "Project name."}},
             "required": ["project"],
         },
     },
     {
         "name": "handoff_put",
-        "description": "写入/更新项目交接卡（会覆盖该项目的旧交接卡）。建议在会话收尾时调用。",
+        "description": "Replace a project's published handoff markdown directly. Use checkpoint_put for structured updates.",
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名"},
+                "project": {"type": "string", "description": "Project name."},
                 "expected_revision": HANDOFF_REVISION_SCHEMA,
                 "content": {
                     "type": "string",
-                    "description": "交接卡正文，建议含：当前进展 / 关键决策 / 下一步 / 已知问题",
+                    "description": "Markdown handoff body (progress, decisions, next steps, open questions).",
                 },
-                "session_id": {"type": "string", "description": "可选，来源会话 id"},
+                "session_id": {"type": "string", "description": "Optional source session ID."},
             },
             "required": ["project", "content"],
         },
@@ -184,69 +208,72 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "memory_update",
         "description": (
-            "修改一条已存在的记忆（按 id）。用于纠正过时或写错的内容——"
-            "比「新增一条再把旧的标记失效」更干净，也不会留下两条互相矛盾的记录。"
-            "不传的字段保持不变。"
+            "Update an existing ordinary memory record by ID to fix stale or incorrect text. "
+            "Omitted fields stay unchanged. Refuses structured handoff, checkpoint, and baseline records."
         ),
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": {"type": "integer", "description": "记忆 id（recall / memory_recent 会返回）"},
-                "title": {"type": "string", "description": "新标题，省略则不改"},
-                "content": {"type": "string", "description": "新正文，省略则不改"},
+                "id": {"type": "integer", "description": "Memory ID returned by recall or memory_recent."},
+                "title": {"type": "string", "description": "New title; omit to keep unchanged."},
+                "content": {"type": "string", "description": "New content; omit to keep unchanged."},
             },
             "required": ["id"],
         },
     },
     {
         "name": "memory_recent",
-        "description": "列出最近写入的记忆，用于快速确认记忆库里有什么。",
+        "description": "List recently written memories to inspect what is stored.",
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "限定项目；省略表示全部"},
-                "limit": {"type": "integer", "description": "条数，默认 20"},
+                "project": {"type": "string", "description": "Optional project filter; omit for all projects."},
+                "limit": {"type": "integer", "description": "Maximum records to return (default 20)."},
             },
         },
     },
     {
         "name": "memory_stats",
-        "description": "查看记忆库统计：记忆条数、向量条数、项目数。",
+        "description": "Show database statistics: memory count, vector count, projects, and schema version.",
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "archive_sessions",
         "description": (
-            "扫描 DSH 会话归档，把尚未入库的历史会话抽取成摘要写入记忆库。"
-            "用于补录或定期归档。可指定项目过滤。"
+            "Scan DeepSeek Harness (DSH) session logs and store summaries of unarchived sessions. "
+            "Optional project filter."
         ),
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "仅归档指定项目；省略表示全部"},
-                "limit": {"type": "integer", "description": "本次最多处理多少个会话，默认 10"},
+                "project": {"type": "string", "description": "Optional project filter; omit for all projects."},
+                "limit": {"type": "integer", "description": "Maximum sessions to process (default 10)."},
             },
         },
     },
     {
         "name": "handoff_pack",
         "description": (
-            "取项目上下文包：基线 + 长期事实 + 当前状态 + 下一步，按固定顺序渲染。"
-            "**新会话开场优先用它**，而不是 handoff_get——包的分层顺序是为前缀缓存优化的"
-            "（稳定内容在前，易变内容在后）。输出末尾附读取提示，不参与缓存前缀。"
+            "Build the layered project context pack (baseline, optional facts, current state, next steps) "
+            "plus freshness indicator, active claims, and expected_revision. Prefer this over handoff_get at session start."
         ),
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名（省略时可传 worktree 自动识别）"},
-                "budget_tokens": {"type": "integer", "description": "预算 token，默认 3000"},
+                "project": {"type": "string", "description": "Project name (optional when worktree identifies the repository)."},
+                "budget_tokens": {"type": "integer", "description": "Approximate token budget (default 3000)."},
                 "with_meta": {
                     "type": "boolean",
-                    "description": "是否在事实里带 id/类型（默认关闭，保持字节稳定）",
+                    "description": "Include memory IDs/kinds on fact entries (default false for stable prefix caching).",
                 },
                 "worktree": {
                     "type": "string",
-                    "description": "可选：调用方当前工作目录/工作树绝对路径，用于自动识别项目与多工作树红绿灯比对",
+                    "description": "Optional absolute path to the caller's working tree for project detection and freshness checks.",
                 },
             },
         },
@@ -254,27 +281,29 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "checkpoint_put",
         "description": (
-            "写入/合并项目的结构化状态（目标、下一步、验收结果、现场文件和会话事件）。"
-            "会自动重渲染交接卡。baseline 字段是**稳定基线**（技术栈/目录/红线），"
-            "只在真的变化时才改——它是跨会话复用缓存前缀的地基。"
+            "Write or merge structured project state (goal, next, validation, done, files, open_questions) "
+            "and sync HANDOFF.md. Keep baseline stable (stack, layout, guardrails) to preserve prefix caching."
         ),
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名"},
+                "project": {"type": "string", "description": "Project name (optional when worktree identifies the repository)."},
                 "expected_revision": HANDOFF_REVISION_SCHEMA,
-                "baseline": {"type": "string", "description": "项目基线（稳定，少改）"},
-                "goal": {"type": "string", "description": "当前目标"},
-                "done": {"type": "array", "items": {"type": "string"}, "description": "已完成"},
-                "doing": {"type": "array", "items": {"type": "string"}, "description": "进行中"},
-                "next": {"type": "array", "items": {"type": "string"}, "description": "下一步"},
-                "validation": {"type": "array", "items": {"type": "string"}, "description": "已执行的检查和结果"},
+                "baseline": {"type": "string", "description": "Stable project baseline (change rarely)."},
+                "goal": {"type": "string", "description": "Current goal."},
+                "done": {"type": "array", "items": {"type": "string"}, "description": "Completed items."},
+                "doing": {"type": "array", "items": {"type": "string"}, "description": "In-progress items."},
+                "next": {"type": "array", "items": {"type": "string"}, "description": "Concrete next steps."},
+                "validation": {"type": "array", "items": {"type": "string"}, "description": "Checks actually run and their results."},
                 "open_questions": {
-                    "type": "array", "items": {"type": "string"}, "description": "未决问题",
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Open questions to resolve next.",
                 },
                 "files": {
                     "type": "array",
-                    "description": "现场文件：[{path, why}]",
+                    "description": "Key files: [{path, why}].",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -284,17 +313,17 @@ TOOLS: list[dict[str, Any]] = [
                         "additionalProperties": True,
                     },
                 },
-                "session_id": {"type": "string"},
-                "worktree": {"type": "string", "description": "可选：当前工作树绝对路径，用于自动识别项目与锚定现场快照"},
-                "actor": {"type": "string", "description": "可选：写入者标识（如 codex / antigravity / grok）"},
-                "claim_id": {"type": "string", "description": "可选：发布 synced 后自动释放的在途声明 ID"},
+                "session_id": {"type": "string", "description": "Optional source session ID."},
+                "worktree": {"type": "string", "description": "Optional absolute working tree path for project lookup and snapshot anchoring."},
+                "actor": {"type": "string", "description": "Optional writer identifier (e.g. codex, claude, antigravity)."},
+                "claim_id": {"type": "string", "description": "Optional active claim ID to auto-release when publication succeeds."},
                 "append": {
                     "type": "boolean",
-                    "description": "增量追加模式（默认 false）：为 true 时将传入的 done/validation/next/files 等列表去重追加到现有条目后，不覆盖另一位 Agent 的成果",
+                    "description": "When true, append and deduplicate list fields instead of replacing existing entries.",
                 },
                 "source_refs": {
                     "type": "array",
-                    "description": "从会话原文核对过的事件指针",
+                    "description": "Verified session event pointers.",
                     "items": {
                         "type": "object",
                         "properties": {"session_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 0}},
@@ -308,88 +337,86 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "work_claim",
         "description": (
-            "多 Agent 协作开工打卡：声明自己正在处理项目的哪块工作，避免与其他 Agent 撞车。"
-            "默认 2 小时后自动过期，收尾时传 claim_id 给 checkpoint_put 可自动撤卡。"
+            "Declare the module or files you are actively editing so concurrent agents avoid collisions. "
+            "Expires automatically after ttl_minutes (default 120); pass claim_id to checkpoint_put to auto-release."
         ),
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "项目名（省略时可传 worktree 自动识别）"},
-                "actor": {"type": "string", "description": "代理标识（如 codex / antigravity / grok / workbuddy）"},
-                "focus": {"type": "string", "description": "简短说明正在做什么"},
-                "files": {"type": "array", "items": {"type": "string"}, "description": "预计涉及的文件或模块"},
-                "worktree": {"type": "string", "description": "可选：当前工作树绝对路径"},
-                "ttl_minutes": {"type": "integer", "description": "有效期（分钟），默认 120"},
+                "project": {"type": "string", "description": "Project name (optional when worktree identifies the repository)."},
+                "actor": {"type": "string", "description": "Agent identifier (e.g. codex, claude, antigravity, cursor)."},
+                "focus": {"type": "string", "description": "Short summary of active work."},
+                "files": {"type": "array", "items": {"type": "string"}, "description": "Expected files or modules."},
+                "worktree": {"type": "string", "description": "Optional absolute working tree path."},
+                "ttl_minutes": {"type": "integer", "description": "Claim lifetime in minutes (default 120)."},
             },
             "required": ["actor", "focus"],
         },
     },
     {
         "name": "work_release",
-        "description": "主动撤销一条或多条在途工作声明（按 claim_id，或按 project + actor）。",
+        "description": "Release one or more active work claims by claim_id or by project + actor.",
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "claim_id": {"type": "string", "description": "要释放的声明 ID"},
-                "project": {"type": "string", "description": "可选：按项目释放"},
-                "actor": {"type": "string", "description": "可选：配合 project 按代理释放"},
+                "claim_id": {"type": "string", "description": "Claim ID to release."},
+                "project": {"type": "string", "description": "Optional project name."},
+                "actor": {"type": "string", "description": "Optional agent identifier used with project."},
             },
         },
     },
     {
         "name": "checkpoint_get",
-        "description": "读项目的结构化状态（checkpoint 原始字段，不是渲染后的卡）。",
+        "description": "Read a project's raw structured checkpoint fields and any pending draft.",
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
-            "properties": {"project": {"type": "string"}},
+            "properties": {"project": {"type": "string", "description": "Project name."}},
             "required": ["project"],
         },
     },
     {
         "name": "cache_stats",
-        "description": (
-            "统计 DSH 会话的上下文缓存命中率与压缩事件（解析 ~/.dsh/sessions 里的 usage）。"
-            "想知道「缓存到底有没有变好」时用这个，别猜。"
-        ),
+        "description": "Summarize DeepSeek Harness (DSH) session prompt-cache hit rates and compaction events.",
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string", "description": "限定项目；省略=全部"},
-                "limit": {"type": "integer", "description": "最近多少个会话，默认 20"},
+                "project": {"type": "string", "description": "Optional project filter; omit for all projects."},
+                "limit": {"type": "integer", "description": "Recent sessions to inspect (default 20)."},
             },
         },
     },
     {
         "name": "doctor",
-        "description": (
-            "体检：结构版本、FTS/向量一致性、会话日志能否解析、孤儿项目、草稿积压。"
-            "升级 DSH 或迁移库之后跑一次——格式漂移不会报错，只会静默少记。"
-        ),
+        "description": "Run diagnostics on schema version, FTS/vector consistency, orphan projects, and pending drafts.",
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "cleanup",
         "description": (
-            "列出（并可选执行）低价值信息的清理计划：过期会话摘要、多余的失效交接卡、"
-            "没人确认的草稿。默认只出计划；执行是软删除（status=archived），可以 restore。"
+            "Preview (or soft-archive with apply=true) stale session summaries, superseded handoffs, "
+            "and unreviewed drafts. Archived records can be restored."
         ),
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "apply": {"type": "boolean", "description": "真的执行（默认 false，只出计划）"},
+                "apply": {"type": "boolean", "description": "Apply soft-archival (default false, dry-run plan only)."},
             },
         },
     },
     {
         "name": "checkpoint_promote",
-        "description": (
-            "把归档自动生成的状态草稿并入生效 checkpoint。"
-            "会话收尾没写状态时，草稿里有目标/已完成/改过的文件，先看一眼再采纳。"
-        ),
+        "description": "Merge an auto-generated checkpoint draft into the active checkpoint and publish HANDOFF.md.",
+        "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project": {"type": "string"},
+                "project": {"type": "string", "description": "Project name."},
                 "expected_revision": HANDOFF_REVISION_SCHEMA,
             },
             "required": ["project"],

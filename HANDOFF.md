@@ -7,6 +7,7 @@
 
 - 安装入口：`uvx workspace-memory`。源码入口：`python src/cli.py` / `python src/server.py`。
 - 默认检索：本地 FTS5 + 路径匹配（向量默认 `off`，零外部请求）。可选语义向量唯一支持 OpenAI 兼容 `/embeddings`（显式设 `WORKSPACE_MEMORY_EMBED=openai` 启用；专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于 `OPENAI_API_KEY`，本机回环地址可免 Key）。
+- 对外默认口径：stdio 与 HTTP 默认均为 13 工具 `core` 档（含英文 Schema 与 MCP `annotations`）；看板/新鲜度默认英文输出（`WORKSPACE_MEMORY_LANG=zh` 切中文，兼容旧 `<!-- dsh-rag: ... -->` 中文看板）；`setup` 支持 Claude Code / Codex / Antigravity / Cursor / VS Code，MCP 注册不带 `--offline`；`init --git-exclude` 支持本地隔离 `HANDOFF.md`。
 - `recall` 默认限定当前项目；跨项目必须显式 `all_projects=true` / `--all-projects`。
 - 新鲜度三态：🟢 最新 / 🔴 已过期 / ⚪ 无法比对。缺快照、worktree 分叉或 Git 超时不给假绿灯。
 - 环境变量新名是 `WORKSPACE_MEMORY_*`，旧名 `DSH_RAG_*` 继续可用。

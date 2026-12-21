@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to Workspace Memory are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- Full English documentation under `docs/en/` (`install.md`, `tools.md`, `design.md`, `ops.md`, `pack-format.md`, `roadmap.md`, `dev.md`).
+- English MCP tool descriptions, `SERVER_INSTRUCTIONS`, and MCP 2025-06-18 `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on all 19 tools.
+- Language setting `WORKSPACE_MEMORY_LANG` (`en` default, `zh` supported) for rendered `HANDOFF.md`, context packs, freshness status, and active claims.
+- `cursor` (`.cursor/mcp.json`) and `vscode` (`.vscode/mcp.json`) support in `setup`, `uninstall`, and `doctor --plain`.
+- `init --git-exclude` flag to add `HANDOFF.md` idempotently to `.git/info/exclude` for local-only use.
+- Standard community files: `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and expanded PyPI metadata in `pyproject.toml`.
+- `scripts/selftest_mainstream.py` and `scripts/selftest_defaults.py` covering defaults, annotations, bilingual compatibility, symlinks, worktrees, and OpenAI-compatible embeddings.
+
+### Changed
+- **Vectors default to `off`** across both installed CLI and source runs. When enabled (`WORKSPACE_MEMORY_EMBED=openai`), OpenAI-compatible `/embeddings` is the only supported vector format (with dedicated `WORKSPACE_MEMORY_EMBED_API_KEY` winning over `OPENAI_API_KEY`, optional `EMBED_DIM` without fake `@1536` tags, and loopback no-key support).
+- **Default stdio tool profile changed to `core`** (13 general tools, aligned with HTTP); use `--lite` for 5 tools or `WORKSPACE_MEMORY_TOOL_PROFILE=full` for all 19 including DSH tools.
+- New managed `HANDOFF.md` cards use `<!-- workspace-memory: ... -->` markers and clean titles while remaining 100% compatible with legacy `<!-- dsh-rag: ... -->` Chinese cards.
+- Managed MCP server registrations omit `--offline` (`["workspace-memory"]`) to avoid failing on fresh team clones or cleared caches; legacy `["--offline", "workspace-memory"]` entries remain accepted for upgrade/uninstall. High-frequency hooks keep `uvx --offline`.
+- Adaptive token estimation in `src/card.py` (~1.6 chars/token for CJK, ~4.0 chars/token for Latin/code) replaces the fixed CJK-only ratio.
+- `WORKSPACE_MEMORY_*` environment variable aliases work alongside legacy `DSH_RAG_*` names (new prefix wins, without overwriting legacy values).
+- Linked git worktrees in different parent directories now share the main repository's default data directory anchor.
+- `SERVER_VERSION` now reads package metadata dynamically via `importlib.metadata.version`.
+
+### Fixed
+- Allow symlinked ancestor directories (common on macOS `/var -> /private/var` and Linux data mounts) in `wm_clients.py` and `wm_onboard.py` while still refusing symlinks inside the repository root.
+- Guard `store_search.py` against mixed-dimension vectors in the NumPy path.
+- Remove unused legacy `src/platform_info.py`.
+
+### Removed
+- Hardcoded Zhipu and local `fastembed` embedding backends (replaced by unified OpenAI-compatible `/embeddings`).
+
+## [1.3.0] - 2026-12-20
+
+- Scoped `recall` to the current project by default (explicit `all_projects=true` / `--all-projects` for cross-project search).
+- Added `--lite` five-tool stdio mode, `init --goal/--next/--question`, `resume --path/--full`, and `demo`.
+- Improved freshness verification for non-ASCII/renamed Git files and large dirty trees (25-file hash cap with `unknown` fallback).
+- Added batched Antigravity `PreInvocation` reminder delivery and duplicate/conflict registration diagnostics.
+- Disabled `last_pack.txt` debug copy by default in installed mode.
+
+## [1.2.1] - 2026-12-19
+
+- Unified HTTP routing, decision `source_commit` tracking, `supersedes_id` reactivation, and safe `Stop` drafts.
+
+## [1.2.0] - 2026-12-19
+
+- Added reversible `setup` / `uninstall` for Claude Code, Codex, and Antigravity plus session-aware hooks and `status --stats`.
+
+## [1.1.0] - 2026-12-19
+
+- Added PyPI distribution (`uvx workspace-memory`), loopback HTTP DNS-rebinding/CSRF guards, and offline wheel acceptance tests.
+
+## [1.0.0] - 2026-12-18
+
+- First standalone release of Workspace Memory with revision-checked `HANDOFF.md` publishing, three-way checkpoint merges, freshness checks, and work claims.

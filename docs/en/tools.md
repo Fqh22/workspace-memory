@@ -1,0 +1,71 @@
+# MCP Tools, CLI & Page Layer
+
+## MCP Tools
+
+All 19 tool definitions ship with concise English descriptions and MCP `2025-06-18` `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so compatible clients can distinguish read-only calls from state changes.
+
+| Category | Tools | Annotations | Notes |
+| --- | --- | --- | --- |
+| Read handoff & state | `handoff_pack`, `handoff_get`, `checkpoint_get` | `readOnlyHint: true` | `handoff_pack` returns layered context, freshness status, active claims, and `expected_revision` |
+| Write handoff & state | `checkpoint_put`, `handoff_put`, `checkpoint_promote` | `readOnlyHint: false` | Revision-checked publishing with three-way merge for non-overlapping checkpoint fields |
+| Multi-agent claims | `work_claim`, `work_release` | `readOnlyHint: false` | Declare modules/files being edited (default 120m TTL) without locking source files |
+| Recall & read memory | `recall`, `memory_recent`, `memory_stats` | `readOnlyHint: true` | Local FTS5 + path-scoped recall (+ optional OpenAI-compatible vectors); `ids` supports O(k) batch verification |
+| Save & edit memory | `remember`, `memory_update` | `readOnlyHint: false` | Deduplicates identical writes; `supersedes_id` replaces prior decisions; `memory_update` refuses structured handoff/checkpoint/baseline records |
+| Diagnostics & maintenance | `doctor`, `cache_stats` | `readOnlyHint: true` | Health checks and DSH cache hit statistics |
+| Cleanup & archive | `cleanup`, `archive_sessions` | `readOnlyHint: false` | Dry-run-by-default soft archival and optional DSH session summarization |
+| Long-doc page layer | `pages_search`, `pages_index` | `readOnlyHint: true` | Paragraph-level doc search and index summaries |
+
+### Tool Profiles (`WORKSPACE_MEMORY_TOOL_PROFILE`)
+
+- **`core` (default for both stdio and HTTP, 13 tools)**: `handoff_pack`, `handoff_get`, `handoff_put`, `checkpoint_get`, `checkpoint_put`, `work_claim`, `work_release`, `recall`, `remember`, `memory_update`, `memory_recent`, `memory_stats`, `doctor`.
+- **`lite` (5 tools)**: `uvx workspace-memory --lite` exposes `handoff_pack`, `checkpoint_put`, `remember`, `recall`, and `doctor`.
+- **`full` (19 tools)**: Set `WORKSPACE_MEMORY_TOOL_PROFILE=full` to enable DSH tools (`archive_sessions`, `cache_stats`), `checkpoint_promote`, `cleanup`, and the page layer (`pages_index`, `pages_search`).
+
+### Project Scoping & Path Matching
+
+- **`recall` scope**: Under stdio, omitting `project` scopes to the current working directory project. Under HTTP (or when no project matches), pass `project` explicitly or set `all_projects=true` (`project` and `all_projects=true` are mutually exclusive).
+- **Glob rules**: Matching is case-insensitive. Single `*` and `?` stay inside one path component (`src/pay*.py` matches `src/pay_retry.py`, not `src/payroll/book.py`). Use `**` to match across directories (`src/**/*.py`). Exact file rules outrank globs and directories.
+- **Rebinding paths**: Re-call `remember` with the same `project`, `kind`, `title`, and `content`, plus `replace_paths=true` and the complete new `paths` list (1–12 entries). CLI uses `--replace-paths` with repeated `--path`.
+- **Freshness boundary**: Git parsing uses `git status --porcelain=v1 -z -uall` (handles spaces, renames, and non-ASCII paths). Snapshots hash up to 25 dirty files; larger dirty trees explicitly report `unknown` instead of a false green status.
+
+### Revision Checks & Publication Status
+
+`expected_revision` is the SHA-256 hex digest of `HANDOFF.md` bytes (pass `missing` on first publish).
+
+| `publication.status` | Meaning |
+| --- | --- |
+| `synced` | Written successfully (including automatic three-way merges of disjoint fields) |
+| `manual` | Stored in SQLite; existing unmanaged `HANDOFF.md` was preserved untouched |
+| `conflict` | Overlapping concurrent edit; re-read latest `HANDOFF.md`, merge, and retry with the new revision |
+| `failed` | File write failed; published file and draft are preserved for retry |
+
+### Common CLI Commands
+
+```sh
+uvx workspace-memory --version
+uvx workspace-memory demo
+uvx workspace-memory init --dry-run
+uvx workspace-memory init --git-exclude
+uvx workspace-memory resume
+uvx workspace-memory resume --path src/pay.py
+uvx workspace-memory resume --full
+uvx workspace-memory recall --path src/pay.py
+uvx workspace-memory doctor --plain
+uvx workspace-memory status --stats --plain
+```
+
+### Offline Publishing
+
+When MCP is unavailable, publish a reviewed UTF-8 markdown file via CLI:
+
+```sh
+uvx workspace-memory handoff_publish --project my-project --file summary.md --expected-revision <sha256>
+```
+
+### Page Layer
+
+```sh
+uvx workspace-memory pages --project my-project --dir path/to/docs
+uvx workspace-memory pages --project my-project --limit 20
+uvx workspace-memory pages --project my-project --query "what to verify before release"
+```

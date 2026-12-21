@@ -19,12 +19,21 @@ FILES = {
     "claude": (".mcp.json", ".claude/settings.local.json"),
     "antigravity": (ag.CONFIG, ag.HOOKS),
     "codex": (".codex/config.toml", ".codex/hooks.json"),
+    "cursor": (".cursor/mcp.json",),
+    "vscode": (".vscode/mcp.json",),
 }
-MCP = {"command": "uvx", "args": ["--offline", NAME]}
+MCP = {"command": "uvx", "args": [NAME]}
+LEGACY_MCP = {"command": "uvx", "args": ["--offline", NAME]}
+MANAGED_MCPS = (MCP, LEGACY_MCP)
 BLOCK = (
+    "# workspace-memory:begin\n[mcp_servers.workspace-memory]\n"
+    'command = "uvx"\nargs = ["workspace-memory"]\n# workspace-memory:end\n'
+)
+LEGACY_BLOCK = (
     "# workspace-memory:begin\n[mcp_servers.workspace-memory]\n"
     'command = "uvx"\nargs = ["--offline", "workspace-memory"]\n# workspace-memory:end\n'
 )
+KNOWN_BLOCKS = (BLOCK, "\n" + BLOCK, LEGACY_BLOCK, "\n" + LEGACY_BLOCK)
 
 
 def _hooks(client):
@@ -38,9 +47,29 @@ def _hooks(client):
     }
 
 
-def _read(path):
-    if path.is_symlink() or path.parent.is_symlink() or path.resolve() != path.absolute():
+def _check_no_redirect(path: Path, base: Path | None = None) -> None:
+    """Reject symlinks inside the target root while allowing symlinked ancestor directories."""
+    if base is not None:
+        base_abs = base.absolute()
+        base_res = base.resolve()
+        try:
+            rel = path.absolute().relative_to(base_abs)
+        except ValueError as exc:
+            raise ValueError(f"Refusing redirected config: {path.name}") from exc
+        cur = base_abs
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"Refusing redirected config: {path.name}")
+        if not path.resolve().is_relative_to(base_res):
+            raise ValueError(f"Refusing redirected config: {path.name}")
+        return
+    if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f"Refusing redirected config: {path.name}")
+
+
+def _read(path: Path, base: Path | None = None):
+    _check_no_redirect(path, base)
     return path.read_bytes() if path.exists() else None
 
 
@@ -65,7 +94,7 @@ def _dump(value):
 def _toml(raw, owned, remove):
     text = (raw or b"").decode("utf-8")
     block = owned.get("block", BLOCK)
-    if block not in (BLOCK, "\n" + BLOCK):
+    if block not in KNOWN_BLOCKS:
         raise ValueError("Invalid setup receipt")
     if remove:
         if "block" not in owned:
@@ -91,13 +120,16 @@ def _toml(raw, owned, remove):
         if "block" in owned and block not in text:
             raise ValueError("Codex config changed. Review the managed block.")
         return raw
+    if text.count(LEGACY_BLOCK) == 1:
+        if "block" in owned and block not in text:
+            raise ValueError("Codex config changed. Review the managed block.")
+        return raw
     if "block" in owned or "workspace-memory:begin" in text:
         raise ValueError("Codex configuration changed. Review the managed block.")
     if text.strip():
         try:
             import tomllib
         except ImportError:
-            # On 3.10, only append when an existing file has no MCP configuration.
             if "mcp_servers" in text:
                 raise ValueError("Use Python 3.11+ to merge an existing Codex MCP config.")
         else:
@@ -105,7 +137,7 @@ def _toml(raw, owned, remove):
             if not isinstance(servers, dict):
                 raise TypeError("Invalid Codex mcp_servers table")
             if NAME in servers:
-                if servers[NAME] == MCP:
+                if servers[NAME] in MANAGED_MCPS:
                     return raw
                 raise ValueError("Existing Codex workspace-memory server differs. Not overwritten.")
             tomllib.loads(text + "\n" + BLOCK)
@@ -126,7 +158,6 @@ def _edit(raw, rel, client, owned, remove, root):
             if not remove:
                 route, source = ag.registration(root)
                 if source == "duplicate" and owned.get(NAME):
-                    # Only remove the unchanged registration covered by our receipt.
                     new = _edit(raw, rel, client, owned, True, root)
                     owned.clear()
                     return new
@@ -135,15 +166,17 @@ def _edit(raw, rel, client, owned, remove, root):
             if not remove and "mcpServers" not in config:
                 owned["container"] = True
             section = config.setdefault("mcpServers", {})
-            expected = MCP
+            expected_entries = MANAGED_MCPS
+            target_entry = MCP
         else:
             section = config
-            expected = ag.handlers()
+            expected_entries = (ag.handlers(),)
+            target_entry = ag.handlers()
         if not isinstance(section, dict):
             raise TypeError(f"Invalid {rel}")
         is_hooks = rel == ag.HOOKS
         if NAME in section:
-            managed = ag.is_managed_hooks(section[NAME]) if is_hooks else section[NAME] == expected
+            managed = ag.is_managed_hooks(section[NAME]) if is_hooks else section[NAME] in expected_entries
             if not managed:
                 raise ValueError(f"Existing {NAME} in {rel} differs. Review before changing it.")
         if remove:
@@ -152,11 +185,41 @@ def _edit(raw, rel, client, owned, remove, root):
             del section[NAME]
             if not section and owned.get("container"):
                 del config["mcpServers"]
-        elif NAME in section and section[NAME] == expected:
+        elif NAME in section and (section[NAME] == target_entry if not is_hooks else section[NAME] == target_entry):
             return raw
         else:
-            section[NAME] = expected
+            section[NAME] = target_entry
             owned[NAME] = True
+        new, empty = _dump(config), not config
+    elif client in ("cursor", "vscode"):
+        config = _json(raw)
+        container_key = "servers" if client == "vscode" else "mcpServers"
+        expected_entries = (
+            (dict(MCP, type="stdio"), dict(LEGACY_MCP, type="stdio"))
+            if client == "vscode"
+            else MANAGED_MCPS
+        )
+        target_entry = expected_entries[0]
+        if not remove and container_key not in config:
+            owned["container"] = True
+        section = config.setdefault(container_key, {})
+        if not isinstance(section, dict):
+            raise TypeError(f"Invalid {container_key} in {rel}")
+        if remove:
+            if not (owned.get(NAME) and NAME in section):
+                return raw
+            if section[NAME] not in expected_entries:
+                raise ValueError(f"{client} MCP entry changed. Review before uninstall.")
+            del section[NAME]
+            if not section and owned.get("container"):
+                del config[container_key]
+        elif NAME not in section:
+            section[NAME] = target_entry
+            owned[NAME] = True
+        elif section[NAME] in expected_entries:
+            return raw
+        else:
+            raise ValueError(f"Existing {client} workspace-memory server differs. Not overwritten.")
         new, empty = _dump(config), not config
     elif rel.endswith(".toml"):
         if not remove:
@@ -175,12 +238,18 @@ def _edit(raw, rel, client, owned, remove, root):
             owned["container"] = True
         section = config.setdefault(key, {})
         if not isinstance(section, dict):
-            raise ValueError(f"Invalid {key} in {rel}")
+            raise TypeError(f"Invalid {key} in {rel}")
         changed = False
         if server:
+            expected_claude = (
+                dict(MCP, type="stdio"),
+                MCP,
+                dict(LEGACY_MCP, type="stdio"),
+                LEGACY_MCP,
+            )
             if remove:
                 if owned.get(NAME) and NAME in section:
-                    if section[NAME] != dict(MCP, type="stdio"):
+                    if section[NAME] not in expected_claude:
                         raise ValueError("Claude MCP entry changed. Review before uninstall.")
                     del section[NAME]
                     changed = True
@@ -188,7 +257,7 @@ def _edit(raw, rel, client, owned, remove, root):
                 section[NAME] = dict(MCP, type="stdio")
                 owned[NAME] = True
                 changed = True
-            elif section[NAME] not in (MCP, dict(MCP, type="stdio")):
+            elif section[NAME] not in expected_claude:
                 raise ValueError("Existing Claude workspace-memory server differs. Not overwritten.")
         else:
             for event, entry in _hooks(client).items():
@@ -230,8 +299,8 @@ def _edit(raw, rel, client, owned, remove, root):
     return None if remove and empty and owned.get("created") else new
 
 
-def _write(path, old, new):
-    if _read(path) != old:
+def _write(path, old, new, base=None):
+    if _read(path, base) != old:
         raise ValueError(f"{path.name} changed during setup. Please retry.")
     if new is None:
         path.unlink()
@@ -251,29 +320,36 @@ def _write(path, old, new):
 
 
 def _manifest(root):
-    key = hashlib.sha256(os.fsencode(os.path.normcase(root))).hexdigest()
+    key = hashlib.sha256(os.fsencode(os.path.normcase(str(root.resolve())))).hexdigest()
     return paths.DATA_ROOT / "integrations" / (key + ".json")
 
 
 def setup(root, client, remove=False, dry=False):
     manifest = _manifest(root)
-    old = _read(manifest)
+    old = _read(manifest, paths.DATA_ROOT)
     records = _json(old)
     if client == "auto":
-        clients = [
-            c
-            for c in FILES
-            if remove or shutil.which("agy" if c == "antigravity" else c)
-            or (root / (".agents" if c == "antigravity" else "." + c)).is_dir()
-        ]
+        clients = []
+        for c in FILES:
+            if remove:
+                clients.append(c)
+            elif c in ("cursor", "vscode"):
+                if (root / ("." + c)).is_dir():
+                    clients.append(c)
+            elif shutil.which("agy" if c == "antigravity" else c) or (
+                root / (".agents" if c == "antigravity" else "." + c)
+            ).is_dir():
+                clients.append(c)
         if not clients:
-            raise ValueError("No client detected. Specify setup claude, setup codex or setup antigravity.")
+            raise ValueError(
+                "No client detected. Specify setup claude, codex, antigravity, cursor or vscode."
+            )
     else:
         clients = ["claude", "codex"] if client == "both" else [client]
     plan = []
     for c in clients:
         if c == "claude" and not remove:
-            shared = _json(_read(root / ".claude/settings.json"))
+            shared = _json(_read(root / ".claude/settings.json", root))
             if NAME in json.dumps(shared.get("hooks", {})):
                 raise ValueError(
                     "Existing workspace-memory hook in .claude/settings.json. Review before setup."
@@ -282,7 +358,7 @@ def setup(root, client, remove=False, dry=False):
             if remove and rel not in records:
                 continue
             path = root / rel
-            raw = _read(path)
+            raw = _read(path, root)
             owned = records.get(rel, {})
             new = _edit(raw, rel, c, owned, remove, root)
             if remove or not owned:
@@ -290,11 +366,11 @@ def setup(root, client, remove=False, dry=False):
             elif owned:
                 records[rel] = owned
             if raw != new:
-                plan.append((path, raw, new))
-    changes = [str(p.relative_to(root)) for p, _, _ in plan]
+                plan.append((path, raw, new, root))
+    changes = [str(p.relative_to(root)) for p, _, _, _ in plan]
     receipt = _dump(records) if records else None
     if old != receipt:
-        plan.append((manifest, old, receipt))
+        plan.append((manifest, old, receipt, paths.DATA_ROOT))
     if not dry and plan:
         applied = []
         with projects.handoff_lock(manifest):
@@ -302,11 +378,11 @@ def setup(root, client, remove=False, dry=False):
                 for item in plan:
                     _write(*item)
                     applied.append(item)
-                    if _read(item[0]) != item[2]:
+                    if _read(item[0], item[3]) != item[2]:
                         raise ValueError(f"Failed to verify {item[0].name}")
             except Exception:
-                for path, before, after in reversed(applied):
-                    _write(path, after, before)
+                for path, before, after, base in reversed(applied):
+                    _write(path, after, before, base)
                 raise
     return changes
 
@@ -314,10 +390,16 @@ def setup(root, client, remove=False, dry=False):
 def inspect(root):
     result = {"uvx": bool(shutil.which("uvx"))}
     for client, files in FILES.items():
-        status = {"available": bool(shutil.which("agy" if client == "antigravity" else client))}
+        if client == "antigravity":
+            cli_name = "agy"
+        elif client == "vscode":
+            cli_name = "code"
+        else:
+            cli_name = client
+        status = {"available": bool(shutil.which(cli_name))}
         for rel in files:
             try:
-                raw = _read(root / rel)
+                raw = _read(root / rel, root)
                 if rel == ag.CONFIG:
                     route, status["scope"] = ag.registration(root)
                     status["mcp"] = route != "missing"
@@ -339,7 +421,21 @@ def inspect(root):
                             status["transport"] = "stdio"
                 elif rel == ".mcp.json":
                     entry = _json(raw).get("mcpServers", {}).get(NAME)
-                    status["mcp"] = entry in (MCP, dict(MCP, type="stdio"))
+                    status["mcp"] = entry in (
+                        MCP, dict(MCP, type="stdio"), LEGACY_MCP, dict(LEGACY_MCP, type="stdio"),
+                    )
+                    if status["mcp"]:
+                        status["transport"] = "stdio"
+                elif rel == ".cursor/mcp.json":
+                    entry = _json(raw).get("mcpServers", {}).get(NAME)
+                    status["mcp"] = entry in MANAGED_MCPS
+                    if status["mcp"]:
+                        status["transport"] = "stdio"
+                elif rel == ".vscode/mcp.json":
+                    entry = _json(raw).get("servers", {}).get(NAME)
+                    status["mcp"] = entry in (dict(MCP, type="stdio"), dict(LEGACY_MCP, type="stdio"))
+                    if status["mcp"]:
+                        status["transport"] = "stdio"
                 else:
                     hooks = _json(raw).get("hooks", {})
                     for event, expected in _hooks(client).items():

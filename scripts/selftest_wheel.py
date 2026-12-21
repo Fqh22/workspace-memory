@@ -109,6 +109,13 @@ assert {t["name"] for t in listing["result"]["tools"]} == {
     "handoff_pack", "checkpoint_put", "remember", "recall", "doctor",
 }
 assert "Payment retry example" in str(pack) and not (base / "last_pack.txt").exists()
+env.pop("DSH_RAG_TOOL_PROFILE", None)
+env.pop("WORKSPACE_MEMORY_TOOL_PROFILE", None)
+server = json.loads((root / ".mcp.json").read_text())["mcpServers"]["workspace-memory"]
+assert server["args"] == ["workspace-memory"], server
+default_res = call(server["command"], *server["args"], data="".join(json.dumps(m) + "\n" for m in messages))
+da, db = map(json.loads, default_res.splitlines())
+assert da["result"]["serverInfo"]["version"] == version and len(db["result"]["tools"]) == 13
 for profile, count in [("full", 19), ("core", 13), ("lite", 5)]:
     env["DSH_RAG_TOOL_PROFILE"] = profile
     server = json.loads((root / ".mcp.json").read_text())["mcpServers"]["workspace-memory"]
@@ -116,6 +123,7 @@ for profile, count in [("full", 19), ("core", 13), ("lite", 5)]:
     a, b = map(json.loads, result.splitlines())
     assert a["result"]["serverInfo"]["version"] == version and len(b["result"]["tools"]) == count
     print(profile, count)
+env.pop("DSH_RAG_TOOL_PROFILE", None)
 assert "created" in wm(
     "remember",
     "--project",
@@ -179,13 +187,21 @@ for readme, expected in (("README.md", "idempotency key"), ("README_ZH.md", "幂
     assert expected in result and "1 matching decision" in result, result
     print(readme, "file reminder OK")
 
-guide = (source / "docs/install.md").read_text(encoding="utf8")
-examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
 call("uvx", "workspace-memory", "setup", "claude", cwd=practice)
 call("uvx", "workspace-memory", "setup", "antigravity", cwd=practice)
 configs = [".claude/settings.local.json", ".mcp.json", ".agents/mcp_config.json"]
-assert len(examples) == len(configs)
-for path, documented in zip(configs, examples):
-    assert json.loads((practice / path).read_text(encoding="utf8")) == documented, path
-print("Claude hooks and Claude/Antigravity MCP examples match setup")
+for doc_path in ("docs/install.md", "docs/en/install.md"):
+    guide = (source / doc_path).read_text(encoding="utf8")
+    examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
+    assert len(examples) == len(configs), (doc_path, len(examples))
+    for path, documented in zip(configs, examples):
+        assert json.loads((practice / path).read_text(encoding="utf8")) == documented, (doc_path, path)
+print("Claude hooks and Claude/Antigravity MCP examples match setup in zh and en guides")
+call("uvx", "workspace-memory", "setup", "cursor", cwd=practice)
+call("uvx", "workspace-memory", "setup", "vscode", cwd=practice)
+assert (practice / ".cursor/mcp.json").is_file() and (practice / ".vscode/mcp.json").is_file()
+call("uvx", "workspace-memory", "uninstall", "cursor", cwd=practice)
+call("uvx", "workspace-memory", "uninstall", "vscode", cwd=practice)
+assert not (practice / ".cursor/mcp.json").exists() and not (practice / ".vscode/mcp.json").exists()
+print("Cursor/VS Code setup and uninstall OK")
 print("wheel acceptance OK", version)

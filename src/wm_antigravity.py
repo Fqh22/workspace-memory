@@ -106,6 +106,16 @@ def _load_toml(path):
     return tomllib.loads(text)
 
 
+def _is_managed_stdio(server):
+    return (
+        isinstance(server, dict)
+        and server.get("command") == "uvx"
+        and server.get("args") in ([NAME], ["--offline", NAME])
+        and not server.get("url")
+        and not server.get("serverUrl")
+    )
+
+
 def codex_endpoint(root):
     """Detect whether Codex should reuse a trusted global loopback HTTP /mcp server or local stdio."""
     project_cfg = root / ".codex/config.toml"
@@ -120,7 +130,7 @@ def codex_endpoint(root):
                     return "disabled"
                 if server.get("url"):
                     raise ValueError("Use a trusted global loopback registration for Codex HTTP.")
-                project_stdio = server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]
+                project_stdio = _is_managed_stdio(server)
             if not project_stdio:
                 raise ValueError("Review custom Codex workspace-memory registration.")
     codex_home_env = os.environ.get("CODEX_HOME", "").strip()
@@ -137,7 +147,7 @@ def codex_endpoint(root):
             if isinstance(server, dict):
                 if server.get("enabled", True) is False:
                     return "disabled"
-                if server.get("command") == "uvx" and server.get("args") == ["--offline", NAME]:
+                if _is_managed_stdio(server):
                     return "stdio"
                 if server.get("url"):
                     if project_stdio:
@@ -165,9 +175,12 @@ def registration(root):
         if NAME in servers:
             entries.append(servers[NAME])
             from_project = path == root / CONFIG
-    managed = {"command": "uvx", "args": ["--offline", NAME]}
+    managed_entries = (
+        {"command": "uvx", "args": [NAME]},
+        {"command": "uvx", "args": ["--offline", NAME]},
+    )
     if len(entries) > 1:
-        if entries[0] == entries[1] == managed:
+        if entries[0] in managed_entries and entries[1] in managed_entries:
             return "stdio", "duplicate"
         raise ValueError("Conflicting Antigravity registrations in .agents/mcp_config.json and ~/.gemini/config/mcp_config.json.")
     if not entries:
@@ -175,7 +188,7 @@ def registration(root):
     server = entries[0]
     if not isinstance(server, dict) or server.get("disabled"):
         raise ValueError("Review disabled or invalid Antigravity registration.")
-    if server == managed:
+    if server in managed_entries:
         return "stdio", "project" if from_project else "global"
     if from_project:
         raise ValueError("Use a trusted global loopback registration for HTTP.")
@@ -273,18 +286,26 @@ def select_rules(groups):
     return [*first.values(), *(v for k, v in extra.items() if k not in first)][:3]
 
 
+def _pack_matches_project(pack, project):
+    return (
+        pack.startswith(f"# Project Context Pack · {project}\n")
+        or pack.startswith(f"# 项目上下文包 · {project}\n")
+    )
+
+
 def remote(url, root, project, name, targets):
     paths = list(dict.fromkeys(targets)) if name == "PreToolUse" else []
     if name == "PreToolUse" and not paths:
         return "", []
     pack = _call(url, "handoff_pack", worktree=str(root), budget_tokens=1000)
-    if not pack.startswith(f"# 项目上下文包 · {project}\n"):
+    if not _pack_matches_project(pack, project):
         raise ValueError("Server project mismatch")
     if name == "SessionStart":
         # Omit process diagnostics from agent context, preserving revision and freshness.
-        return "\n".join(line for line in pack.splitlines() if not line.startswith("（server pid="))[
-            :8000
-        ], []
+        return "\n".join(
+            line for line in pack.splitlines()
+            if not line.startswith(("（server pid=", "(server pid="))
+        )[:8000], []
     def fetch(path):
         text = _call(url, "recall", project=project, path=path, query="", limit=3)
         # The HTTP service returns Markdown, not structured memory objects.
@@ -328,7 +349,7 @@ def remote_by_ids(url, root, project, ids):
     if not wanted:
         return []
     pack = _call(url, "handoff_pack", worktree=str(root), budget_tokens=200)
-    if not pack.startswith(f"# 项目上下文包 · {project}\n"):
+    if not _pack_matches_project(pack, project):
         raise ValueError("Server project mismatch")
     try:
         text = _call(url, "recall", project=project, query="", ids=wanted)

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import envcfg
+
 GIT_TIMEOUT_SEC = 2.0
 MAX_ITEMS = 5
 MAX_HASH_FILES = 25
@@ -208,6 +210,10 @@ def capture_snapshot(
     }
 
 
+def _msg(en: str, zh: str) -> str:
+    return zh if envcfg.lang() == "zh" else en
+
+
 def evaluate_freshness(
     saved: dict[str, Any] | None,
     current_dir: Path | None,
@@ -228,10 +234,13 @@ def evaluate_freshness(
         "head_short": "",
     }
     if not saved:
-        base["reason"] = "当前交接版本缺少对应的现场快照（老版本或人工编辑过看板）"
+        base["reason"] = _msg(
+            "no snapshot for current handoff revision (legacy or manually edited)",
+            "当前交接版本缺少对应的现场快照（老版本或人工编辑过看板）",
+        )
         return base
     if not current_dir or not current_dir.is_dir():
-        base["reason"] = "项目目录不存在或不可访问"
+        base["reason"] = _msg("project directory missing or inaccessible", "项目目录不存在或不可访问")
         return base
 
     cur = capture_snapshot(current_dir, tracked_files=tracked_files, handoff_rel=handoff_rel)
@@ -241,16 +250,19 @@ def evaluate_freshness(
         base["head_short"] = cur["head_commit"][:7]
 
     if saved.get("kind") != cur.get("kind"):
-        base["reason"] = "现场类型不一致（Git / 非 Git）"
+        base["reason"] = _msg("workspace type changed (Git vs non-Git)", "现场类型不一致（Git / 非 Git）")
         return base
 
     if cur["kind"] == "fs":
         if saved.get("dirty_digest") == cur.get("dirty_digest"):
             base["state"] = "fresh"
-            base["reason"] = "非 Git 目录摘要未变"
+            base["reason"] = _msg("non-Git directory digest unchanged", "非 Git 目录摘要未变")
             return base
         base["state"] = "unknown"
-        base["reason"] = "非 Git 目录文件有变动（弱信号，建议核对最新产物）"
+        base["reason"] = _msg(
+            "files changed in non-Git directory (weak signal; verify latest outputs)",
+            "非 Git 目录文件有变动（弱信号，建议核对最新产物）",
+        )
         base["changed_files"] = list(cur.get("recent_files") or [])[:MAX_ITEMS]
         base["changed_total"] = len(base["changed_files"])
         return base
@@ -274,37 +286,44 @@ def evaluate_freshness(
         for rel in new_set & old_set:
             if new_hashes.get(rel) != old_hashes.get(rel):
                 changed.add(rel)
-        # 与任务 files 重合的优先排前
         return sorted(changed, key=lambda r: (0 if r in tracked_set else 1, r))
 
     if saved_head == cur_head:
         if same_wt:
             if saved_dirty == cur_dirty:
                 if cur.get("partial") or saved.get("partial"):
-                    base["reason"] = f"无法完整核对未提交文件（最多校验 {MAX_HASH_FILES} 个文件），请检查 git diff"
+                    base["reason"] = _msg(
+                        f"cannot verify all dirty files (checked up to {MAX_HASH_FILES}); inspect git diff",
+                        f"无法完整核对未提交文件（最多校验 {MAX_HASH_FILES} 个文件），请检查 git diff",
+                    )
                     return base
                 base["state"] = "fresh"
-                base["reason"] = "与交接快照一致"
+                base["reason"] = _msg("matches handoff snapshot", "与交接快照一致")
                 return base
             changed = _diff_dirty_files()
             base["state"] = "stale"
             integrations = {".agents/hooks.json", ".agents/mcp_config.json", ".mcp.json",
-                            ".claude/settings.local.json", ".codex/config.toml", ".codex/hooks.json"}
-            base["reason"] = ("客户端配置文件有变化" if changed and set(changed) <= integrations
-                              else "交接后工作区存在新改动")
+                            ".claude/settings.local.json", ".codex/config.toml", ".codex/hooks.json",
+                            ".cursor/mcp.json", ".vscode/mcp.json"}
+            if changed and set(changed) <= integrations:
+                base["reason"] = _msg("client configuration changed", "客户端配置文件有变化")
+                base["reason_code"] = "client_config"
+            else:
+                base["reason"] = _msg("working tree changed after handoff", "交接后工作区存在新改动")
             base["changed_files"] = changed[:MAX_ITEMS]
             base["changed_total"] = len(changed)
             return base
-        # 跨 worktree 但指向同一 commit
         if not saved_dirty and not cur_dirty:
             base["state"] = "fresh"
-            base["reason"] = "跨工作树但同处干净提交"
+            base["reason"] = _msg("different worktree at same clean commit", "跨工作树但同处干净提交")
             return base
         base["state"] = "unknown"
-        base["reason"] = "当前工作树与上次交接工作树不同且存在未提交改动，无法直接比对"
+        base["reason"] = _msg(
+            "different worktree with uncommitted changes; cannot compare directly",
+            "当前工作树与上次交接工作树不同且存在未提交改动，无法直接比对",
+        )
         return base
 
-    # HEAD 不同：检查 saved_head 是否为 cur_head 的祖先（单向前进）
     rc_anc, _ = _git(repo_root, "merge-base", "--is-ancestor", saved_head, cur_head)
     if rc_anc == 0:
         rc_cnt, cnt_s = _git(repo_root, "rev-list", "--count", f"{saved_head}..{cur_head}")
@@ -313,19 +332,27 @@ def evaluate_freshness(
         subjects = [line.strip() for line in log_out.splitlines() if line.strip()] if rc_log == 0 else []
         changed = _diff_dirty_files() if same_wt else list(cur.get("dirty_files") or [])
         base["state"] = "stale"
-        base["reason"] = f"交接落后 {commits_behind} 个提交"
+        base["reason"] = _msg(
+            f"handoff is {commits_behind} commit(s) behind",
+            f"交接落后 {commits_behind} 个提交",
+        )
         base["commits_behind"] = commits_behind
         base["commit_subjects"] = subjects[:MAX_ITEMS]
         base["changed_files"] = changed[:MAX_ITEMS]
         base["changed_total"] = len(changed)
         return base
 
-    # 非单向前进（分叉 / 未合并的另一条 worktree 分支 / rebase / git 超时）
     base["state"] = "unknown"
     if not same_wt:
-        base["reason"] = f"当前位于独立工作树（{cur.get('branch') or 'HEAD'}），与上次交接分支历史分叉，无法直接比对"
+        base["reason"] = _msg(
+            f"separate worktree ({cur.get('branch') or 'HEAD'}) diverged from handoff branch",
+            f"当前位于独立工作树（{cur.get('branch') or 'HEAD'}），与上次交接分支历史分叉，无法直接比对",
+        )
     else:
-        base["reason"] = "提交历史已分叉或重置，无法直接比对"
+        base["reason"] = _msg(
+            "commit history diverged or was reset; cannot compare directly",
+            "提交历史已分叉或重置，无法直接比对",
+        )
     return base
 
 
@@ -336,40 +363,66 @@ def format_tail(
     manual_bloat_chars: int = 0,
     manual_warn_threshold: int = 4000,
 ) -> list[str]:
-    """将红绿灯、在途打卡牌与手工白板发胖提醒渲染为紧凑尾部行。"""
+    """Render freshness indicator, active claims, and long manual-card notice."""
+    zh = envcfg.lang() == "zh"
     lines: list[str] = []
     state = freshness.get("state", "unknown")
     ref = ""
     if freshness.get("branch") and freshness.get("head_short"):
-        ref = f"（{freshness['branch']}@{freshness['head_short']}）"
+        ref = (
+            f"（{freshness['branch']}@{freshness['head_short']}）"
+            if zh
+            else f" ({freshness['branch']}@{freshness['head_short']})"
+        )
     elif freshness.get("branch"):
-        ref = f"（{freshness['branch']}）"
+        ref = f"（{freshness['branch']}）" if zh else f" ({freshness['branch']})"
 
     if state == "fresh":
-        lines.append(f"交接新鲜度：🟢 最新{ref}")
+        lines.append(f"交接新鲜度：🟢 最新{ref}" if zh else f"Handoff freshness: 🟢 fresh{ref}")
     elif state == "stale":
         parts: list[str] = []
-        if freshness.get("commits_behind"):
-            parts.append(f"落后 {freshness['commits_behind']} 个提交")
-        if freshness.get("reason") == "客户端配置文件有变化":
+        behind = freshness.get("commits_behind")
+        if behind:
+            parts.append(
+                f"落后 {behind} 个提交" if zh else f"{behind} commit{'s' if behind != 1 else ''} behind"
+            )
+        if freshness.get("reason_code") == "client_config" or freshness.get("reason") == "客户端配置文件有变化":
             parts.append(freshness["reason"])
         elif freshness.get("changed_total"):
-            parts.append(f"另有 {freshness['changed_total']} 个改动文件")
-        summary = "、".join(parts) or freshness.get("reason") or "工作区已有新变动"
-        lines.append(f"交接新鲜度：🔴 已过期（{summary}）{ref}")
-        for subj in (freshness.get("commit_subjects") or [])[:MAX_ITEMS]:
-            lines.append(f"  - 新提交：{subj}")
-        if freshness.get("changed_files"):
-            shown = ", ".join(freshness["changed_files"][:MAX_ITEMS])
-            extra = freshness.get("changed_total", 0) - len(freshness["changed_files"][:MAX_ITEMS])
-            suffix = f" 等共 {freshness['changed_total']} 个" if extra > 0 else ""
-            lines.append(f"  - 变动文件：{shown}{suffix}")
+            cnt = freshness["changed_total"]
+            parts.append(
+                f"另有 {cnt} 个改动文件" if zh else f"{cnt} changed file{'s' if cnt != 1 else ''}"
+            )
+        if zh:
+            summary = "、".join(parts) or freshness.get("reason") or "工作区已有新变动"
+            lines.append(f"交接新鲜度：🔴 已过期（{summary}）{ref}")
+            for subj in (freshness.get("commit_subjects") or [])[:MAX_ITEMS]:
+                lines.append(f"  - 新提交：{subj}")
+            if freshness.get("changed_files"):
+                shown = ", ".join(freshness["changed_files"][:MAX_ITEMS])
+                extra = freshness.get("changed_total", 0) - len(freshness["changed_files"][:MAX_ITEMS])
+                suffix = f" 等共 {freshness['changed_total']} 个" if extra > 0 else ""
+                lines.append(f"  - 变动文件：{shown}{suffix}")
+        else:
+            summary = ", ".join(parts) or freshness.get("reason") or "workspace changed"
+            lines.append(f"Handoff freshness: 🔴 stale ({summary}){ref}")
+            for subj in (freshness.get("commit_subjects") or [])[:MAX_ITEMS]:
+                lines.append(f"  - New commit: {subj}")
+            if freshness.get("changed_files"):
+                shown = ", ".join(freshness["changed_files"][:MAX_ITEMS])
+                extra = freshness.get("changed_total", 0) - len(freshness["changed_files"][:MAX_ITEMS])
+                suffix = f" (+{extra} more)" if extra > 0 else ""
+                lines.append(f"  - Changed files: {shown}{suffix}")
     else:
-        reason = freshness.get("reason") or "无法比对"
-        lines.append(f"交接新鲜度：⚪ 无法比对（{reason}）{ref}")
+        reason = freshness.get("reason") or ("无法比对" if zh else "unable to compare")
+        lines.append(
+            f"交接新鲜度：⚪ 无法比对（{reason}）{ref}"
+            if zh
+            else f"Handoff freshness: ⚪ unknown ({reason}){ref}"
+        )
         if freshness.get("changed_files"):
             shown = ", ".join(freshness["changed_files"][:MAX_ITEMS])
-            lines.append(f"  - 最近变动：{shown}")
+            lines.append(f"  - 最近变动：{shown}" if zh else f"  - Recent changes: {shown}")
 
     now_dt = datetime.now(timezone.utc).astimezone()
     for c in (claims or [])[:3]:
@@ -377,13 +430,25 @@ def format_tail(
         try:
             exp = datetime.fromisoformat(c["expires_at"])
             mins = max(1, int((exp - now_dt).total_seconds() // 60))
-            rem = f"，剩约 {mins} 分钟"
+            rem = f"，剩约 {mins} 分钟" if zh else f", ~{mins}m left"
         except (ValueError, KeyError):
             pass
-        fpart = f"；涉及 {', '.join(c['files'][:3])}" if c.get("files") else ""
-        lines.append(f"🟡 在途声明：[{c.get('actor', 'agent')}] {c.get('focus', '')}{fpart}（id={c.get('claim_id', '')}{rem}）")
+        if zh:
+            fpart = f"；涉及 {', '.join(c['files'][:3])}" if c.get("files") else ""
+            lines.append(
+                f"🟡 在途声明：[{c.get('actor', 'agent')}] {c.get('focus', '')}{fpart}（id={c.get('claim_id', '')}{rem}）"
+            )
+        else:
+            fpart = f"; files {', '.join(c['files'][:3])}" if c.get("files") else ""
+            lines.append(
+                f"🟡 Active claim: [{c.get('actor', 'agent')}] {c.get('focus', '')}{fpart} (id={c.get('claim_id', '')}{rem})"
+            )
 
     if manual_bloat_chars > manual_warn_threshold:
-        lines.append(f"（提示：手工看板当前约 {manual_bloat_chars} 字，偏长，建议将早期变更归档以保持上下文清爽）")
+        lines.append(
+            f"（提示：手工看板当前约 {manual_bloat_chars} 字，偏长，建议将早期变更归档以保持上下文清爽）"
+            if zh
+            else f"(Note: manual HANDOFF.md is ~{manual_bloat_chars} chars; consider archiving older entries.)"
+        )
 
     return lines

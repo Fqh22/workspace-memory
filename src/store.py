@@ -748,10 +748,11 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
                 "updated_at": h["created_at"],
             }
 
+        default_name = "未归类" if envcfg.lang() == "zh" else "uncategorized"
         for s in sess:
             item = by_project.setdefault(
-                s["project"] or "未归类",
-                {"project": s["project"] or "未归类", "total": 0, "active": 0,
+                s["project"] or default_name,
+                {"project": s["project"] or default_name, "total": 0, "active": 0,
                  "handoffs": 0, "kinds": {}, "last_update": s["last"], "hasDir": False,
                  "handoff": None, "sessions": 0, "lastSession": None, "compacts": 0},
             )

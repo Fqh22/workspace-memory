@@ -79,6 +79,8 @@ def main() -> int:
     env["DSH_RAG_PROJECTS_ROOT"] = str(tmp / "projects")
     env["DSH_RAG_HANDOFFS_ROOT"] = str(tmp / "handoffs")
     env["DSH_RAG_EMBED"] = "off"      # 自测不联网、不花钱
+    env["WORKSPACE_MEMORY_LANG"] = "zh"
+    env["WORKSPACE_MEMORY_TOOL_PROFILE"] = "full"
 
     with open(req, "r", encoding="utf-8") as fin, open(out, "w", encoding="utf-8") as fout:
         proc = subprocess.run(

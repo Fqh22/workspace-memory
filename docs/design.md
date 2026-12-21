@@ -7,7 +7,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `src/server.py`、`src/mcp_schemas.py`、`src/mcp_tools.py`、`src/transport_http.py` | MCP 协议分发、声明式工具清单、业务处理器与无状态回环 HTTP 传输 |
-| `src/wm_onboard.py`、`src/wm_clients.py`、`src/wm_hooks.py`、`src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`、多客户端配置托管、原生 Hook 去重与延迟重验队列 |
+| `src/wm_onboard.py`、`src/wm_clients.py`、`src/wm_hooks.py`、`src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`、多客户端配置托管（含 Cursor / VS Code 与祖先软链兼容）、原生 Hook 去重与延迟重验队列 |
 | `src/cli.py`、`scripts/hooks/git-post-commit.py` | 本地命令行、离线看板发布、`status` 轻量 Hook 与面板后端入口 |
 | `src/store.py`、`src/store_search.py`、`src/store_handoff.py`、`src/store_collab.py`、`src/schema.py` | SQLite 存储、FTS5/路径/ID 检索、交接发布、在途打卡与 Schema 迁移 |
 | `src/merge.py` | 字段级三路自动合并引擎（零内部依赖） |

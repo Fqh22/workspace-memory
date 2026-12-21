@@ -31,13 +31,13 @@
   - Git 状态解析使用 `git status --porcelain=v1 -z -uall`，原生支持中文等非 ASCII 文件名与重命名。
   - 单次快照最多对 25 个脏文件计算内容哈希；当未提交文件超过 25 个时，新鲜度会明确降级为 `⚪` 并提示覆盖范围，不给假绿灯。
 
-### 工具档位（`DSH_RAG_TOOL_PROFILE`）
+### 工具档位（`WORKSPACE_MEMORY_TOOL_PROFILE`）
 
-手动接入独立 stdio 客户端时，启动命令 `uvx workspace-memory --lite` 就能试用五工具档。由 `setup` 管理的客户端请保留原有命令，可在启动环境设置 `DSH_RAG_TOOL_PROFILE=lite`。已有的版本校验和三路合并逻辑继续生效。
+手动接入独立 stdio 客户端时，启动命令 `uvx workspace-memory --lite` 就能试用五工具档。由 `setup` 管理的客户端请保留原有命令，可在启动环境设置 `WORKSPACE_MEMORY_TOOL_PROFILE=lite`（或 `full`）。全部 19 个工具均提供英文 Schema 与 MCP `2025-06-18` `annotations`（区分 `readOnlyHint` 等提示）。
 
 - **`lite`（5 工具）**：`handoff_pack`、`checkpoint_put`、`remember`、`recall`、`doctor` —— 上下文占用最小，适合跨客户端日常使用。
-- **`core`（13 工具，HTTP 默认）**：在 `lite` 基础上补充 `handoff_get/put`、`checkpoint_get`、`work_claim/release`、`memory_update/recent/stats`。
-- **`full`（19 工具，stdio 默认）**：保留全部 DSH 归档、草稿、页面层与统计工具。
+- **`core`（13 工具，stdio 与 HTTP 均默认）**：在 `lite` 基础上补充 `handoff_get/put`、`checkpoint_get`、`work_claim/release`、`memory_update/recent/stats`。
+- **`full`（19 工具）**：保留全部 DSH 归档、草稿、页面层与统计工具。
 
 ### 决策替代与结构化记录保护
 
