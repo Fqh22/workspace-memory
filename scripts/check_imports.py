@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 
 # 通用引擎的地基：期望它们零内部依赖
-# embed 不在这里：它依赖 platform_info（读密钥），属于「基础设施」而非最底层。
+# embed 不在这里：它依赖 envcfg 读取 OpenAI 兼容配置，属于基础设施而非最底层。
 CORE = (
     "envcfg",
     "paths",

@@ -69,7 +69,7 @@ python src/cli.py ingest --dry-run
 
 ## 可选向量索引维护
 
-默认 `DSH_RAG_EMBED=off` 无需维护向量。若启用了 `zhipu` 或 `local` 向量后端：
+设置 `WORKSPACE_MEMORY_EMBED=off` 或 `DSH_RAG_EMBED=off` 后无需维护向量。默认 OpenAI 兼容后端启用时：
 
 ```sh
 python scripts/backfill_vectors.py   # 补齐当前模型缺失向量
