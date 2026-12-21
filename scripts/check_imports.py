@@ -5,8 +5,8 @@
 
 规则：
 1. **无循环 import**（模块级）。
-2. **核心层纯净**：`paths` / `schema` / `card` / `embed` 不得 import 任何其它内部模块。
-   这四个是通用引擎的地基，必须能被单独拿走。
+2. **核心层纯净**：核心模块不得 import 其它内部模块，唯一例外是读取配置的 `envcfg`。
+   这些模块是通用引擎的地基，必须能被单独拿走。
 3. **已知例外**记录在 BASELINE 里，不阻塞 CI；修掉之后要删掉对应条目（脚本会提示）。
    新增的越界由第 2 条覆盖，其余方向由约定 + review 兜底。
 
@@ -25,6 +25,7 @@ SRC = ROOT / "src"
 # 通用引擎的地基：期望它们零内部依赖
 # embed 不在这里：它依赖 platform_info（读密钥），属于「基础设施」而非最底层。
 CORE = (
+    "envcfg",
     "paths",
     "schema",
     "card",
@@ -35,6 +36,8 @@ CORE = (
     "store_collab",
     "merge",
 )
+# Core modules may read settings through envcfg; any other internal import is a leak.
+CORE_ALLOWED = {"envcfg"}
 
 # 已知的越界依赖：(from, to) -> 为什么留着、什么时候修
 # 目前是空的——P2 把 store→pages 收掉之后，边界是干净的。
@@ -110,7 +113,13 @@ def main() -> int:
     else:
         print("  ✓ 无循环依赖")
 
-    core_bad = [(m, sorted(edges.get(m, ()))) for m in CORE if edges.get(m)]
+    core_bad = []
+    for mod in CORE:
+        deps = set(edges.get(mod, ()))
+        if mod != "envcfg":
+            deps -= CORE_ALLOWED
+        if deps:
+            core_bad.append((mod, sorted(deps)))
     for mod, deps in core_bad:
         problems.append(f"核心层越界：{mod} 依赖了 {', '.join(deps)}")
     if not core_bad:

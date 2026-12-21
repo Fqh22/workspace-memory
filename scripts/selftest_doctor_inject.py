@@ -92,7 +92,9 @@ def main() -> int:
 
     print("\n== 关了自动注入 ==")
     saved = os.environ.get("DSH_RAG_AUTO_INJECT")
+    saved_current = os.environ.get("WORKSPACE_MEMORY_AUTO_INJECT")
     os.environ["DSH_RAG_AUTO_INJECT"] = "off"
+    os.environ.pop("WORKSPACE_MEMORY_AUTO_INJECT", None)
     try:
         r = run_check(None, FakeStore(None))
     finally:
@@ -100,6 +102,10 @@ def main() -> int:
             os.environ.pop("DSH_RAG_AUTO_INJECT", None)
         else:
             os.environ["DSH_RAG_AUTO_INJECT"] = saved
+        if saved_current is None:
+            os.environ.pop("WORKSPACE_MEMORY_AUTO_INJECT", None)
+        else:
+            os.environ["WORKSPACE_MEMORY_AUTO_INJECT"] = saved_current
     check("关闭时不报错", r["level"] == "ok" and "已关闭" in r["detail"], r)
 
     print("\n== 超过 14 天没用 ==")

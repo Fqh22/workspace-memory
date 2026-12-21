@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import envcfg
 import mcp_schemas
 import mcp_tools
 import paths
@@ -107,7 +108,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 store: Store | None = None
 
-_LOG_FILE = (paths.DATA_ROOT / "logs" if os.getenv("DSH_RAG_DATA") else paths.REPO_ROOT / "logs") / "mcp.log"
+_LOG_FILE = (paths.DATA_ROOT / "logs" if envcfg.get("DATA") else paths.REPO_ROOT / "logs") / "mcp.log"
 
 
 def log(msg: str) -> None:
@@ -328,7 +329,7 @@ def main() -> None:
         raise
     log(f"ready, db={DB_PATH}")
     _warn_missing_vectors()
-    if (os.environ.get("DSH_RAG_STARTUP_ARCHIVE") or "0") == "1":
+    if envcfg.get("STARTUP_ARCHIVE", "0") == "1":
         _startup_archive()
 
     addr = _http_addr(sys.argv[1:])
@@ -343,14 +344,14 @@ def main() -> None:
             raise SystemExit(2)
         host = host or "127.0.0.1"
         if host not in ("127.0.0.1", "localhost", "::1"):
-            if (os.environ.get("DSH_RAG_TOKEN") or "").strip():
+            if envcfg.get("TOKEN"):
                 log(
-                    f"警告：HTTP 绑定到非回环地址 {host}（已设置 DSH_RAG_TOKEN）。"
+                    f"警告：HTTP 绑定到非回环地址 {host}（已设置 HTTP 令牌）。"
                     "跨机器访问仍建议用带 TLS 的反向代理，上游 Host 保持回环地址。"
                 )
             else:
                 log(
-                    f"警告：HTTP 绑定到非回环地址 {host}，且未设置 DSH_RAG_TOKEN。"
+                    f"警告：HTTP 绑定到非回环地址 {host}，且未设置 HTTP 令牌。"
                     "非回环 Host 会被拒绝；跨机器访问请改回环绑定，或设置令牌并套反向代理。"
                 )
         serve_http(host, port)

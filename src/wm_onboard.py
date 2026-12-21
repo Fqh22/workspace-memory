@@ -303,7 +303,7 @@ def demo():
         payment = shop / "src/pay.py"
         payment.write_text("def retry(order): pass\n", encoding="utf8")
         (base / "home").mkdir()
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "GIT_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "WORKSPACE_MEMORY_", "GIT_"))}
         env.update(
             HOME=str(base / "home"),
             USERPROFILE=str(base / "home"),

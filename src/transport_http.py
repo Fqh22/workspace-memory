@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import hmac
 import json
-import os
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import urlparse
+
+import envcfg
 
 # 与 plugin/index.js isLoopbackName 保持同一组名字。Host 只认精确匹配，
 # 不能用 startswith("127.")，否则 127.0.0.1.evil.com 会混进去。
@@ -27,6 +28,7 @@ _LOOPBACK_NAMES = frozenset({
 
 # 项目原名 dsh-rag，环境变量保留 DSH_RAG_* 前缀（见 README）。
 TOKEN_ENV = "DSH_RAG_TOKEN"
+TOKEN_SUFFIX = "TOKEN"
 
 
 def parse_http_addr(argv: list[str]) -> str | None:
@@ -87,7 +89,7 @@ def _is_json_content_type(value: str | None) -> bool:
 
 
 def configured_token() -> str:
-    return (os.environ.get(TOKEN_ENV) or "").strip()
+    return envcfg.get(TOKEN_SUFFIX)
 
 
 def _authorization_ok(authorization: str | None, expected: str) -> bool:

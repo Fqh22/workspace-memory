@@ -116,7 +116,9 @@ def test_guard_matrix() -> None:
     """纯函数：套接字伪造不了的对端地址、Origin 解析和令牌判断。"""
     print("== 传输层防护（决策） ==")
     saved = os.environ.get("DSH_RAG_TOKEN")
+    saved_current = os.environ.get("WORKSPACE_MEMORY_TOKEN")
     os.environ.pop("DSH_RAG_TOKEN", None)
+    os.environ.pop("WORKSPACE_MEMORY_TOKEN", None)
     try:
         check("回环 JSON POST 放行", _guard() is None)
         got = _guard(host_header="evil.example.com")
@@ -201,6 +203,10 @@ def test_guard_matrix() -> None:
             os.environ.pop("DSH_RAG_TOKEN", None)
         else:
             os.environ["DSH_RAG_TOKEN"] = saved
+        if saved_current is None:
+            os.environ.pop("WORKSPACE_MEMORY_TOKEN", None)
+        else:
+            os.environ["WORKSPACE_MEMORY_TOKEN"] = saved_current
 
 
 class _PeerServer(ThreadingHTTPServer):
@@ -253,7 +259,9 @@ def test_handler_dispatch_guard() -> None:
     """进程内服务器：伪造请求不能进 dispatch，非回环对端在回环监听上被拒绝。"""
     print("\n== 传输层防护（处理器） ==")
     saved = os.environ.get("DSH_RAG_TOKEN")
+    saved_current = os.environ.get("WORKSPACE_MEMORY_TOKEN")
     os.environ.pop("DSH_RAG_TOKEN", None)
+    os.environ.pop("WORKSPACE_MEMORY_TOKEN", None)
     ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")
     try:
         calls: list = []
@@ -386,6 +394,10 @@ def test_handler_dispatch_guard() -> None:
             os.environ.pop("DSH_RAG_TOKEN", None)
         else:
             os.environ["DSH_RAG_TOKEN"] = saved
+        if saved_current is None:
+            os.environ.pop("WORKSPACE_MEMORY_TOKEN", None)
+        else:
+            os.environ["WORKSPACE_MEMORY_TOKEN"] = saved_current
 
 
 def test_live_cross_site(port: int) -> None:
@@ -517,6 +529,7 @@ def test_bearer(base_env: dict, tmp: Path) -> None:
     print("\n== 可选 Bearer ==")
     port = free_port()
     env = dict(base_env)
+    env.pop("WORKSPACE_MEMORY_TOKEN", None)
     env["DSH_RAG_TOKEN"] = "local-test-token"
     env["DSH_RAG_DB"] = str(tmp / "http-auth.db")
     proc = subprocess.Popen(
@@ -602,7 +615,7 @@ def main() -> int:
     manual.mkdir()
     (manual / "HANDOFF.md").write_bytes("# 手工看板\n".encode("utf-8"))
     port = free_port()
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WORKSPACE_MEMORY_")}
     env.update({
         "PYTHONIOENCODING": "utf-8",
         "PYTHONPATH": str(SRC),
@@ -614,6 +627,7 @@ def main() -> int:
         "DSH_RAG_STARTUP_ARCHIVE": "0",
     })
     env.pop("DSH_RAG_TOKEN", None)
+    env.pop("WORKSPACE_MEMORY_TOKEN", None)
     proc = subprocess.Popen(
         [str(PY), str(SRC / "server.py"), "--http", f"127.0.0.1:{port}"],
         cwd=str(SRC), env=env,

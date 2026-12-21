@@ -25,7 +25,9 @@ DEFAULT_URL = os.environ.get("WORKSPACE_MEMORY_URL", "http://127.0.0.1:8765")
 def check_http_service(base_url: str) -> tuple[bool, str]:
     health_url = base_url.rstrip("/") + "/healthz"
     headers = {}
-    token = (os.environ.get("DSH_RAG_TOKEN") or "").strip()
+    token = (
+        os.environ.get("WORKSPACE_MEMORY_TOKEN") or os.environ.get("DSH_RAG_TOKEN") or ""
+    ).strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(health_url, headers=headers)

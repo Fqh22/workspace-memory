@@ -22,36 +22,8 @@ jobs:
       - name: install deps
         run: pip install -r requirements.txt
 
-      - name: import boundaries
-        run: python scripts/check_imports.py
-
-      - name: selftests (offline, temp db)
-        run: |
-          python scripts/selftest_contracts.py
-          python scripts/selftest_session_source.py
-          python scripts/selftest_session_markdown.py
-          python scripts/selftest_repository.py
-          python scripts/selftest_cleanup_rules.py
-          python scripts/selftest_doctor_inject.py
-          python scripts/selftest_replay.py
-          python scripts/selftest_pack.py
-          python scripts/selftest_srcdigest.py
-          python scripts/selftest_v5.py
-          python scripts/selftest_v6.py
-          python scripts/selftest_store.py
-          python scripts/selftest_update.py
-          python scripts/selftest_archive.py
-          python scripts/selftest_projects.py
-          python scripts/selftest_collab.py
-          python scripts/selftest_v1.py
-          python scripts/selftest_hooks.py
-          python scripts/selftest_onboarding.py
-          python scripts/selftest_antigravity.py
-          python scripts/selftest_v121.py
-          python scripts/selftest_scenarios.py
-          python scripts/selftest_experience.py
-          python scripts/selftest_mcp.py
-          python scripts/selftest_http.py
+      - name: offline selftests
+        run: python -B scripts/run_selftests.py
 
   distribution:
     runs-on: ubuntu-latest

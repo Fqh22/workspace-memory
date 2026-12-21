@@ -1,11 +1,8 @@
-"""向量化后端：默认走智谱 embedding-3，可切回本地 fastembed。
+"""可选向量后端。默认关闭，检索走本地 FTS5 与路径匹配。
 
-为什么换成智谱：
-- 本地 bge-small-zh（512 维）要 91MB 模型 + ONNX 冷启动，检索质量也一般；
-- 智谱 embedding-3 支持自定义维度（这里选 1024），中文质量明显更好，按量计费极便宜；
-- key 已经在用（本机用户级环境变量 + 云端 AstrBot 的 zhipu provider）。
-
-代价：需要联网，且文本会出本机。想完全离线时把 DSH_RAG_EMBED 设成 local。
+显式设置 WORKSPACE_MEMORY_EMBED 或 DSH_RAG_EMBED 后可选：
+- zhipu：智谱 embedding-3，需要联网和 API key；
+- local：本地 fastembed，需要可选依赖和模型缓存。
 
 ⚠️ 换后端 = 换维度 = 必须重建所有向量，否则新旧向量混算会出错。
    重建用 scripts/reembed.py。
@@ -20,16 +17,17 @@ import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 
+import envcfg
 import platform_info
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT / "data" / "models"
 
-BACKEND = (os.environ.get("DSH_RAG_EMBED") or "zhipu").strip().lower()
+BACKEND = (envcfg.get("EMBED") or "off").strip().lower()
 
 ZHIPU_URL = "https://open.bigmodel.cn/api/paas/v4/embeddings"
-ZHIPU_MODEL = os.environ.get("DSH_RAG_ZHIPU_MODEL") or "embedding-3"
-ZHIPU_DIM = int(os.environ.get("DSH_RAG_ZHIPU_DIM") or 1024)
+ZHIPU_MODEL = envcfg.get("ZHIPU_MODEL", "embedding-3")
+ZHIPU_DIM = int(envcfg.get("ZHIPU_DIM", "1024"))
 ZHIPU_BATCH = 32          # 官方上限 64，留余量
 # 工具调用是**同步**的：一次 30s 超时 × 3 次会把整个 MCP 卡住近 90 秒，
 # 比「失败后降级成关键词」难受得多。10s × 2 次足够覆盖正常的网络抖动。
@@ -45,9 +43,12 @@ LOCAL_DIM = 512
 if BACKEND == "local":
     DIM = LOCAL_DIM
     MODEL_NAME = f"fastembed/{LOCAL_MODEL}"
-else:
+elif BACKEND == "zhipu":
     DIM = ZHIPU_DIM
     MODEL_NAME = f"zhipu/{ZHIPU_MODEL}@{ZHIPU_DIM}"
+else:
+    DIM = 0
+    MODEL_NAME = "off"
 
 _error: str | None = None
 # 进程内缓存：只存最近用到的若干条（LRU），长跑的服务不会无限涨内存
@@ -138,8 +139,7 @@ def embed(texts: list[str]) -> list[list[float]] | None:
     if not texts:
         return []
     if BACKEND == "off":
-        # 自测 / 离线：完全不发网络请求，检索退回纯关键词。
-        # 自测脚本设 DSH_RAG_EMBED=off，跑起来不花钱也不被网络拖慢。
+        # 默认离线：完全不发网络请求，检索退回纯关键词与路径匹配。
         return None
 
     todo: list[tuple[str, str]] = []

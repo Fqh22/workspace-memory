@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import card as card_mod
+import envcfg
 import merge as merge_mod
 import projects as projects_mod
 import schema
@@ -332,9 +333,10 @@ class HandoffMixin:
 
     def project_authority(self) -> bool:
         """`project` 键是否可信到能拿来决定注入 facts 段（默认关闭）。"""
-        for key in ("RAG_PROJECT_AUTHORITY", "DSH_RAG_PROJECT_AUTHORITY"):
-            if os.environ.get(key, "").strip().lower() in ("1", "true", "yes", "on"):
-                return True
+        if envcfg.get("PROJECT_AUTHORITY").lower() in ("1", "true", "yes", "on"):
+            return True
+        if os.environ.get("RAG_PROJECT_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on"):
+            return True
         return False
 
     def facts_for_pack(self, project: str, limit: int = 40) -> list[Any]:

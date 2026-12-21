@@ -24,13 +24,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
+import envcfg  # noqa: E402
 import paths  # noqa: E402
 
 STATE = paths.WATCH_STATE
 INGEST_DAY = paths.DATA_ROOT / "ingest-day.json"
 LOCK = paths.DATA_ROOT / "watch.lock"
 LOG = ROOT / "logs" / "archive.log"
-INTERVAL = int(os.environ.get("DSH_RAG_SCAN_SECONDS") or 300)
+INTERVAL = int(envcfg.get("SCAN_SECONDS", "300"))
 
 
 def log(msg: str) -> None:
