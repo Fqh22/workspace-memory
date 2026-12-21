@@ -62,7 +62,7 @@ jobs:
       - name: install python deps
         run: pip install -r requirements.txt
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
 
