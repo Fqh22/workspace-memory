@@ -34,11 +34,19 @@
 - `status --stats` 提供近 7 个 UTC 日的 MCP 交接同步、合并和冲突计数。Hook 累计数据区分排队、生成提醒和重复抑制。
 - 安装版默认关闭 `last_pack.txt` 全文副本。直接运行源码时保留原有默认值。
 
+## `main` 未发布生态与主流化进展
+
+- 默认英文输出（`WORKSPACE_MEMORY_LANG=zh` 可切中文）、默认 `core` 13 工具档与 MCP `2025-06-18` `annotations`。
+- 扩展一键接入至 Claude Code、Codex、Antigravity、Cursor、VS Code、Gemini CLI 与 OpenCode，补充 `docs/clients.md` / `docs/en/clients.md` 一键安装徽章与多客户端配置模板。
+- 新增标准 MCP Prompts（`resume`、`handoff`、`remember-rule`）、Resources（`workspace-memory://projects/{project}/handoff|pack|decisions`）以及 `agentskills.io` 规范的 `skills/workspace-memory-handoff/SKILL.md`。
+- 完善 Streamable HTTP `2025-06-18` 响应头 / 可选会话 / SSE 协商、官方 MCP Registry 清单 `server.json`、`release.yml` 动态提取 `CHANGELOG.md` 发布说明、GitHub Issue/PR 模板与 Dependabot。
+
 ## 下一步验证
 
 1. 在相同代码和任务下对比 `lite`、`core` 和 `full` 的工具选择成功率、提示长度及缺失能力。已有接入保持原档位。
 2. 在多文件补丁和大型单仓库中测试提醒覆盖范围与延迟，分别计量进程启动、Git 检查与本地检索。
-3. 补充真实客户端版本与配置组合的验收记录，分别标记事件模拟、客户端实际触发和模型正确执行。
+3. 补充真实客户端版本与配置组合的验收记录（可使用 `.github/ISSUE_TEMPLATE/client_report.yml` 模板），分别标记事件模拟、客户端实际触发和模型正确执行。
+4. 择机发布 `v1.4.0`，同步上架 PyPI、GitHub Releases 与官方 MCP Registry。
 
 ## 设计依据
 

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/main/LICENSE)
 [![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
 
 **English** · [中文](https://github.com/Fqh22/workspace-memory/blob/main/README_ZH.md)
@@ -32,6 +32,9 @@ The demo simulates client events and runs the actual MCP server and hooks. It ne
 
 ## Connect a client
 
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_MCP-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522workspace-memory%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522uvx%2522%252C%2522args%2522%253A%255B%2522workspace-memory%2522%255D%257D)
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_MCP-000000?logo=cursor&logoColor=white)](https://cursor.com/en/install-mcp?name=workspace-memory&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJ3b3Jrc3BhY2UtbWVtb3J5Il19)
+
 Run one setup command at the root of a trusted repository. Append `--dry-run` to inspect the changes first.
 
 | Client | Command | When you see context |
@@ -39,8 +42,11 @@ Run one setup command at the root of a trusted repository. Append `--dry-run` to
 | Antigravity | `uvx workspace-memory setup antigravity` | Handoff on `SessionStart`. Editing a matching file queues a reminder for the **next model call** (`PreInvocation`) |
 | Codex | `uvx workspace-memory setup codex` | Handoff on `SessionStart` and rules before `apply_patch` |
 | Claude Code | `uvx workspace-memory setup claude` | Handoff on `SessionStart` and rules before `Edit`, `Write` or `MultiEdit` |
-| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP tools (`.cursor/mcp.json` or `.vscode/mcp.json`). Pair with the [skill template](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
-| Other MCP clients | `uvx workspace-memory` over stdio | Ask the agent to call `handoff_pack`, `recall` and `checkpoint_put`. See the [skill template](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
+| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP tools (`.cursor/mcp.json` or `.vscode/mcp.json`) plus built-in Prompts & Resources. Pair with the [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
+| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `setup opencode` | MCP tools (`.gemini/settings.json` or `opencode.json`) plus built-in Prompts & Resources |
+| Other MCP clients | `uvx workspace-memory` over stdio | Claude Desktop, Windsurf, Cline/Roo Code, Zed, or any stdio/HTTP client. See the [client guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/clients.md) |
+
+Hookless clients automatically get built-in MCP **Prompts** (`resume`, `handoff`, `remember-rule`) and **Resources** (`workspace-memory://projects/{project}/handoff`, `.../pack`, `.../decisions`). Install the standard Agent Skill with `npx skills add Fqh22/workspace-memory`.
 
 `setup both` connects Codex and Claude Code. Managed MCP servers default to the clean 13-tool `core` profile (with MCP `annotations`). Use `uvx workspace-memory --lite` for 5 tools or `WORKSPACE_MEMORY_TOOL_PROFILE=full` for all 19 including DSH tools. For DeepSeek Harness, see the [installation guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md) and [optional panel](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md).
 
@@ -91,7 +97,8 @@ If two registrations match the managed stdio command, hooks keep working. Previe
 ## Documentation
 
 - [Installation, Clients, Hooks & Privacy](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md)
-- [Handoff Skill Template (`SKILL.md`)](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md)
+- [Client Compatibility, One-Click Install & Prompts/Resources](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/clients.md)
+- [Agent Skill (`skills/workspace-memory-handoff/SKILL.md`)](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md)
 - [MCP Tools, Merge Rules & Offline Publish](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/tools.md)
 - [Architecture & Data Model](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/design.md)
 - [Operations, Backup, Cleanup & Upgrade](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/ops.md)
@@ -100,6 +107,6 @@ If two registrations match the managed stdio command, hooks keep working. Previe
 - [Development & Testing](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/dev.md)
 - [Security](https://github.com/Fqh22/workspace-memory/blob/main/SECURITY.md) · [Contributing](https://github.com/Fqh22/workspace-memory/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/Fqh22/workspace-memory/blob/main/CHANGELOG.md)
 
-Licensed under the [MIT License](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE).
+Licensed under the [MIT License](https://github.com/Fqh22/workspace-memory/blob/main/LICENSE).
 
 <!-- mcp-name: io.github.Fqh22/workspace-memory -->

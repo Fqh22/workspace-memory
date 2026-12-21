@@ -1,0 +1,41 @@
+name: Client Compatibility & Adoption Report
+description: Share real-session results for a client (hooks, prompts, resources, and model handoff adoption).
+title: "[client]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Real-session reports help distinguish **config installed**, **event observed**, and **model actually followed the handoff**. Please redact any private project names or paths.
+  - type: input
+    id: client
+    attributes:
+      label: Client and version
+      placeholder: "e.g. Cursor 0.50, VS Code 1.100, Gemini CLI 0.x, OpenCode 0.x, Claude Code"
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      options:
+        - stdio (uvx workspace-memory)
+        - Streamable HTTP (127.0.0.1:8765/mcp)
+    validations:
+      required: true
+  - type: checkboxes
+    id: capabilities
+    attributes:
+      label: Observed behavior
+      options:
+        - label: MCP tools loaded (`handoff_pack`, `checkpoint_put`, etc.)
+        - label: MCP prompts (`resume`, `handoff`, `remember-rule`) worked
+        - label: MCP resources (`workspace-memory://projects/...`) worked
+        - label: Hooks fired automatically (`SessionStart` / `PreToolUse`)
+        - label: Model followed `next` / open questions without extra prompting
+        - label: Model called `checkpoint_put` with `expected_revision` when wrapping up
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes or friction points
+      description: Share anything surprising, missing, or especially smooth.

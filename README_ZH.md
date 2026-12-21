@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/Fqh22/workspace-memory/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/main/LICENSE)
 [![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
 
 [English](https://github.com/Fqh22/workspace-memory/blob/main/README.md) · **中文**
@@ -32,6 +32,9 @@ uvx workspace-memory demo
 
 ## 接入客户端
 
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_MCP-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522workspace-memory%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522uvx%2522%252C%2522args%2522%253A%255B%2522workspace-memory%2522%255D%257D)
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_MCP-000000?logo=cursor&logoColor=white)](https://cursor.com/en/install-mcp?name=workspace-memory&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJ3b3Jrc3BhY2UtbWVtb3J5Il19)
+
 在可信的仓库根目录选择一条命令。先加 `--dry-run` 可以查看将要修改的内容。
 
 | 客户端 | 命令 | 什么时候看到提醒 |
@@ -39,8 +42,11 @@ uvx workspace-memory demo
 | Antigravity | `uvx workspace-memory setup antigravity` | `SessionStart` 带入交接，编辑命中后排队，在**下一次模型调用**（`PreInvocation`）提醒 |
 | Codex | `uvx workspace-memory setup codex` | 开场带入交接，`apply_patch` 前提醒 |
 | Claude Code | `uvx workspace-memory setup claude` | 开场带入交接，`Edit`、`Write`、`MultiEdit` 前提醒 |
-| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`），可配合 [Skill 模板](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
-| 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | 让 Agent 主动调用 `handoff_pack`、`recall` 和 `checkpoint_put`，可配合 [Skill 模板](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
+| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`）与内置 Prompts / Resources，可配合 [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
+| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `setup opencode` | MCP 工具（`.gemini/settings.json` 或 `opencode.json`）与内置 Prompts / Resources |
+| 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | Claude Desktop、Windsurf、Cline/Roo Code、Zed 等，详见[客户端兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md) |
+
+无 Hook 客户端会自动暴露内置 MCP **Prompts**（`resume`、`handoff`、`remember-rule`）和 **Resources**（`workspace-memory://projects/{project}/handoff`、`.../pack`、`.../decisions`）。可通过 `npx skills add Fqh22/workspace-memory` 安装标准 Agent Skill。
 
 同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 19 工具（含 DSH 工具）可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。DeepSeek Harness 用户可查看[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)和[可选面板](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md)。
 
@@ -93,7 +99,8 @@ uvx workspace-memory resume --path src/pay.py
 | 内容 | 入口 |
 | --- | --- |
 | 安装、全客户端接入、Hook、环境变量与隐私 | [安装与接入](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md) |
-| 跨客户端轻交接 Skill 模板 | [SKILL.md](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
+| 客户端兼容矩阵、一键安装与 Prompts/Resources | [客户端兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md) |
+| 跨客户端轻交接 Agent Skill | [skills/workspace-memory-handoff/SKILL.md](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
 | MCP 工具清单、三路合并与离线发布 | [工具与页面层](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md) |
 | 架构分层与 SQLite 数据模型 | [设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md) |
 | 备份、清理、体检与升级回滚 | [日常运维](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md) |
@@ -102,4 +109,4 @@ uvx workspace-memory resume --path src/pay.py
 | 本地开发、离线自测与贡献约定 | [开发指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/dev.md) |
 | 安全、贡献与变更记录 | [SECURITY.md](https://github.com/Fqh22/workspace-memory/blob/main/SECURITY.md) · [CONTRIBUTING.md](https://github.com/Fqh22/workspace-memory/blob/main/CONTRIBUTING.md) · [CHANGELOG.md](https://github.com/Fqh22/workspace-memory/blob/main/CHANGELOG.md) |
 
-许可证为 [MIT](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)。
+许可证为 [MIT](https://github.com/Fqh22/workspace-memory/blob/main/LICENSE)。

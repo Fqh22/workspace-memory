@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- MCP `prompts` (`resume`, `handoff`, `remember-rule`) and `resources` (`workspace-memory://projects/{project}/handoff`, `.../pack`, `.../decisions`) over both stdio and Streamable HTTP.
+- Project-local `setup` / `uninstall` / `doctor --plain` support for Gemini CLI (`.gemini/settings.json`) and OpenCode (`opencode.json`).
+- Standard `agentskills.io` skill at `skills/workspace-memory-handoff/SKILL.md` (compatible with `npx skills add Fqh22/workspace-memory`; mirrored at `docs/SKILL.md`).
+- Full client compatibility guides (`docs/en/clients.md`, `docs/clients.md`) with one-click VS Code and Cursor install badges and copy-paste configs for Claude Desktop, Windsurf, Cline/Roo Code, and Zed.
+- GitHub Issue templates (bug report, client compatibility/adoption report, feature request), PR template, Dependabot config, and cross-platform CI matrix (`ubuntu`, `macos`, `windows`).
+- `scripts/selftest_ecosystem.py` validating MCP Prompts/Resources, Gemini CLI/OpenCode setup, Skill frontmatter, registry manifests, install badge payloads, and community templates.
 - Official MCP Registry manifest (`server.json`, schema `2025-12-11`) and PyPI ownership marker in `README.md`.
 - Full English default output across MCP tool responses, JSON-RPC errors, conflict merge hints, `doctor`, and `memory_stats` (`WORKSPACE_MEMORY_LANG=zh` retains full Chinese output).
 - Streamable HTTP `2025-06-18` header/negotiation support: `MCP-Protocol-Version` response header, bounded optional `Mcp-Session-Id` tracking with `DELETE /mcp` cleanup, and single-event SSE responses when `Accept` explicitly requests `text/event-stream` without `application/json`.

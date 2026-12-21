@@ -39,3 +39,12 @@ python -B scripts/selftest_wheel.py dist/check
 - **Import boundaries**: `scripts/check_imports.py` verifies no circular imports and keeps core modules depending only on `envcfg`.
 - **Environment isolation**: isolate `HOME`, `USERPROFILE`, `CODEX_HOME`, `WORKSPACE_MEMORY_*`, and `DSH_RAG_*` in every test, and close SQLite handles explicitly on Windows.
 - **Fail-open & privacy**: hooks never block edits on transient failures and never store raw decision text, paths, prompts, or plaintext session IDs in `*.hooks.sqlite3`.
+
+## Publishing to Official MCP Registry
+
+After tagging a release and confirming the matching version is live on PyPI and `server.json`:
+
+```sh
+mcp-publisher login github
+mcp-publisher publish
+```

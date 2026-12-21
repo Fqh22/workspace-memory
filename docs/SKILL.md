@@ -1,22 +1,28 @@
 ---
 name: workspace-memory-handoff
-description: Cross-client handoff and path-scoped decision discipline for Workspace Memory (HANDOFF.md + MCP).
+description: Manage cross-client AI coding handoffs and path-scoped decision memory using Workspace Memory (HANDOFF.md + MCP). Use when starting or resuming a coding session, switching agents, compacting context, recording durable file-specific pitfalls or decisions, or wrapping up verified progress.
+license: MIT
+compatibility: Requires the workspace-memory MCP server (uvx workspace-memory).
 ---
 
 # Workspace Memory Handoff
 
-Use `workspace-memory` strictly for **active cross-client handoff state** and **path-bound decisions**. Keep static repo rules in `AGENTS.md` / `CLAUDE.md` and personal preferences in client-native memory.
+Use `workspace-memory` strictly for **active cross-client handoff state** and **path-bound decisions**. Keep static repository rules in `AGENTS.md` / `CLAUDE.md` and personal preferences in client-native memory.
 
 ## Start / Resume
-1. Call `handoff_pack(project, worktree)` (or read SessionStart context).
-2. If freshness is 🔴 stale or ⚪ unknown, verify `git status` / `git diff` before trusting old claims.
-3. If a path-bound decision carries `[verify: ...]`, check the current file before applying it.
+1. Call `handoff_pack(project, worktree)` (or invoke the MCP prompt `resume` / attach resource `workspace-memory://projects/{project}/pack` or read `SessionStart` context).
+2. Confirm the project name, active claims, and `expected_revision`.
+3. If freshness is stale or unknown, verify `git status` / `git diff` before trusting prior claims.
+4. If a path-bound decision carries `[verify: ...]`, inspect the current file before applying it.
 
 ## While Working
-- Record a path-bound decision only for non-obvious gotchas or constraints that another client would otherwise re-hit:
+- Optionally call `work_claim(project, actor, focus, files, worktree)` before editing shared modules so concurrent agents avoid collisions.
+- Record a path-bound decision only for non-obvious constraints or gotchas that another agent would otherwise re-hit:
   `remember(project, kind="decision"|"pitfall", title, content, paths=["src/foo.py"], supersedes_id?)`
 - When a new decision replaces an older one, pass `supersedes_id` so obsolete guidance stops surfacing.
+- To rebind paths on an identical existing record, pass the full replacement `paths` list with `replace_paths=true`.
 
 ## Before Switching Clients or `/compact`
-- Publish the verified state with `checkpoint_put(project, goal, done, next, validation, expected_revision, worktree, actor)`.
-- On revision conflict, re-read `handoff_pack`, preserve the peer's `done` / `validation` items, and retry.
+- Publish the verified state with `checkpoint_put(project, goal, done, next, validation, expected_revision, worktree, actor, claim_id?)` (or use the MCP prompt `handoff`).
+- Report whether `HANDOFF.md` synced cleanly.
+- On revision conflict, re-read `handoff_pack`, preserve the peer agent's `done` / `validation` items, and retry with the latest `expected_revision`.

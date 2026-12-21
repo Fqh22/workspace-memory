@@ -21,10 +21,16 @@ FILES = {
     "codex": (".codex/config.toml", ".codex/hooks.json"),
     "cursor": (".cursor/mcp.json",),
     "vscode": (".vscode/mcp.json",),
+    "gemini": (".gemini/settings.json",),
+    "opencode": ("opencode.json",),
 }
 MCP = {"command": "uvx", "args": [NAME]}
 LEGACY_MCP = {"command": "uvx", "args": ["--offline", NAME]}
 MANAGED_MCPS = (MCP, LEGACY_MCP)
+OPENCODE_SCHEMA = "https://opencode.ai/config.json"
+OPENCODE_MCP = {"type": "local", "command": ["uvx", NAME]}
+OPENCODE_LEGACY_MCP = {"type": "local", "command": ["uvx", "--offline", NAME]}
+OPENCODE_MANAGED_MCPS = (OPENCODE_MCP, OPENCODE_LEGACY_MCP)
 BLOCK = (
     "# workspace-memory:begin\n[mcp_servers.workspace-memory]\n"
     'command = "uvx"\nargs = ["workspace-memory"]\n# workspace-memory:end\n'
@@ -191,7 +197,7 @@ def _edit(raw, rel, client, owned, remove, root):
             section[NAME] = target_entry
             owned[NAME] = True
         new, empty = _dump(config), not config
-    elif client in ("cursor", "vscode"):
+    elif client in ("cursor", "vscode", "gemini"):
         config = _json(raw)
         container_key = "servers" if client == "vscode" else "mcpServers"
         expected_entries = (
@@ -220,6 +226,56 @@ def _edit(raw, rel, client, owned, remove, root):
             return raw
         else:
             raise ValueError(f"Existing {client} workspace-memory server differs. Not overwritten.")
+        new, empty = _dump(config), not config
+    elif client == "opencode":
+        config = _json(raw)
+        if remove:
+            if not owned.get(NAME):
+                return raw
+            mcp_section = config.get("mcp")
+            servers = mcp_section.get("servers") if isinstance(mcp_section, dict) else None
+            if not isinstance(servers, dict) or NAME not in servers:
+                return raw
+            if servers[NAME] not in OPENCODE_MANAGED_MCPS:
+                raise ValueError("opencode MCP entry changed. Review before uninstall.")
+            del servers[NAME]
+            if not servers and owned.get("servers_container"):
+                del mcp_section["servers"]
+            if not mcp_section and owned.get("mcp_container"):
+                del config["mcp"]
+            if (
+                owned.get("schema")
+                and config.get("$schema") == OPENCODE_SCHEMA
+                and set(config.keys()) == {"$schema"}
+            ):
+                del config["$schema"]
+        else:
+            mcp_section = config.get("mcp")
+            if mcp_section is not None and not isinstance(mcp_section, dict):
+                raise TypeError(f"Invalid mcp in {rel}")
+            if isinstance(mcp_section, dict) and NAME in mcp_section:
+                raise ValueError(
+                    "Existing deprecated mcp.workspace-memory in opencode.json. "
+                    "Migrate to mcp.servers.workspace-memory before setup."
+                )
+            servers = mcp_section.get("servers") if isinstance(mcp_section, dict) else None
+            if servers is not None and not isinstance(servers, dict):
+                raise TypeError(f"Invalid mcp.servers in {rel}")
+            if isinstance(servers, dict) and NAME in servers:
+                if servers[NAME] in OPENCODE_MANAGED_MCPS:
+                    return raw
+                raise ValueError("Existing opencode workspace-memory server differs. Not overwritten.")
+            if "$schema" not in config:
+                config["$schema"] = OPENCODE_SCHEMA
+                owned["schema"] = True
+            if "mcp" not in config:
+                owned["mcp_container"] = True
+            mcp_section = config.setdefault("mcp", {})
+            if "servers" not in mcp_section:
+                owned["servers_container"] = True
+            servers = mcp_section.setdefault("servers", {})
+            servers[NAME] = OPENCODE_MCP
+            owned[NAME] = True
         new, empty = _dump(config), not config
     elif rel.endswith(".toml"):
         if not remove:
@@ -333,8 +389,11 @@ def setup(root, client, remove=False, dry=False):
         for c in FILES:
             if remove:
                 clients.append(c)
-            elif c in ("cursor", "vscode"):
+            elif c in ("cursor", "vscode", "gemini"):
                 if (root / ("." + c)).is_dir():
+                    clients.append(c)
+            elif c == "opencode":
+                if (root / "opencode.json").is_file() or (root / ".opencode").is_dir():
                     clients.append(c)
             elif shutil.which("agy" if c == "antigravity" else c) or (
                 root / (".agents" if c == "antigravity" else "." + c)
@@ -342,7 +401,7 @@ def setup(root, client, remove=False, dry=False):
                 clients.append(c)
         if not clients:
             raise ValueError(
-                "No client detected. Specify setup claude, codex, antigravity, cursor or vscode."
+                "No client detected. Specify setup claude, codex, antigravity, cursor, vscode, gemini or opencode."
             )
     else:
         clients = ["claude", "codex"] if client == "both" else [client]
@@ -426,7 +485,7 @@ def inspect(root):
                     )
                     if status["mcp"]:
                         status["transport"] = "stdio"
-                elif rel == ".cursor/mcp.json":
+                elif rel in (".cursor/mcp.json", ".gemini/settings.json"):
                     entry = _json(raw).get("mcpServers", {}).get(NAME)
                     status["mcp"] = entry in MANAGED_MCPS
                     if status["mcp"]:
@@ -434,6 +493,19 @@ def inspect(root):
                 elif rel == ".vscode/mcp.json":
                     entry = _json(raw).get("servers", {}).get(NAME)
                     status["mcp"] = entry in (dict(MCP, type="stdio"), dict(LEGACY_MCP, type="stdio"))
+                    if status["mcp"]:
+                        status["transport"] = "stdio"
+                elif rel == "opencode.json":
+                    mcp_section = _json(raw).get("mcp", {})
+                    if not isinstance(mcp_section, dict):
+                        raise TypeError("Invalid mcp in opencode.json")
+                    servers = mcp_section.get("servers", {})
+                    if not isinstance(servers, dict):
+                        raise TypeError("Invalid mcp.servers in opencode.json")
+                    entry = servers.get(NAME)
+                    if entry is None and NAME in mcp_section:
+                        entry = mcp_section.get(NAME)
+                    status["mcp"] = entry in OPENCODE_MANAGED_MCPS
                     if status["mcp"]:
                         status["transport"] = "stdio"
                 else:

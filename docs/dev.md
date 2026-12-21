@@ -38,3 +38,12 @@ python -B scripts/selftest_wheel.py dist/check
 - **零强制依赖**：核心存储、MCP 协议、HTTP 传输、Hook 与 CLI 禁止引入非标准库强依赖；Python 3.10 兼容路径（如无 `tomllib` 时的降级解析）必须有测试覆盖。
 - **环境隔离**：新增测试必须隔离 `HOME`、`USERPROFILE`、`CODEX_HOME`、`DSH_RAG_*` 与 `WORKSPACE_MEMORY_*`，并在 Windows 上显式关闭 SQLite 连接以防临时目录清理失败。
 - **安全与隐私**：Hook 默认 Fail-Open；`*.hooks.sqlite3` 禁止持久化原始决策正文、路径、提示词或明文会话 ID；凭证与运行数据绝不入库或提交 Git。
+
+## 发布到官方 MCP Registry
+
+发版打 tag 且确认 PyPI 与 `server.json` 版本一致后，可手动执行：
+
+```sh
+mcp-publisher login github
+mcp-publisher publish
+```

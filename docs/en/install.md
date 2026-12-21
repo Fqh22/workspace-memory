@@ -13,8 +13,10 @@ Run `uvx workspace-memory setup` at the root of a trusted repository. Auto-detec
 | **Claude Code** | `.mcp.json` | `.claude/settings.local.json` | `SessionStart` injects handoff; `PreToolUse` (`Edit`/`Write`/`MultiEdit`) returns up to 3 matching rules |
 | **Codex** | Reuses global loopback HTTP or writes `.codex/config.toml` | `.codex/hooks.json` | `SessionStart` injects handoff; `PreToolUse` (`apply_patch`, up to 20 files) returns up to 3 rules |
 | **Antigravity** | Global `~/.gemini/config/mcp_config.json` or `.agents/mcp_config.json` | `.agents/hooks.json` | `SessionStart` injects handoff; `PreToolUse` queues matches; `PreInvocation` delivers batches of up to 3 on the next turn; `Stop` writes a local pending draft |
-| **Cursor** | `.cursor/mcp.json` (`mcpServers`) | — | Agent calls MCP tools (pair with [SKILL.md](../SKILL.md)) |
-| **VS Code** | `.vscode/mcp.json` (`servers`, `type: "stdio"`) | — | Agent calls MCP tools (pair with [SKILL.md](../SKILL.md)) |
+| **Cursor** | `.cursor/mcp.json` (`mcpServers`) | — | Agent calls MCP tools, Prompts & Resources (pair with [SKILL.md](../../skills/workspace-memory-handoff/SKILL.md)) |
+| **VS Code** | `.vscode/mcp.json` (`servers`, `type: "stdio"`) | — | Agent calls MCP tools, Prompts & Resources (pair with [SKILL.md](../../skills/workspace-memory-handoff/SKILL.md)) |
+| **Gemini CLI** | `.gemini/settings.json` (`mcpServers`) | — | Agent calls MCP tools, Prompts & Resources (pair with [SKILL.md](../../skills/workspace-memory-handoff/SKILL.md)) |
+| **OpenCode** | `opencode.json` (`mcp.servers`, `type: "local"`) | — | Agent calls MCP tools, Prompts & Resources (pair with [SKILL.md](../../skills/workspace-memory-handoff/SKILL.md)) |
 
 Key notes:
 - **Reversible merges**: `setup` checks for conflicts, rejects symlinks *inside* the repository root (while allowing symlinked ancestor directories such as macOS `/var -> /private/var`), preserves manual config sections, and stores ownership receipts in `<data>/integrations/`. Run `uvx workspace-memory uninstall --dry-run` before `uninstall` to remove only managed entries; `HANDOFF.md` and SQLite memory remain.
@@ -83,7 +85,7 @@ To share one registration across multiple projects, merge this entry into `~/.ge
 }
 ```
 
-## Cursor & VS Code
+## Cursor, VS Code, Gemini CLI & OpenCode
 
 ```sh
 uvx workspace-memory setup cursor --dry-run
@@ -91,9 +93,15 @@ uvx workspace-memory setup cursor
 
 uvx workspace-memory setup vscode --dry-run
 uvx workspace-memory setup vscode
+
+uvx workspace-memory setup gemini --dry-run
+uvx workspace-memory setup gemini
+
+uvx workspace-memory setup opencode --dry-run
+uvx workspace-memory setup opencode
 ```
 
-Cursor writes `.cursor/mcp.json` using `mcpServers`; VS Code writes `.vscode/mcp.json` using `servers` with `"type": "stdio"`. Both are reversible with `uvx workspace-memory uninstall cursor` or `uninstall vscode`.
+Cursor and Gemini CLI use `mcpServers`, VS Code uses `servers` with `"type": "stdio"`, and OpenCode uses `mcp.servers` with `"type": "local"` and a `command` array. All four are reversible with `uvx workspace-memory uninstall <client>`. For one-click install badges and configs for Claude Desktop, Windsurf, Cline/Roo Code, and Zed, see [clients.md](clients.md).
 
 ## 2. Shared Local HTTP Server
 

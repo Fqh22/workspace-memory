@@ -19,6 +19,7 @@ PYTHON_SCRIPTS = (
     "scripts/check_imports.py",
     "scripts/selftest_defaults.py",
     "scripts/selftest_mainstream.py",
+    "scripts/selftest_ecosystem.py",
     "scripts/selftest_contracts.py",
     "scripts/selftest_session_source.py",
     "scripts/selftest_session_markdown.py",

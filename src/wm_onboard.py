@@ -46,7 +46,10 @@ def register(sub):
     for cmd in ("setup", "uninstall"):
         parser = sub.add_parser(cmd, help=f"{cmd} project-local MCP and event hooks")
         parser.add_argument(
-            "client", choices=["auto", "claude", "codex", "antigravity", "cursor", "vscode", "both"], nargs="?", default="auto"
+            "client",
+            choices=["auto", "claude", "codex", "antigravity", "cursor", "vscode", "gemini", "opencode", "both"],
+            nargs="?",
+            default="auto",
         )
         parser.add_argument("--dry-run", action="store_true")
 
@@ -254,7 +257,7 @@ def report(store=None):
         checks = config[client]
         if client == "antigravity":
             events = (*wm_hooks.EVENTS, "PreInvocation", "Stop")
-        elif client in ("cursor", "vscode"):
+        elif client in ("cursor", "vscode", "gemini", "opencode"):
             events = ()
         else:
             events = wm_hooks.EVENTS

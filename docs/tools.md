@@ -99,3 +99,16 @@ uvx workspace-memory pages --project my-project --query "部署前要验证什�
 ```
 
 变更记录导入支持先预览再落库：`uvx workspace-memory ingest --project my-project --dry-run`。
+
+## MCP Prompts 与 Resources
+
+stdio 与 Streamable HTTP 均已声明标准 MCP `prompts` 与 `resources` 能力，方便无原生 Hook 的客户端直接触发交接与挂载上下文：
+
+- **Prompts**（`prompts/list`、`prompts/get`）：
+  - `resume`（可选参数：`project`、`budget_tokens`）：自动附带实时 `handoff_pack`，提醒核对 Git 新鲜度并继续 `next`。
+  - `handoff`（可选参数：`project`、`actor`）：自动带入 `expected_revision`，引导安全调用 `checkpoint_put` 并处理版本冲突。
+  - `remember-rule`（可选参数：`project`、`path`、`topic`）：引导调用 `remember` 沉淀绑定路径的持久决策或踩坑。
+- **Resources**（`resources/list`、`resources/templates/list`、`resources/read`）：
+  - `workspace-memory://projects/{project}/handoff`：已发布的 `HANDOFF.md` 正文。
+  - `workspace-memory://projects/{project}/pack`：含 Git 新鲜度与在途声明的分层上下文包。
+  - `workspace-memory://projects/{project}/decisions`：生效中的路径绑定决策与踩坑列表。

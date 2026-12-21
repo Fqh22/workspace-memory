@@ -423,3 +423,83 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+PROMPTS: list[dict[str, Any]] = [
+    {
+        "name": "resume",
+        "description": "Resume work from the current workspace handoff, verify Git freshness, and list active claims.",
+        "arguments": [
+            {
+                "name": "project",
+                "description": "Project name (defaults to the current stdio repository).",
+                "required": False,
+            },
+            {
+                "name": "budget_tokens",
+                "description": "Approximate token budget for the handoff pack (default 3000).",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "name": "handoff",
+        "description": "Publish a verified checkpoint to HANDOFF.md before switching agents or ending the session.",
+        "arguments": [
+            {
+                "name": "project",
+                "description": "Project name (defaults to the current stdio repository).",
+                "required": False,
+            },
+            {
+                "name": "actor",
+                "description": "Agent identifier recorded in the snapshot (e.g. claude, codex, cursor).",
+                "required": False,
+            },
+        ],
+    },
+    {
+        "name": "remember-rule",
+        "description": "Save a durable path-scoped decision or pitfall so future edits automatically surface it.",
+        "arguments": [
+            {
+                "name": "project",
+                "description": "Project name (defaults to the current stdio repository).",
+                "required": False,
+            },
+            {
+                "name": "path",
+                "description": "Relative file path or glob pattern to bind (e.g. src/pay*.py).",
+                "required": False,
+            },
+            {
+                "name": "topic",
+                "description": "Short topic or constraint to capture.",
+                "required": False,
+            },
+        ],
+    },
+]
+
+RESOURCE_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "uriTemplate": "workspace-memory://projects/{project}/handoff",
+        "name": "project-handoff",
+        "title": "Project HANDOFF.md",
+        "description": "Published HANDOFF.md markdown for a project.",
+        "mimeType": "text/markdown",
+    },
+    {
+        "uriTemplate": "workspace-memory://projects/{project}/pack",
+        "name": "project-pack",
+        "title": "Project Context Pack",
+        "description": "Layered context pack with Git freshness status, active claims, and expected_revision.",
+        "mimeType": "text/markdown",
+    },
+    {
+        "uriTemplate": "workspace-memory://projects/{project}/decisions",
+        "name": "project-decisions",
+        "title": "Project Decisions & Pitfalls",
+        "description": "Active path-scoped decisions and pitfalls for a project.",
+        "mimeType": "text/markdown",
+    },
+]

@@ -1,0 +1,22 @@
+name: Feature Request
+description: Propose an improvement that fits Workspace Memory's local-first, zero-dependency scope.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: Remember our non-goals in docs/en/roadmap.md (zero mandatory runtime dependencies, no background LLM rewriting, fail-open hooks).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)

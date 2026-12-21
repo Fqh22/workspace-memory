@@ -24,6 +24,8 @@ import projects as projects_mod
 import transport_http
 from mcp_schemas import (
     DEFAULT_PROTOCOL,
+    PROMPTS,
+    RESOURCE_TEMPLATES,
     SERVER_INSTRUCTIONS,
     SERVER_NAME,
     SERVER_VERSION,
@@ -139,6 +141,12 @@ HANDLERS = mcp_tools.make_handlers(
     log_fn=log,
 )
 
+PROTOCOL_HANDLERS = mcp_tools.make_protocol_handlers(
+    get_store=lambda: store,
+    get_runtime=_runtime_info,
+    handlers=HANDLERS,
+)
+
 # 兼容既有测试/脚本直接从 server 导入 tool_* 函数
 tool_recall = HANDLERS["recall"]
 tool_pages_search = HANDLERS["pages_search"]
@@ -180,7 +188,11 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
             "id": rid,
             "result": {
                 "protocolVersion": client_version,
-                "capabilities": {"tools": {"listChanged": False}},
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "prompts": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                },
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (SERVER_INSTRUCTIONS if ACTIVE_TOOL_PROFILE != "lite" else
                                  "Start with handoff_pack. Use checkpoint_put with expected_revision to save progress. "
@@ -196,6 +208,39 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
 
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": _visible_tools()}}
+
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": PROMPTS}}
+
+    if method == "prompts/get":
+        zh = envcfg.lang() == "zh"
+        name = params.get("name") or ""
+        try:
+            res = PROTOCOL_HANDLERS["prompts_get"](name, params.get("arguments") or {})
+        except KeyError:
+            msg = f"未知提示词: {name}" if zh else f"Unknown prompt: {name}"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": msg}}
+        return {"jsonrpc": "2.0", "id": rid, "result": res}
+
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": rid, "result": {"resources": PROTOCOL_HANDLERS["resources_list"]()}}
+
+    if method == "resources/templates/list":
+        return {"jsonrpc": "2.0", "id": rid, "result": {"resourceTemplates": RESOURCE_TEMPLATES}}
+
+    if method == "resources/read":
+        zh = envcfg.lang() == "zh"
+        uri = params.get("uri")
+        if not uri or not isinstance(uri, str):
+            msg = "缺少有效的 uri 参数" if zh else "Missing or invalid uri parameter"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": msg}}
+        try:
+            res = PROTOCOL_HANDLERS["resources_read"](uri)
+        except ValueError as exc:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": str(exc)}}
+        except LookupError as exc:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32002, "message": str(exc)}}
+        return {"jsonrpc": "2.0", "id": rid, "result": res}
 
     if method == "tools/call":
         zh = envcfg.lang() == "zh"

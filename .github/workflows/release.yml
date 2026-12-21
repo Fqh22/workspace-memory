@@ -28,11 +28,13 @@ jobs:
           cd "$RUNNER_TEMP"
           test "$(workspace-memory --version)" = "workspace-memory $VERSION"
           workspace-memory demo
-          printf '%s\n%s\n' \
+          printf '%s\n%s\n%s\n%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"prompts/list"}' \
+            '{"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}' \
             | workspace-memory \
-            | python -c 'import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert lines[0]["result"]["serverInfo"]["name"]=="workspace-memory"; tools=lines[1]["result"]["tools"]; assert len(tools)==13 and all("annotations" in t for t in tools), len(tools)'
+            | python -c 'import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert lines[0]["result"]["serverInfo"]["name"]=="workspace-memory"; tools=lines[1]["result"]["tools"]; assert len(tools)==13 and all("annotations" in t for t in tools), len(tools); prompts=lines[2]["result"]["prompts"]; assert len(prompts)==3, len(prompts); rtpls=lines[3]["result"]["resourceTemplates"]; assert len(rtpls)==3, len(rtpls)'
       - uses: actions/upload-artifact@v4
         with:
           name: distributions

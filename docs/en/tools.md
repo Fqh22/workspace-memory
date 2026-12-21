@@ -69,3 +69,16 @@ uvx workspace-memory pages --project my-project --dir path/to/docs
 uvx workspace-memory pages --project my-project --limit 20
 uvx workspace-memory pages --project my-project --query "what to verify before release"
 ```
+
+## MCP Prompts & Resources
+
+Both stdio and Streamable HTTP expose standard MCP `prompts` and `resources` capabilities so hookless clients can trigger handoff workflows natively:
+
+- **Prompts** (`prompts/list`, `prompts/get`):
+  - `resume` (optional args: `project`, `budget_tokens`) — injects the live `handoff_pack` when resolvable, instructs freshness verification, and asks the agent to continue from `next`.
+  - `handoff` (optional args: `project`, `actor`) — embeds the detected `expected_revision` and guides a safe `checkpoint_put` with conflict preservation.
+  - `remember-rule` (optional args: `project`, `path`, `topic`) — guides saving a durable path-scoped decision or pitfall via `remember`.
+- **Resources** (`resources/list`, `resources/templates/list`, `resources/read`):
+  - `workspace-memory://projects/{project}/handoff` — published `HANDOFF.md` markdown.
+  - `workspace-memory://projects/{project}/pack` — layered context pack with Git freshness status and active claims.
+  - `workspace-memory://projects/{project}/decisions` — active path-scoped decisions and pitfalls.

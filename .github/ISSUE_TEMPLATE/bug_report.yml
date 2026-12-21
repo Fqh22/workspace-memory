@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a bug in Workspace Memory CLI, MCP server, hooks, or client setup.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. **Do not include API keys, tokens, private paths, or confidential `HANDOFF.md` contents.**
+  - type: input
+    id: version
+    attributes:
+      label: Workspace Memory version
+      placeholder: "e.g. 1.3.0 (from `uvx workspace-memory --version`)"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, Python version, and client
+      placeholder: "e.g. macOS 15, Python 3.12, Cursor 0.50 / Claude Code / Codex"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or client events that trigger the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `uvx workspace-memory doctor --plain` (optional, redacted)
+      render: text

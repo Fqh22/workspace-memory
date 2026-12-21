@@ -13,8 +13,10 @@
 | **Claude Code** | 项目 `.mcp.json` | `.claude/settings.local.json` | `SessionStart` 注入交接；`PreToolUse`（`Edit`/`Write`/`MultiEdit` 的 `file_path`）当场返回最多 3 条匹配规则 |
 | **Codex** | 自动复用全局回环 HTTP，否则写项目 `.codex/config.toml` | `.codex/hooks.json` | `SessionStart` 注入交接；`PreToolUse`（`apply_patch` 中的文件头，最多 20 个）当场返回最多 3 条匹配规则 |
 | **Antigravity** | 全局 `~/.gemini/config/mcp_config.json` 或项目 `.agents/mcp_config.json` | `.agents/hooks.json` | `SessionStart` 注入交接；`PreToolUse` 排队，`PreInvocation` 在**下一轮模型调用**分批提醒（每批最多 3 条）；`Stop` 本地生成待审草稿 |
-| **Cursor** | `.cursor/mcp.json`（`mcpServers`） | — | Agent 主动调用 MCP 工具（可配合 [SKILL.md](SKILL.md)） |
-| **VS Code** | `.vscode/mcp.json`（`servers` + `type: "stdio"`） | — | Agent 主动调用 MCP 工具（可配合 [SKILL.md](SKILL.md)） |
+| **Cursor** | `.cursor/mcp.json`（`mcpServers`） | — | Agent 调用 MCP 工具、Prompts 与 Resources（可配合 [SKILL.md](../skills/workspace-memory-handoff/SKILL.md)） |
+| **VS Code** | `.vscode/mcp.json`（`servers` + `type: "stdio"`） | — | Agent 调用 MCP 工具、Prompts 与 Resources（可配合 [SKILL.md](../skills/workspace-memory-handoff/SKILL.md)） |
+| **Gemini CLI** | `.gemini/settings.json`（`mcpServers`） | — | Agent 调用 MCP 工具、Prompts 与 Resources（可配合 [SKILL.md](../skills/workspace-memory-handoff/SKILL.md)） |
+| **OpenCode** | `opencode.json`（`mcp.servers` + `type: "local"`） | — | Agent 调用 MCP 工具、Prompts 与 Resources（可配合 [SKILL.md](../skills/workspace-memory-handoff/SKILL.md)） |
 
 使用要点：
 - **安全合并与可逆卸载**：安装器会预检冲突、拒绝仓库内的符号链接（同时兼容 macOS/Linux 上仓库祖先目录为软链的路径）、保留用户手工修改的配置段；安装归属记录保存在数据目录 `integrations/`。执行 `uvx workspace-memory uninstall --dry-run` 预览后再 `uninstall`，只移除本工具新增的托管段，保留 `HANDOFF.md`、SQLite 记忆库与其他工具配置。
@@ -102,7 +104,7 @@ uvx workspace-memory doctor --plain
 
 ## 2. 通用 MCP 客户端与本机共享 HTTP（推荐多客户端共用）
 
-Cursor、Windsurf、Cline、OpenCode、Grok Build 等任意支持 Streamable HTTP 或 stdio 的标准 MCP 客户端，均可接入共享同一份 `HANDOFF.md` 与 SQLite 数据库。标准 MCP 客户端不会自动注入 Hook，需要主动调用工具或配合 [SKILL.md](SKILL.md)。
+Cursor、VS Code、Gemini CLI、OpenCode、Windsurf、Cline、Zed、Claude Desktop 等任意支持 Streamable HTTP 或 stdio 的标准 MCP 客户端，均可接入共享同一份 `HANDOFF.md` 与 SQLite 数据库。无原生 Hook 客户端可通过内置 MCP Prompts/Resources 与 [SKILL.md](../skills/workspace-memory-handoff/SKILL.md) 完成交接；一键安装徽章与配置模板见[客户端兼容指南](clients.md)。
 
 ```sh
 # 方式 A：通过 uvx 启动常驻本机 HTTP MCP（纯 Python 标准库，零第三方依赖）
