@@ -19,7 +19,7 @@ uvx workspace-memory demo
 
 演示在临时仓库中模拟客户端事件，运行真实的 MCP 服务和 Hook，无需模型密钥，不改当前项目。给 MCP 客户端配置的启动命令是 `uvx workspace-memory`，手动执行时会等待标准输入里的 JSON-RPC 请求。
 
-![20 秒演示，Codex 交接给 Antigravity，重复编辑保持安静，代码变化后提醒复核](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.3.0/docs/demo.gif)
+![20 秒演示，Codex 交接给 Antigravity，重复编辑保持安静，代码变化后提醒复核](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
 
 ## 三种做法怎么选
 
@@ -47,6 +47,11 @@ uvx workspace-memory demo
 | 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | Claude Desktop、Windsurf、Cline/Roo Code、Zed 等，详见[客户端兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md) |
 
 无 Hook 客户端会自动暴露内置 MCP **Prompts**（`resume`、`handoff`、`remember-rule`）和 **Resources**（`workspace-memory://projects/{project}/handoff`、`.../pack`、`.../decisions`）。可通过 `npx skills add Fqh22/workspace-memory` 安装标准 Agent Skill。
+
+**日常三步闭环**
+1. **开场**：有 Hook 客户端在 `SessionStart` 自动注入交接包；无 Hook 客户端调用 Prompt `resume`（或挂载 `workspace-memory://projects/{project}/pack`）。
+2. **改动**：编辑命中路径规则时自动弹出最多 3 条去重提醒（也可手动调 `recall(path=...)` 或用 `remember` 沉淀新防坑）。
+3. **交接 / 收尾**：用 `checkpoint_put`（或 Prompt `handoff`）带 `expected_revision` 发布已验证进度，保留他人成果。
 
 同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 19 工具（含 DSH 工具）可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。DeepSeek Harness 用户可查看[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)和[可选面板](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md)。
 
@@ -92,6 +97,7 @@ uvx workspace-memory resume --path src/pay.py
 - **从 1.2 升级**。stdio 下 `recall` 默认检索当前项目。HTTP 需指定项目，跨项目检索要显式设置 `all_projects=true`。单个 `*` 只匹配一级路径，跨目录请用 `**`，详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)。
 - **仅在本地保留 `HANDOFF.md` / 切换中文输出**。执行 `uvx workspace-memory init --git-exclude` 可将 `HANDOFF.md` 幂等写入 `.git/info/exclude`，不污染 `.gitignore`。看板与新鲜度默认英文输出，设 `WORKSPACE_MEMORY_LANG=zh` 切换中文（兼容旧版 `<!-- dsh-rag: ... -->` 中文看板）。
 - **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/` 下。交接卡和项目配置留在仓库里，分享前请审阅。默认关闭向量，零外部向量请求；如需可选语义检索，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai` 开启，详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)）。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。
+- **纯关键词+路径 vs 混合向量怎么选**。默认 `EMBED=off` 走本地 SQLite FTS5 + 确定性路径匹配（纯离线、精确命中、无关查询干净返回空）。可选 `EMBED=openai` 会把 OpenAI 兼容向量与 FTS5 经 `RRF`（`k=60`）融合，适合自然语言换说法搜 `recall` / `pages_search`，Hook 与纯 `path=`/`ids=` 召回两端完全一致。完整对比见[设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md#检索模式对比纯关键词路径默认-offvs-混合向量可选-openai)。
 - **撤销项目接入**。先执行 `uvx workspace-memory uninstall --dry-run`，确认后运行 `uvx workspace-memory uninstall`。这会保留交接卡和历史记忆。一个数据目录可能包含多个项目，删除数据前请阅读[备份与清理指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md)。
 
 ## 文档导航

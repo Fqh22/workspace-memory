@@ -19,7 +19,7 @@ uvx workspace-memory demo
 
 The demo simulates client events and runs the actual MCP server and hooks. It needs no model key and leaves your repository alone. For an MCP client, use `uvx workspace-memory`. The bare command waits for JSON-RPC on stdin.
 
-![20-second demo of Codex handing off a retry fix to Antigravity, a repeated edit staying quiet and a later code change triggering a freshness warning](https://raw.githubusercontent.com/Fqh22/workspace-memory/v1.3.0/docs/demo.gif)
+![20-second demo of Codex handing off a retry fix to Antigravity, a repeated edit staying quiet and a later code change triggering a freshness warning](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
 
 ## How it compares
 
@@ -47,6 +47,11 @@ Run one setup command at the root of a trusted repository. Append `--dry-run` to
 | Other MCP clients | `uvx workspace-memory` over stdio | Claude Desktop, Windsurf, Cline/Roo Code, Zed, or any stdio/HTTP client. See the [client guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/clients.md) |
 
 Hookless clients automatically get built-in MCP **Prompts** (`resume`, `handoff`, `remember-rule`) and **Resources** (`workspace-memory://projects/{project}/handoff`, `.../pack`, `.../decisions`). Install the standard Agent Skill with `npx skills add Fqh22/workspace-memory`.
+
+**Daily workflow**
+1. **Start**: Hooked clients inject `handoff_pack` on `SessionStart`; hookless clients run the MCP prompt `resume` (or attach `workspace-memory://projects/{project}/pack`).
+2. **Edit**: Matching file edits surface up to 3 deduplicated rules via hooks (or query `recall(path=...)` / save new gotchas with `remember`).
+3. **Switch / wrap up**: Publish verified progress with `checkpoint_put` (or MCP prompt `handoff`), preserving peer items and passing `expected_revision`.
 
 `setup both` connects Codex and Claude Code. Managed MCP servers default to the clean 13-tool `core` profile (with MCP `annotations`). Use `uvx workspace-memory --lite` for 5 tools or `WORKSPACE_MEMORY_TOOL_PROFILE=full` for all 19 including DSH tools. For DeepSeek Harness, see the [installation guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md) and [optional panel](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md).
 
@@ -92,6 +97,7 @@ If two registrations match the managed stdio command, hooks keep working. Previe
 - **Upgrading from 1.2?** `recall` defaults to the current stdio project. HTTP callers must name the project or explicitly set `all_projects=true`. A single `*` now stays within one path component. Use `**` for nested directories. See [examples](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/tools.md).
 - **Keeping `HANDOFF.md` local?** Pass `--git-exclude` to `uvx workspace-memory init` to add `HANDOFF.md` to `.git/info/exclude` without touching `.gitignore`. Set `WORKSPACE_MEMORY_LANG=zh` for Chinese cards and freshness output (default is English).
 - **What stays local?** The installed CLI keeps memory, hook state and setup receipts under `~/.workspace-memory/` by default. Project cards and client configuration live in the repository. Vectors are off by default, with zero external embedding requests. For optional semantic recall, only OpenAI-compatible `/embeddings` endpoints are supported (enable with `WORKSPACE_MEMORY_EMBED=openai`; see [install guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md)). A client can send returned context to its model provider. The optional `last_pack.txt` debug copy requires `WORKSPACE_MEMORY_SAVE_LAST_PACK=1` (or legacy `DSH_RAG_SAVE_LAST_PACK=1`) in the installed server.
+- **Keyword + path vs. hybrid vectors?** Default `EMBED=off` uses local SQLite FTS5 + deterministic path matching (offline, exact, clean empty results on unrelated queries). Optional `EMBED=openai` fuses OpenAI-compatible embeddings with FTS5 via RRF (`k=60`) to handle paraphrased `recall` / `pages_search` queries, while hooks and `path=`/`ids=` lookups remain identical. See the [full comparison](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/design.md#retrieval-modes-local-keyword--path-off-vs-hybrid-vector-openai).
 - **Leaving a project?** Preview `uvx workspace-memory uninstall --dry-run`, then run `uvx workspace-memory uninstall` to remove managed integration entries. Your handoff and memory remain. One data directory may serve several projects. Review [backup and cleanup](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/ops.md) before deleting data.
 
 ## Documentation

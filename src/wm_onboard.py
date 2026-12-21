@@ -326,7 +326,7 @@ def report(store=None):
         if len(set(identities.values())) > 1:
             warnings.append("HTTP clients point to different stores. Check global MCP configuration.")
         if local_id and any(sid != local_id for sid in identities.values()):
-            warnings.append("CLI and HTTP use different stores. Check DSH_RAG_DB and the server project root before saving.")
+            warnings.append("CLI and HTTP use different stores. Check WORKSPACE_MEMORY_DB / DSH_RAG_DB and the server project root before saving.")
     if local_id:
         identities["cli"] = local_id
         lines.append("Verified stores: " + ", ".join(f"{c}={sid[:8]}" for c, sid in identities.items()))

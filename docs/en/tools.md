@@ -28,6 +28,11 @@ All 19 tool definitions ship with concise English descriptions and MCP `2025-06-
 - **Rebinding paths**: Re-call `remember` with the same `project`, `kind`, `title`, and `content`, plus `replace_paths=true` and the complete new `paths` list (1–12 entries). CLI uses `--replace-paths` with repeated `--path`.
 - **Freshness boundary**: Git parsing uses `git status --porcelain=v1 -z -uall` (handles spaces, renames, and non-ASCII paths). Snapshots hash up to 25 dirty files; larger dirty trees explicitly report `unknown` instead of a false green status.
 
+### Keyword + Path (`off`) vs. Hybrid Vector (`openai`)
+
+- **Default (`EMBED=off`)**: `recall` runs local SQLite FTS5 (CJK bigrams + ASCII tokens) plus deterministic path/ID matching—zero network calls, clean empty results on unrelated queries, and identical Hook behavior.
+- **Optional (`EMBED=openai`)**: Adds OpenAI-compatible `/embeddings` cosine search fused via `RRF` (`k=60`) with FTS5 and path scoring. Helps paraphrased `recall(query=...)` and `pages_search`, at the cost of endpoint RTT, data egress (unless using loopback Ollama/vLLM), and occasional weak top-1 matches on unrelated queries. Hooks and `path=`/`ids=` lookups never depend on vectors. See [design.md](design.md#retrieval-modes-local-keyword--path-off-vs-hybrid-vector-openai) for the full trade-off table.
+
 ### Revision Checks & Publication Status
 
 `expected_revision` is the SHA-256 hex digest of `HANDOFF.md` bytes (pass `missing` on first publish).

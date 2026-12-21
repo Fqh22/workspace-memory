@@ -23,15 +23,17 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import envcfg
+
 CHUNK_CHARS = 400
 CHUNK_OVERLAP = 80
 INDEX_SUMMARY_CHARS = 160
 
 # 保质期分档：越容易变化的越短。
 TTL_TIERS = (
-    (14, ("价格", "报价", "多少钱", "计费", "收费", "资费", "优惠", "涨价", "降价")),
-    (30, ("版本", "发布", "更新", "新版", "刚出", "上线", "弃用", "deprecated", "迁移")),
-    (180, ("政策", "法规", "条例", "规定", "标准")),
+    (14, ("价格", "报价", "多少钱", "计费", "收费", "资费", "优惠", "涨价", "降价", "price", "pricing", "billing")),
+    (30, ("版本", "发布", "更新", "新版", "刚出", "上线", "弃用", "deprecated", "迁移", "release", "version", "migration")),
+    (180, ("政策", "法规", "条例", "规定", "标准", "policy", "regulation", "standard")),
 )
 DEFAULT_TTL_DAYS = 180
 
@@ -284,13 +286,17 @@ def index_list(conn: sqlite3.Connection, project: str | None = None,
     return out
 
 
-def render_index(rows: list[dict], mark: str = "（可能过时）") -> str:
+def render_index(rows: list[dict], mark: str | None = None) -> str:
     if not rows:
         return ""
+    zh = envcfg.lang() == "zh"
+    if mark is None:
+        mark = "（可能过时）" if zh else " (may be stale)"
+    sep = "：" if zh else ": "
     lines = []
     for r in rows:
         flag = mark if r["stale"] else ""
-        lines.append(f"- {r['title']}{flag}：{r['summary'][:80]}")
+        lines.append(f"- {r['title']}{flag}{sep}{r['summary'][:80]}")
     return "\n".join(lines)
 
 

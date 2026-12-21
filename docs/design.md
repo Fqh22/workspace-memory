@@ -43,4 +43,22 @@
 | `handoff_snapshots` | 已发布版本（`project + revision`）对应的 Git/文件现场指纹快照 |
 | `work_claims` | 多 Agent 在途模块声明与 TTL |
 
+## 检索模式对比：纯关键词+路径（默认 `off`）vs 混合向量（可选 `openai`）
+
+Workspace Memory 默认关闭向量（`WORKSPACE_MEMORY_EMBED=off`），可选语义向量仅支持 OpenAI 兼容 `/embeddings`（`WORKSPACE_MEMORY_EMBED=openai`）。
+
+| 对比维度 | 纯关键词 + 路径（`EMBED=off`，默认） | 混合向量 + 关键词 + 路径（`EMBED=openai`，可选） |
+| --- | --- | --- |
+| **检索机制** | SQLite FTS5（`tokenize_zh`：中文 bigram + 英文/符号分词，BM25）+ 确定性精确/通配路径打分 | SQLite FTS5 + OpenAI 兼容 `/embeddings` 余弦相似度，经倒数排名融合（`RRF`，`k=60`）+ 确定性路径打分 + 类型降权（`changelog`/`session`） |
+| **Hook 与 `handoff_pack`** | 完全一致：只读 `HANDOFF.md` 与确定性路径/通配规则（精确文件 > 通配/目录） | 完全一致：Hook 与 `handoff_pack` 从不调用向量接口 |
+| **专有名词、函数名、文件名、错误码** | 毫秒级、精确、可复现 | 同样由 FTS5 分支保障命中 |
+| **改说法 / 同义词 `recall(query=...)` 与 `pages_search`** | 若查询词与原文无重叠 token（例如存储“重试必须复用幂等键”，检索“防止重复扣款”），可能漏召回 | 可跨同义词和不同表述召回语义相近记录 |
+| **无关 / 不可答问题** | 无词面重叠时干净返回空结果 | 余弦相似度总能找出“最接近”的向量，易硬凑弱相关 top-1，依赖项目隔离与人工判断 |
+| **联网、隐私、延迟与费用** | 零外部请求、零额外延迟与费用、纯离线 | 写入与查询文本会发往配置的 `/embeddings` 地址（本机回环 Ollama/vLLM 可免 Key）；增加网络 RTT，失败自动降级回 FTS5 |
+| **维护成本与加速依赖** | 零维护 | 向量按模型标签隔离（`openai/<model>` 或 `openai/<model>@<dim>`）；换模型或改维度须跑 `scripts/reembed.py`（补算历史离线记录用 `scripts/backfill_vectors.py`）。可选 `pip install workspace-memory[vectors]`（`numpy`）加速余弦计算，未装自动回退纯标准库 `array`/`math` |
+
+**怎么选**：
+- **默认保持 `off`**：覆盖绝大多数日常代码交接、路径防坑提醒、精确符号/报错检索以及离线/隐私敏感仓库。
+- **按需开启 `openai`**（注重隐私可接本机 Ollama/vLLM 回环地址）：仅当沉淀了大量跨会话笔记、经常用自然语言换说法搜 `recall(query=...)` 或 `pages_search` 时再启用。
+
 上下文包段序与预算裁剪见 [上下文包格式](pack-format.md)。

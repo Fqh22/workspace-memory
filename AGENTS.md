@@ -1,7 +1,10 @@
-# Workspace Memory 贡献约定
+# Workspace Memory Contributor Guide
 
-- 从 [README](README.md) 了解入口。接手前用 `git status -sb` 检查分支和工作树，保留已有改动。[HANDOFF.md](HANDOFF.md) 记录当前交接状态与仍待验证的事项。
-- 测试使用临时数据库、项目根和交接导出目录。按 [开发指南](docs/dev.md) 隔离归档状态，保持向量后端关闭（默认 `off`；可选仅支持 OpenAI 兼容 `/embeddings`），避免连接生产数据库或改动正在运行的客户端配置。
-- 最小检查为 `python -B scripts/selftest_projects.py`。完整离线矩阵用 `python -B scripts/run_selftests.py --plugin`。Windows 控制台可设置 `PYTHONIOENCODING=utf-8`。
-- 发布交接正文前，审阅项目路径、会话指针和数据披露范围，保留已有手工看板。
-- 环境变量优先使用 `WORKSPACE_MEMORY_*`；旧名 `DSH_RAG_*` 继续有效。
+- Start with [README.md](README.md) and [HANDOFF.md](HANDOFF.md). Run `git status -sb` before making edits and preserve existing uncommitted changes.
+- Keep core runtime modules pure Python 3.10+ standard library (zero mandatory runtime dependencies), and preserve import boundaries checked by `scripts/check_imports.py`.
+- All tests must isolate `HOME`, `USERPROFILE`, `CODEX_HOME`, `WORKSPACE_MEMORY_*`, and `DSH_RAG_*`, keep `WORKSPACE_MEMORY_EMBED=off`, and close SQLite handles explicitly on Windows. Never touch production databases or running client configs.
+- Fast targeted check: `python -B scripts/selftest_projects.py`.
+- Full offline CI matrix: `python -B scripts/run_selftests.py --plugin` (set `PYTHONIOENCODING=utf-8` on Windows consoles).
+- Distribution acceptance check: `uv build --out-dir dist/check && python -B scripts/selftest_wheel.py dist/check`.
+- Prefer `WORKSPACE_MEMORY_*` environment variables (legacy `DSH_RAG_*` aliases remain supported). Default output language is `en`; keep `WORKSPACE_MEMORY_LANG=zh` working.
+- Review paths, session pointers, and disclosure scope before committing or publishing handoff content; never commit secrets, tokens, `.db` files, or private `HANDOFF.md` contents.

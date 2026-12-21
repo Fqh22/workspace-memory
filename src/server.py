@@ -363,11 +363,11 @@ def _warn_missing_vectors() -> None:
         miss = store.missing_vectors(embed_mod.MODEL_NAME)  # type: ignore[union-attr]
         if miss:
             log(
-                f"警告：{len(miss)} 条生效记忆没有 {embed_mod.MODEL_NAME} 的向量，"
-                "语义检索会漏召回；修复：.venv/Scripts/python.exe scripts/backfill_vectors.py"
+                f"warning: {len(miss)} active memory record(s) are missing vectors for {embed_mod.MODEL_NAME}; "
+                "semantic recall may miss them. Run: python scripts/backfill_vectors.py"
             )
     except Exception:  # noqa: BLE001
-        log("缺向量自检失败:\n" + traceback.format_exc())
+        log("missing-vector check failed:\n" + traceback.format_exc())
 
 
 _http_addr = transport_http.parse_http_addr
@@ -380,7 +380,7 @@ def main() -> None:
     try:
         store = Store()
     except Exception as exc:
-        log(f"Store 初始化失败: {exc}")
+        log(f"Store initialization failed: {exc}")
         raise
     log(f"ready, db={DB_PATH}")
     _warn_missing_vectors()
@@ -395,19 +395,19 @@ def main() -> None:
         try:
             port = int(port_s)
         except ValueError:
-            log(f"非法 --http 地址：{addr}（示例：--http 127.0.0.1:8765）")
+            log(f"Invalid --http address: {addr} (example: --http 127.0.0.1:8765)")
             raise SystemExit(2)
         host = host or "127.0.0.1"
         if host not in ("127.0.0.1", "localhost", "::1"):
             if envcfg.get("TOKEN"):
                 log(
-                    f"警告：HTTP 绑定到非回环地址 {host}（已设置 HTTP 令牌）。"
-                    "跨机器访问仍建议用带 TLS 的反向代理，上游 Host 保持回环地址。"
+                    f"warning: HTTP bound to non-loopback address {host} (Bearer token configured). "
+                    "Prefer a TLS reverse proxy with a loopback upstream Host for remote access."
                 )
             else:
                 log(
-                    f"警告：HTTP 绑定到非回环地址 {host}，且未设置 HTTP 令牌。"
-                    "非回环 Host 会被拒绝；跨机器访问请改回环绑定，或设置令牌并套反向代理。"
+                    f"warning: HTTP bound to non-loopback address {host} without a Bearer token. "
+                    "Non-loopback Host headers will be rejected; bind loopback or set WORKSPACE_MEMORY_TOKEN behind TLS."
                 )
         serve_http(host, port)
         return
@@ -421,7 +421,7 @@ def main() -> None:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
-            log(f"非法 JSON: {line[:200]}")
+            log(f"Invalid JSON: {line[:200]}")
             continue
         try:
             if isinstance(req, list):

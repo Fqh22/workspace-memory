@@ -3,7 +3,7 @@ name: publish
 # 打 tag 时把 plugin/ 发到 npm。
 #
 # 认证走 **Trusted Publishing（OIDC）**，不再需要 NPM_TOKEN：
-#   npm 包设置里配好 trusted publisher（GitHub Actions / Fqh22/dsh-rag / publish.yml）
+#   npm 包设置里配好 trusted publisher（GitHub Actions / Fqh22/workspace-memory / publish.yml）
 #   之后，这里只需要 id-token: write，npm 会用 OIDC 换一次性凭证。
 # 备用：如果 OIDC 没配，可以临时加回 NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}。
 on:
@@ -19,9 +19,9 @@ jobs:
   npm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # npm 11.5+ 才支持 trusted publishing，node 24 自带
           node-version: "24"

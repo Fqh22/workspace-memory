@@ -24,6 +24,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import envcfg
+
+
+def _t(en: str, zh: str) -> str:
+    return zh if envcfg.lang() == "zh" else en
+
 DEFAULT_POLICY: dict[str, Any] = {
     "session_days": 30,     # 项目已有 checkpoint 时，session 摘要的保留天数
     "hard_days": 90,        # 不管有没有 checkpoint，超过这个天数都归档
@@ -93,30 +99,41 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
     for r in repo.scan(kinds=["session"], status="active"):
         age = _age_days(r.created_at) or 0
         if age >= policy["hard_days"]:
-            add(r, "session-old", f"{age:.0f} 天前的会话摘要")
+            add(r, "session-old", _t(f"session summary older than {age:.0f} day(s)", f"{age:.0f} 天前的会话摘要"))
         elif age >= policy["session_days"] and r.namespace in cp_projects:
-            add(r, "session-stale", f"{age:.0f} 天前，且项目已有 checkpoint")
+            add(r, "session-stale", _t(
+                f"{age:.0f} day(s) old, project already has an active checkpoint",
+                f"{age:.0f} 天前，且项目已有 checkpoint",
+            ))
 
     # 2) 失效交接卡：每项目只留最近 N 张
     seen: dict[str, int] = {}
     for r in repo.scan(kinds=["handoff"], status="superseded"):
         seen[r.namespace] = seen.get(r.namespace, 0) + 1
         if seen[r.namespace] > policy["keep_handoffs"]:
-            add(r, "handoff-history",
-                f"第 {seen[r.namespace]} 张失效卡（保留最近 {policy['keep_handoffs']} 张）")
+            add(r, "handoff-history", _t(
+                f"superseded handoff #{seen[r.namespace]} (keeping latest {policy['keep_handoffs']})",
+                f"第 {seen[r.namespace]} 张失效卡（保留最近 {policy['keep_handoffs']} 张）",
+            ))
 
     # 3) 失效 checkpoint：每项目只留最近 N 条
     seen = {}
     for r in repo.scan(kinds=["checkpoint"], status="superseded"):
         seen[r.namespace] = seen.get(r.namespace, 0) + 1
         if seen[r.namespace] > policy["keep_superseded"]:
-            add(r, "checkpoint-history", f"第 {seen[r.namespace]} 条失效状态")
+            add(r, "checkpoint-history", _t(
+                f"superseded checkpoint #{seen[r.namespace]}",
+                f"第 {seen[r.namespace]} 条失效状态",
+            ))
 
     # 4) 过期草稿：写了没人确认
     for r in repo.scan(kinds=["checkpoint"], status="draft"):
         age = _age_days(r.created_at) or 0
         if age >= policy["draft_days"]:
-            add(r, "draft-expired", f"{age:.0f} 天未确认的草稿")
+            add(r, "draft-expired", _t(
+                f"unconfirmed draft ({age:.0f} day(s) old)",
+                f"{age:.0f} 天未确认的草稿",
+            ))
 
     # 5) 提醒但不自动动：长期零命中的普通记忆
     cutoff = _iso_days_ago(policy["hard_days"])
@@ -174,7 +191,10 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         if all_missing:
             stale_paths.append({"id": int(r.id), "project": r.namespace, "title": r.title, "paths": concrete})
             if include_stale:
-                add(r, "path-missing", f"绑定路径已不存在：{', '.join(concrete[:3])}")
+                add(r, "path-missing", _t(
+                    f"bound path(s) no longer exist: {', '.join(concrete[:3])}",
+                    f"绑定路径已不存在：{', '.join(concrete[:3])}",
+                ))
 
     # 去重（同一条可能同时命中多条规则，保留第一条）
     uniq: dict[int, dict[str, Any]] = {}
@@ -197,12 +217,18 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         "neverUsedOld": {
             "count": len(never),
             "chars": sum(len(r.content or "") for r in never),
-            "note": f"{policy['hard_days']} 天以上、一次没被检索命中过的普通记忆（只提醒，不自动归档）",
+            "note": _t(
+                f"Active ordinary memories older than {policy['hard_days']} days with zero recall hits (notice only, not auto-archived)",
+                f"{policy['hard_days']} 天以上、一次没被检索命中过的普通记忆（只提醒，不自动归档）",
+            ),
         },
         "stalePaths": {
             "count": len(stale_paths),
             "items": stale_paths[:20],
-            "note": "绑定具体路径已全部不存在的决策/踩坑（传 --stale-paths 可纳入归档候选）",
+            "note": _t(
+                "Decisions/pitfalls whose concrete bound paths no longer exist (pass --stale-paths to include them as archive candidates)",
+                "绑定具体路径已全部不存在的决策/踩坑（传 --stale-paths 可纳入归档候选）",
+            ),
         },
     }
 
@@ -292,27 +318,50 @@ def _iso_now() -> str:
 
 def format_plan(result: dict[str, Any]) -> str:
     st = result["stats"]
-    lines = [
-        f"清理计划：{st['count']} 条候选，约 {st['chars'] / 1024:.1f} KB",
-        "（默认只归档不删除；加 --apply 执行，--purge 才硬删）",
-    ]
+    zh = envcfg.lang() == "zh"
+    lines = (
+        [
+            f"清理计划：{st['count']} 条候选，约 {st['chars'] / 1024:.1f} KB",
+            "（默认只归档不删除；加 --apply 执行，--purge 才硬删）",
+        ]
+        if zh else
+        [
+            f"Cleanup plan: {st['count']} candidate(s), ~{st['chars'] / 1024:.1f} KB",
+            "(Soft-archives by default; pass --apply to execute, --purge to hard-delete.)",
+        ]
+    )
     if st["byReason"]:
         lines.append("")
         for reason, n in sorted(st["byReason"].items(), key=lambda x: -x[1]):
-            lines.append(f"  · {reason}: {n} 条")
+            lines.append(f"  · {reason}: {n} 条" if zh else f"  - {reason}: {n}")
     for c in result["candidates"][:15]:
-        lines.append(
-            f"  [{c['reason']}] {c['project']} / {c['kind']} #{c['id']} "
-            f"{c['title'][:32]}（{c['chars']} 字，{c['ageDays']} 天，命中 {c['useCount']} 次）"
-        )
+        if zh:
+            lines.append(
+                f"  [{c['reason']}] {c['project']} / {c['kind']} #{c['id']} "
+                f"{c['title'][:32]}（{c['chars']} 字，{c['ageDays']} 天，命中 {c['useCount']} 次）"
+            )
+        else:
+            lines.append(
+                f"  [{c['reason']}] {c['project']} / {c['kind']} #{c['id']} "
+                f"{c['title'][:32]} ({c['chars']} chars, {c['ageDays']}d, {c['useCount']} hits)"
+            )
     if len(result["candidates"]) > 15:
-        lines.append(f"  …另有 {len(result['candidates']) - 15} 条")
+        lines.append(
+            f"  …另有 {len(result['candidates']) - 15} 条"
+            if zh else f"  ...and {len(result['candidates']) - 15} more"
+        )
     nu = result.get("neverUsedOld") or {}
     if nu.get("count"):
         lines.append("")
-        lines.append(f"提醒：{nu['note']} —— {nu['count']} 条 / {nu['chars'] / 1024:.1f} KB")
+        lines.append(
+            f"提醒：{nu['note']} —— {nu['count']} 条 / {nu['chars'] / 1024:.1f} KB"
+            if zh else f"Notice: {nu['note']} — {nu['count']} item(s) / {nu['chars'] / 1024:.1f} KB"
+        )
     sp = result.get("stalePaths") or {}
     if sp.get("count"):
         lines.append("")
-        lines.append(f"提醒：{sp['note']} —— {sp['count']} 条")
+        lines.append(
+            f"提醒：{sp['note']} —— {sp['count']} 条"
+            if zh else f"Notice: {sp['note']} — {sp['count']} item(s)"
+        )
     return "\n".join(lines)

@@ -1,5 +1,5 @@
-# workspace-memory (dsh-rag) 可选加速与归档依赖
-# 核心交接、MCP（stdio/HTTP）与 FTS5 检索纯标准库零依赖即可运行；
-# 下方两项用于加速向量检索与解析 DSH zstd 会话归档（等价于 pip install -e .[all]）。
+# Optional acceleration and DSH archive dependencies for workspace-memory.
+# Core handoffs, MCP (stdio + Streamable HTTP), hooks, CLI, and FTS5 recall require zero third-party packages.
+# These packages match `pip install -e .[all]` (numpy accelerates optional cosine scans; zstandard reads DSH zstd logs).
 numpy>=1.26
 zstandard>=0.22

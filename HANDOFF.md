@@ -1,37 +1,36 @@
 # HANDOFF · Workspace Memory
 
-> 当前发布：`v1.3.0`（提交 `108a9fd`，2026-12-20）
-> 产品定位：换一个 Agent，接着做对下一步。跨客户端活跃交接态写在项目根 `HANDOFF.md`，文件级决策按路径召回。
+> Current line: `main` (v1.4.0-ready; latest tagged release is `v1.3.0`)
+> Purpose: **Switch agents. Keep the decisions behind your code.** Active cross-client handoffs live in `HANDOFF.md`; file-specific constraints surface deterministically by path.
 
-## 当前状态
+## Current State
 
-- 安装入口：`uvx workspace-memory`。源码入口：`python src/cli.py` / `python src/server.py`。
-- 默认检索：本地 FTS5 + 路径匹配（向量默认 `off`，零外部请求）。可选语义向量唯一支持 OpenAI 兼容 `/embeddings`（显式设 `WORKSPACE_MEMORY_EMBED=openai` 启用；专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于 `OPENAI_API_KEY`，本机回环地址可免 Key）。
-- 对外默认口径：stdio 与 HTTP 默认均为 13 工具 `core` 档（含英文 Schema 与 MCP `annotations`）；看板/新鲜度默认英文输出（`WORKSPACE_MEMORY_LANG=zh` 切中文，兼容旧 `<!-- dsh-rag: ... -->` 中文看板）；`setup` 支持 Claude Code / Codex / Antigravity / Cursor / VS Code，MCP 注册不带 `--offline`；`init --git-exclude` 支持本地隔离 `HANDOFF.md`。
-- `recall` 默认限定当前项目；跨项目必须显式 `all_projects=true` / `--all-projects`。
-- 新鲜度三态：🟢 最新 / 🔴 已过期 / ⚪ 无法比对。缺快照、worktree 分叉或 Git 超时不给假绿灯。
-- 环境变量新名是 `WORKSPACE_MEMORY_*`，旧名 `DSH_RAG_*` 继续可用。
-- 离线验收：`python -B scripts/run_selftests.py --plugin`。演示：`workspace-memory demo`。
+- **Entry points**: `uvx workspace-memory` (installed CLI / stdio MCP), `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`, or `python src/cli.py` / `python src/server.py` from source.
+- **Defaults**:
+  - English output across MCP schemas, tool responses, errors, `HANDOFF.md`, freshness, `cleanup`, `pages`, `embed`, and `doctor` (`WORKSPACE_MEMORY_LANG=zh` retains full Chinese output and legacy `<!-- dsh-rag: ... -->` card compatibility).
+  - Clean 13-tool `core` profile on both stdio and HTTP with MCP `2025-06-18` `annotations`; `--lite` exposes 5 tools and `WORKSPACE_MEMORY_TOOL_PROFILE=full` exposes all 19 including DSH tools.
+  - Vectors default to `off` (local SQLite FTS5 + deterministic path matching, zero external requests). Optional semantic recall supports only OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`; `WORKSPACE_MEMORY_EMBED_API_KEY` wins over `OPENAI_API_KEY`; loopback endpoints may omit the key). See `docs/en/design.md` for keyword+path vs. hybrid vector trade-offs.
+- **Ecosystem & clients**:
+  - `setup` / `uninstall` / `doctor --plain` support Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode.
+  - Built-in MCP **Prompts** (`resume`, `handoff`, `remember-rule`) and **Resources** (`workspace-memory://projects/{project}/handoff|pack|decisions`) over stdio and Streamable HTTP `2025-06-18`.
+  - Standard `agentskills.io` skill at `skills/workspace-memory-handoff/SKILL.md` (`npx skills add Fqh22/workspace-memory`), client guides (`docs/en/clients.md`, `docs/clients.md`), one-click VS Code & Cursor install badges, `server.json` (official MCP Registry), `glama.json`, GitHub templates, and Dependabot.
+- **Verification**: Cross-platform CI (`ubuntu-latest` Python 3.10/3.12, `macos-latest` Python 3.12, `windows-latest` Python 3.12), wheel acceptance (`scripts/selftest_wheel.py`), and Node plugin static check (`scripts/selftest_plugin.mjs`). Fixed blocking `socket.getfqdn()` reverse-DNS stalls on macOS 15+ via `LocalThreadingHTTPServer`.
+- **Environment variables**: Prefer `WORKSPACE_MEMORY_*`; legacy `DSH_RAG_*` names remain supported.
 
-## 下一步
+## Next
 
-1. 在真实 Codex / Claude Code / Antigravity 会话里分别记录：配置已写入、客户端实际触发、模型按交接继续。这三层目前仍主要靠模拟事件和自测覆盖。
-2. 对比 `lite` / `core` / `full` 的工具选择成功率、提示长度和缺失能力。
-3. 在多文件补丁和大型仓库里计量 Hook 启动、Git 检查与本地检索延迟。
+1. Record real-session adoption metrics across Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode (separating config installed, event observed, and model acted on the handoff).
+2. Compare `lite` vs. `core` vs. `full` tool-selection accuracy and prompt overhead on identical tasks.
+3. Measure hook startup, Git freshness, and FTS5 latency on large monorepos and multi-file patches.
+4. Cut `v1.4.0` when ready (bump `pyproject.toml`, `server.json`, `src/mcp_schemas.py`, `CHANGELOG.md`, push tag `v1.4.0`, close superseded PRs `#4`/`#6`, and optionally publish to the official MCP Registry).
 
-## 不要再提
+## Non-Goals (Do Not Re-propose)
 
-- 后台模型自动改写记忆
-- 强制第三方依赖或云同步
-- 把 `recall` 分数当成事实
-- 把“Hook 返回了上下文”说成“模型已经采纳”
+- Background LLM rewriting of memory
+- Mandatory third-party runtime dependencies or cloud sync
+- Treating `recall` similarity scores as ground truth
+- Claiming "hook returned text" equals "model adopted it"
 
-## 历史研究（2026-11，已过时）
+## Historical Research (2026-11)
 
-早期仓库名是 `dsh-rag`。当时的 census 结论是：不要从对话猜项目，不要重建会话回放器，不要按项目推送零消费的 pitfall。另外 2026-11 在开启向量时做的 `recall` 评测显示：字面原词 top3 为 100%，但改说法 top1 仅 33%，且不可答问题会硬凑 top1——这是保持默认关闭向量的实证依据。那些止损线仍然成立。
-
-已经变化、不要再按旧文执行的部分：
-
-- `recall` 在 v1.3 起默认按当前项目过滤，不再把 `project` 只当展示字段。
-- 源码运行的向量后端默认关闭，与安装版一致。
-- 仓库交接正文以本节以上的当前状态为准。
+The project originated as `dsh-rag`. Early census work established durable guardrails: do not guess project identity from conversation prose, do not rebuild a session replayer, and do not push zero-consumption pitfalls blindly. A 2026-11 recall evaluation with embeddings enabled showed 100% top-3 for literal matches but only 33% top-1 on paraphrases, with unrelated queries still returning forced top-1 hits—supporting `EMBED=off` as the default (now documented in `docs/en/design.md`).

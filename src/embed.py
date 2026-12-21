@@ -20,6 +20,10 @@ from collections import OrderedDict
 
 import envcfg
 
+def _t(en: str, zh: str) -> str:
+    return zh if envcfg.lang() == "zh" else en
+
+
 _OFF_VALUES = frozenset({"", "off", "0", "false", "none"})
 _ON_VALUES = frozenset({"openai", "on", "1", "true"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -32,9 +36,11 @@ elif _raw_backend in _ON_VALUES:
     BACKEND = "openai"
 else:
     BACKEND = "off"
-    _config_error = (
+    _config_error = _t(
+        f"Unsupported embedding backend '{_raw_backend}'; only OpenAI-compatible format "
+        "(WORKSPACE_MEMORY_EMBED=openai) or 'off' is supported.",
         f"不支持的向量后端 '{_raw_backend}'；仅支持 OpenAI 兼容格式"
-        "（设 WORKSPACE_MEMORY_EMBED=openai）或 off"
+        "（设 WORKSPACE_MEMORY_EMBED=openai）或 off",
     )
 
 OPENAI_BASE_URL = (
@@ -52,10 +58,16 @@ if _RAW_DIM:
         if _parsed_dim > 0:
             OPENAI_DIM = _parsed_dim
         elif BACKEND == "openai":
-            _config_error = f"WORKSPACE_MEMORY_EMBED_DIM 必须是正整数，收到: {_RAW_DIM!r}"
+            _config_error = _t(
+                f"WORKSPACE_MEMORY_EMBED_DIM must be a positive integer, got: {_RAW_DIM!r}",
+                f"WORKSPACE_MEMORY_EMBED_DIM 必须是正整数，收到: {_RAW_DIM!r}",
+            )
     except ValueError:
         if BACKEND == "openai":
-            _config_error = f"WORKSPACE_MEMORY_EMBED_DIM 必须是正整数，收到: {_RAW_DIM!r}"
+            _config_error = _t(
+                f"WORKSPACE_MEMORY_EMBED_DIM must be a positive integer, got: {_RAW_DIM!r}",
+                f"WORKSPACE_MEMORY_EMBED_DIM 必须是正整数，收到: {_RAW_DIM!r}",
+            )
 
 OPENAI_BATCH = 32
 OPENAI_TIMEOUT = 10
@@ -112,9 +124,11 @@ def get_key() -> str | None:
             return _KEY
     if _is_loopback_url(OPENAI_BASE_URL):
         return None
-    _error = (
+    _error = _t(
+        "Missing OpenAI-compatible API key "
+        "(checked: WORKSPACE_MEMORY_EMBED_API_KEY, DSH_RAG_EMBED_API_KEY, OPENAI_API_KEY).",
         "找不到 OpenAI 兼容 API key"
-        "（找过：WORKSPACE_MEMORY_EMBED_API_KEY、DSH_RAG_EMBED_API_KEY、OPENAI_API_KEY）"
+        "（找过：WORKSPACE_MEMORY_EMBED_API_KEY、DSH_RAG_EMBED_API_KEY、OPENAI_API_KEY）",
     )
     return None
 
@@ -124,7 +138,7 @@ def _openai_embed(batch: list[str]) -> list[list[float]]:
         raise RuntimeError(_config_error)
     key = get_key()
     if not key and not _is_loopback_url(OPENAI_BASE_URL):
-        raise RuntimeError(_error or "缺少 key")
+        raise RuntimeError(_error or _t("Missing API key", "缺少 key"))
 
     payload: dict[str, object] = {"model": OPENAI_MODEL, "input": batch}
     if OPENAI_DIM is not None:
@@ -149,14 +163,20 @@ def _openai_embed(batch: list[str]) -> list[list[float]]:
                 obj = json.loads(resp.read().decode("utf-8"))
             items = obj.get("data") or []
             if len(items) != len(batch):
-                raise RuntimeError(f"返回条数不匹配：{len(items)} != {len(batch)}")
+                raise RuntimeError(_t(
+                    f"Embedding count mismatch: {len(items)} != {len(batch)}",
+                    f"返回条数不匹配：{len(items)} != {len(batch)}",
+                ))
             items.sort(key=lambda x: x.get("index", 0))
             return [list(map(float, it["embedding"])) for it in items]
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
             if attempt < OPENAI_RETRIES:
                 time.sleep(0.6 * (attempt + 1))
-    raise RuntimeError(f"OpenAI 兼容 embedding 失败: {type(last_exc).__name__}: {last_exc}")
+    raise RuntimeError(_t(
+        f"OpenAI-compatible embedding request failed: {type(last_exc).__name__}: {last_exc}",
+        f"OpenAI 兼容 embedding 失败: {type(last_exc).__name__}: {last_exc}",
+    ))
 
 
 def embed(texts: list[str]) -> list[list[float]] | None:
@@ -183,7 +203,7 @@ def embed(texts: list[str]) -> list[list[float]] | None:
             for i in range(0, len(payload), OPENAI_BATCH):
                 vecs.extend(_openai_embed(payload[i : i + OPENAI_BATCH]))
             if len(vecs) != len(payload):
-                raise RuntimeError("向量条数不匹配")
+                raise RuntimeError(_t("Embedding count mismatch", "向量条数不匹配"))
             for (k, _), v in zip(todo, vecs):
                 _cache[k] = v
                 _cache.move_to_end(k)
@@ -218,7 +238,7 @@ def probe() -> dict:
     }
     if BACKEND == "off" or _config_error:
         return info
-    vecs = embed(["连通性自检"])
+    vecs = embed([_t("connectivity check", "连通性自检")])
     if vecs:
         info["sampleDim"] = len(vecs[0])
     else:

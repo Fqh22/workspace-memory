@@ -43,7 +43,7 @@ def publish_handoff(
     """Publish a reviewed summary without opening the memory database."""
     directory = projects_mod.project_dir(project)
     if directory is None:
-        raise ValueError("Select a real project directory directly inside DSH_RAG_PROJECTS_ROOT")
+        raise ValueError("Select a real project directory directly inside WORKSPACE_MEMORY_PROJECTS_ROOT")
 
     target = directory / "HANDOFF.md"
     if source.resolve() == target:
@@ -129,10 +129,10 @@ def main() -> int:
     p_p.add_argument("--content", required=True)
     p_p.add_argument("--expected-revision")
 
-    p_publish = sub.add_parser("handoff_publish", help="发布经确认的跨平台交接摘要")
+    p_publish = sub.add_parser("handoff_publish", help="Publish a reviewed cross-client handoff summary")
     p_publish.add_argument("--project", required=True)
-    p_publish.add_argument("--file", type=Path, required=True, help="经确认的 UTF-8 Markdown 摘要")
-    p_publish.add_argument("--expected-revision", help="已有看板时，提供当前文件的 SHA-256")
+    p_publish.add_argument("--file", type=Path, required=True, help="Reviewed UTF-8 Markdown summary file")
+    p_publish.add_argument("--expected-revision", help="SHA-256 of existing HANDOFF.md")
 
     p_u = sub.add_parser("update")
     p_u.add_argument("--id", type=int, required=True)
@@ -140,13 +140,13 @@ def main() -> int:
     p_u.add_argument("--content", default=None)
 
     # ---- 页面层（长文档：目录 + 块） ----
-    p_pg = sub.add_parser("pages", help="长文档页面层：index/list/search/stats")
+    p_pg = sub.add_parser("pages", help="Long-document page layer: index/list/search/stats")
     p_pg.add_argument("--project", required=True)
-    p_pg.add_argument("--dir", default=None, help="要灌的目录（index 时用）")
+    p_pg.add_argument("--dir", default=None, help="Directory to index")
     p_pg.add_argument("--pattern", default="*.md")
     p_pg.add_argument("--query", default=None)
     p_pg.add_argument("--limit", type=int, default=20)
-    p_pg.add_argument("--reindex", action="store_true", help="强制重算（忽略 sha）")
+    p_pg.add_argument("--reindex", action="store_true", help="Re-index unconditionally (ignore SHA)")
 
     p_g = sub.add_parser("get")
     p_g.add_argument("--id", type=int, required=True)
@@ -163,7 +163,7 @@ def main() -> int:
 
     p_cp = sub.add_parser("checkpoint")
     p_cp.add_argument("--project", required=True)
-    p_cp.add_argument("--json", default=None, help="要写入的字段（JSON），省略则只读")
+    p_cp.add_argument("--json", default=None, help="JSON fields to write (omit to read)")
     p_cp.add_argument("--session-id", default=None)
     p_cp.add_argument("--expected-revision")
 
@@ -187,8 +187,8 @@ def main() -> int:
     p_doc.add_argument("--probe", type=int, help="Opt in to inspecting N local DSH session logs")
 
     p_cl = sub.add_parser("cleanup")
-    p_cl.add_argument("--apply", action="store_true", help="真的执行（默认只出计划）")
-    p_cl.add_argument("--purge", action="store_true", help="硬删超期 archived（不可恢复）")
+    p_cl.add_argument("--apply", action="store_true", help="Apply soft-archival (default is dry-run plan)")
+    p_cl.add_argument("--purge", action="store_true", help="Hard-delete expired archived rows (irreversible)")
     p_cl.add_argument("--session-days", type=int, default=None)
     p_cl.add_argument("--hard-days", type=int, default=None)
     p_cl.add_argument("--keep-handoffs", type=int, default=None)
@@ -273,7 +273,10 @@ def main() -> int:
         elif args.project:
             p = cl.project_file(args.project, root)
             if not p:
-                emit({"ok": False, "error": f"{args.project} 没有变更记录文件"})
+                emit({"ok": False, "error": (
+                    f"{args.project} 没有变更记录文件" if envcfg.lang() == "zh"
+                    else f"No changelog file found for '{args.project}'"
+                )})
                 return 1
             res = [{"project": args.project, **cl.ingest(s, args.project, p, **kw)}]
         else:
@@ -366,7 +369,11 @@ def main() -> int:
         if synced:
             result["md"] = publication["detail"]
         else:
-            result["error"] = f"已入库，文件发布状态为 {publication['status']}：{publication['detail']}"
+            result["error"] = (
+                f"已入库，文件发布状态为 {publication['status']}：{publication['detail']}"
+                if envcfg.lang() == "zh" else
+                f"Stored in SQLite, file publish status '{publication['status']}': {publication['detail']}"
+            )
         emit(result)
         return 0 if synced else 1
 
@@ -377,7 +384,10 @@ def main() -> int:
     elif args.cmd == "prune":
         norm = s.normalize_project(args.project)
         if not args.confirm:
-            emit({"ok": False, "error": "需要 --confirm 才会真正删除", "project": norm})
+            emit({"ok": False, "error": (
+                "需要 --confirm 才会真正删除" if envcfg.lang() == "zh"
+                else "Pass --confirm to delete this project"
+            ), "project": norm})
             return 1
         n = s.delete_project(norm)
         # delete_project 内部会先拍一份整库快照；路径回显给调用方，方便回滚
@@ -403,7 +413,10 @@ def main() -> int:
             try:
                 patch = json.loads(args.json)
             except ValueError as exc:
-                emit({"ok": False, "error": f"--json 不是合法 JSON: {exc}"})
+                emit({"ok": False, "error": (
+                    f"--json 不是合法 JSON: {exc}" if envcfg.lang() == "zh"
+                    else f"--json is not valid JSON: {exc}"
+                )})
                 return 1
             publication: dict[str, str] = {}
             try:

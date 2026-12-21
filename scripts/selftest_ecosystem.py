@@ -510,6 +510,142 @@ def main() -> int:
 
     check("SKILL.md, server.json, glama.json, install badges, and community templates", t_manifests_and_links)
 
+    print("\n== 4. Final en defaults (embed, cleanup, pages, store titles) & retrieval comparison docs ==")
+
+    def t_en_defaults_and_retrieval_docs() -> None:
+        # embed.py errors respect WORKSPACE_MEMORY_LANG (en default vs zh)
+        def probe_py(code: str, **extra: str) -> str:
+            env = clean_env(**extra)
+            r = subprocess.run(
+                [PY, "-B", "-c", code],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=True,
+            )
+            return r.stdout.strip()
+
+        en_bad = probe_py("import embed; print(embed.error() or '')", WORKSPACE_MEMORY_EMBED="zhipu")
+        assert en_bad and "openai" in en_bad.lower() and not _CJK_RE.search(en_bad), en_bad
+        zh_bad = probe_py(
+            "import embed; print(embed.error() or '')",
+            WORKSPACE_MEMORY_EMBED="zhipu",
+            WORKSPACE_MEMORY_LANG="zh",
+        )
+        assert "不支持" in zh_bad, zh_bad
+
+        en_nokey = probe_py(
+            "import embed; print(embed.get_key() or ''); print(embed.error() or '')",
+            WORKSPACE_MEMORY_EMBED="openai",
+            WORKSPACE_MEMORY_EMBED_BASE_URL="https://example.invalid/v1",
+        )
+        assert "key" in en_nokey.lower() and not _CJK_RE.search(en_nokey), en_nokey
+
+        # cleanup.format_plan() and pages.render_index() respect en default vs zh
+        sample_plan = {
+            "stats": {"count": 1, "chars": 2048, "byReason": {"session-old": 1}},
+            "candidates": [
+                {
+                    "id": 7,
+                    "project": "shop",
+                    "kind": "session",
+                    "title": "Old session",
+                    "chars": 2048,
+                    "ageDays": 120.0,
+                    "useCount": 0,
+                    "reason": "session-old",
+                }
+            ],
+            "neverUsedOld": {"count": 1, "chars": 512, "note": "Notice note"},
+            "stalePaths": {"count": 1, "items": [], "note": "Pass --stale-paths"},
+        }
+        en_plan = probe_py(
+            f"import cleanup; print(cleanup.format_plan({sample_plan!r}))",
+        )
+        assert "Cleanup plan:" in en_plan and not _CJK_RE.search(en_plan), en_plan
+        zh_plan = probe_py(
+            f"import cleanup; print(cleanup.format_plan({sample_plan!r}))",
+            WORKSPACE_MEMORY_LANG="zh",
+        )
+        assert "清理计划：" in zh_plan, zh_plan
+
+        en_pages = probe_py(
+            "import pages; print(pages.render_index([{'title': 'Guide', 'stale': True, 'summary': 'Body'}]))"
+        )
+        assert "(may be stale)" in en_pages and not _CJK_RE.search(en_pages), en_pages
+        zh_pages = probe_py(
+            "import pages; print(pages.render_index([{'title': 'Guide', 'stale': True, 'summary': 'Body'}]))",
+            WORKSPACE_MEMORY_LANG="zh",
+        )
+        assert "（可能过时）" in zh_pages, zh_pages
+
+        # store_handoff internal record titles respect en default vs zh
+        with tempfile.TemporaryDirectory(prefix="wm-eco-titles-") as tmp:
+            base = Path(tmp).resolve()
+            env_base = dict(
+                WORKSPACE_MEMORY_PROJECTS_ROOT=str(base / "projects"),
+                WORKSPACE_MEMORY_DATA=str(base / "data"),
+                WORKSPACE_MEMORY_HANDOFFS_ROOT=str(base / "cards"),
+                WORKSPACE_MEMORY_EMBED="off",
+                WORKSPACE_MEMORY_STARTUP_ARCHIVE="0",
+            )
+            (base / "projects").mkdir()
+            title_script = (
+                "import json, sys\n"
+                "from contextlib import closing\n"
+                "from pathlib import Path\n"
+                "from store import Store\n"
+                "s = Store(Path(sys.argv[1]))\n"
+                "with closing(s._conn):\n"
+                "    s.checkpoint_put('shop', {'goal': 'Ship'})\n"
+                "    s.checkpoint_draft('shop', {'goal': 'Draft'})\n"
+                "    rows = {r['kind'] + ':' + r['status']: r['title']\n"
+                "            for r in s._conn.execute('SELECT kind, status, title FROM memories')}\n"
+                "    print(json.dumps(rows, ensure_ascii=False))\n"
+            )
+            en_titles = json.loads(
+                subprocess.run(
+                    [PY, "-B", "-c", title_script, str(base / "en.db")],
+                    cwd=ROOT,
+                    env=clean_env(**env_base),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=True,
+                ).stdout
+            )
+            assert en_titles.get("handoff:active") == "Project Handoff", en_titles
+            assert en_titles.get("checkpoint:active") == "Project Checkpoint", en_titles
+            assert en_titles.get("checkpoint:draft") == "Project Checkpoint Draft", en_titles
+
+            zh_titles = json.loads(
+                subprocess.run(
+                    [PY, "-B", "-c", title_script, str(base / "zh.db")],
+                    cwd=ROOT,
+                    env=clean_env(**env_base, WORKSPACE_MEMORY_LANG="zh"),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=True,
+                ).stdout
+            )
+            assert zh_titles.get("handoff:active") == "项目交接卡", zh_titles
+            assert zh_titles.get("checkpoint:active") == "项目状态", zh_titles
+            assert zh_titles.get("checkpoint:draft") == "项目状态草稿", zh_titles
+
+        # Keyword+Path vs Hybrid Vector retrieval comparison docs present
+        for doc_rel in ("docs/en/design.md", "docs/design.md"):
+            content = (ROOT / doc_rel).read_text(encoding="utf-8")
+            assert "RRF" in content and "EMBED=off" in content and "EMBED=openai" in content, doc_rel
+            assert "k=60" in content and "scripts/reembed.py" in content, doc_rel
+
+    check("en defaults for embed/cleanup/pages/titles and keyword vs vector docs", t_en_defaults_and_retrieval_docs)
+
     print(f"\n结果: {'全部通过' if failed == 0 else f'{failed} 失败'}")
     return 1 if failed else 0
 

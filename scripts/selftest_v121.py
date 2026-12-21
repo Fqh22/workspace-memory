@@ -253,7 +253,7 @@ with tempfile.TemporaryDirectory(prefix="wm-v121-") as tmp:
     )
     cl_default = json.loads(run_cli(root, env, "cleanup"))
     assert cl_default["stalePaths"]["count"] == 1
-    assert "绑定具体路径已全部不存在" in cl_default["text"]
+    assert "--stale-paths" in cl_default["text"] and "no longer exist" in cl_default["text"].lower()
     assert not any(c["id"] == r_old["id"] for c in cl_default["candidates"])
 
     cl_stale = json.loads(run_cli(root, env, "cleanup", "--stale-paths"))

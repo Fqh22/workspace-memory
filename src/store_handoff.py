@@ -36,8 +36,9 @@ class HandoffMixin:
         """写入项目交接卡：同项目旧的 active handoff 自动失效，并同步落一份 markdown。"""
         project = self.normalize_project(project)
         with self._lock:
+            handoff_title = "项目交接卡" if envcfg.lang() == "zh" else "Project Handoff"
             mid, _ = self.remember(
-                project, "handoff", "项目交接卡", content,
+                project, "handoff", handoff_title, content,
                 session_id=session_id, source=source, meta=meta, revive=True,
             )
             self._conn.execute(
@@ -166,7 +167,7 @@ class HandoffMixin:
         if trim_report is not None and trimmed_fields:
             trim_report.extend(trimmed_fields)
 
-        title = "项目状态"
+        title = "项目状态" if envcfg.lang() == "zh" else "Project Checkpoint"
         card_text = card_mod.render_card(project, meta)
         meta_json = json.dumps(meta, ensure_ascii=False, sort_keys=True)
 
@@ -188,16 +189,16 @@ class HandoffMixin:
                 if dup:
                     mid = int(dup["id"])
                     self._conn.execute(
-                        "UPDATE memories SET status='active', meta_json=?, updated_at=?, session_id=? WHERE id=?",
-                        (meta_json, ts, session_id, mid),
+                        "UPDATE memories SET title=?, status='active', meta_json=?, updated_at=?, session_id=? WHERE id=?",
+                        (title, meta_json, ts, session_id, mid),
                     )
                     body_changed = True
                 else:
                     body_changed = (prev.content or "") != card_text
                     self._conn.execute(
-                        "UPDATE memories SET content=?, content_hash=?, meta_json=?, "
+                        "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, "
                         "status='active', updated_at=?, source=?, session_id=? WHERE id=?",
-                        (card_text, new_hash, meta_json, ts, source, session_id, mid),
+                        (title, card_text, new_hash, meta_json, ts, source, session_id, mid),
                     )
                     if body_changed:
                         self._fts_put(mid, title, card_text)
@@ -275,24 +276,25 @@ class HandoffMixin:
                     or (stop_fingerprint and prev_meta.get("stop_fingerprint") == stop_fingerprint)
                 ):
                     return None
+            draft_title = "项目状态草稿" if envcfg.lang() == "zh" else "Project Checkpoint Draft"
             if prev is not None:
                 mid = prev.id
-                h = self._hash(project, "项目状态草稿", text)
+                h = self._hash(project, draft_title, text)
                 dup = self._conn.execute(
                     "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
                     (h, mid),
                 ).fetchone()
                 if not dup:
                     self._conn.execute(
-                        "UPDATE memories SET content=?, content_hash=?, meta_json=?, "
+                        "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, "
                         "status='draft', updated_at=?, source=?, session_id=? WHERE id=?",
-                        (text, h, meta_json, ts, source, session_id, mid),
+                        (draft_title, text, h, meta_json, ts, source, session_id, mid),
                     )
-                    self._fts_put(mid, "项目状态草稿", text)
+                    self._fts_put(mid, draft_title, text)
                     self._invalidate_vec_cache()
             else:
                 mid, _ = self.remember(
-                    project, "checkpoint", "项目状态草稿", text,
+                    project, "checkpoint", draft_title, text,
                     session_id=session_id, status="draft", source=source, meta=payload,
                 )
             self._conn.execute(
@@ -510,22 +512,37 @@ class HandoffMixin:
             except (ValueError, TypeError):
                 age_hours = None
 
+        zh = envcfg.lang() == "zh"
         if age_hours is not None and age_hours > 24:
             advice = (
                 f"最近会话是 {age_hours / 24:.0f} 天前的（{summary}），缓存早已过期、现场也凉了；"
                 "按这个 pack 开新局。"
+                if zh else
+                f"Latest session is {age_hours / 24:.0f} day(s) old ({summary}); "
+                "start a fresh session from this pack."
             )
         elif compact == 0:
-            advice = (
-                f"最近会话 {sess['session_id']}（{started}，{summary}）没有被压缩过，"
-                f"距今 {age_hours:.0f} 小时；优先在 DSH 里恢复它，而不是开新会话。"
-                if age_hours is not None else
-                f"最近会话 {sess['session_id']}（{started}，{summary}）没有被压缩过，优先恢复它。"
-            )
+            if age_hours is not None:
+                advice = (
+                    f"最近会话 {sess['session_id']}（{started}，{summary}）没有被压缩过，"
+                    f"距今 {age_hours:.0f} 小时；优先在 DSH 里恢复它，而不是开新会话。"
+                    if zh else
+                    f"Latest session {sess['session_id']} ({started}, {summary}) was not compacted "
+                    f"({age_hours:.0f}h ago); resume it in DSH instead of starting over."
+                )
+            else:
+                advice = (
+                    f"最近会话 {sess['session_id']}（{started}，{summary}）没有被压缩过，优先恢复它。"
+                    if zh else
+                    f"Latest session {sess['session_id']} ({started}, {summary}) was not compacted; prefer resuming it."
+                )
         else:
             advice = (
                 f"最近会话 {sess['session_id']}（{started}）压缩过 {compact} 次，"
                 "现场已被截断；按这个 pack 开新会话更稳。"
+                if zh else
+                f"Latest session {sess['session_id']} ({started}) was compacted {compact} time(s); "
+                "start a fresh session from this pack."
             )
         return {
             "sessionId": sess["session_id"],

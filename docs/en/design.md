@@ -42,3 +42,23 @@ Core modules use only the Python 3.10+ standard library with zero circular impor
 | `pages`, `chunks` | Long-document page summaries and searchable chunks |
 | `handoff_snapshots` | Published revision fingerprints (`project + revision`) |
 | `work_claims` | Multi-agent active work declarations with TTL |
+
+## Retrieval Modes: Local Keyword + Path (`off`) vs. Hybrid Vector (`openai`)
+
+Workspace Memory keeps vectors **off by default** (`WORKSPACE_MEMORY_EMBED=off`) and supports OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`) as the sole optional vector format.
+
+| Dimension | Local Keyword + Path (`EMBED=off`, default) | Hybrid Vector + Keyword + Path (`EMBED=openai`) |
+| --- | --- | --- |
+| **Mechanism** | SQLite FTS5 (`tokenize_zh`: CJK bigrams + ASCII/identifier tokens, BM25) + deterministic exact/glob path scoring | SQLite FTS5 + cosine similarity over OpenAI-compatible `/embeddings`, fused with Reciprocal Rank Fusion (`RRF`, `k=60`) + deterministic path scoring + kind reranking (`changelog`/`session` de-weighted) |
+| **Hooks & `handoff_pack`** | Identical — relies solely on `HANDOFF.md` and deterministic path/glob matching (`exact > glob/dir`) | Identical — hooks and `handoff_pack` never call embeddings |
+| **Exact terms, symbols, filenames, error codes** | Fast, exact, and deterministic | Same strengths via FTS5 branch |
+| **Paraphrased / synonym `recall(query=...)` & `pages_search`** | Can miss when the query shares no tokens with stored text (e.g. saved *"Reuse idempotency key on retry"* vs. queried *"prevent duplicate billing"*) | Bridges synonyms and paraphrases across natural-language queries |
+| **Unanswerable / unrelated queries** | Cleanly returns empty when no token overlaps | Cosine similarity always yields a nearest neighbor, so unrelated queries can return weak top-1 matches unless scoped tightly by `project` |
+| **Network, privacy, latency & cost** | Zero external requests, zero extra latency/cost, fully offline | Sends stored/queried text to the configured `/embeddings` endpoint (or loopback Ollama/vLLM with no key required); adds RTT and fails open to FTS5 on errors |
+| **Maintenance & acceleration** | Zero maintenance | Vectors are isolated by model tag (`openai/<model>` or `openai/<model>@<dim>`); changing model or dimensions requires `scripts/reembed.py` (use `scripts/backfill_vectors.py` for prior offline rows). Optional `pip install workspace-memory[vectors]` (`numpy`) accelerates cosine scans; otherwise uses pure stdlib `array`/`math` |
+
+**When to choose each**:
+- **Stay on `off` (recommended default)** for daily coding handoffs, path-scoped reminders, exact symbol/file/error lookups, and strict offline or privacy-sensitive repositories.
+- **Enable `openai`** (preferring a local loopback endpoint like Ollama/vLLM when privacy matters) when maintaining a large cross-session knowledge base and relying heavily on paraphrased natural-language `recall(query=...)` or `pages_search`.
+
+Context pack ordering and budget trimming are documented in [pack-format.md](pack-format.md).
