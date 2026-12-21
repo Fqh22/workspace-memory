@@ -11,7 +11,7 @@
 | 直接发布正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 直接写入 Markdown 正文并同步看板 |
 | 多 Agent 打卡 | `work_claim` / `work_release` | 声明正在修改的模块与文件（默认 2 小时 TTL），避免双端撞车（不锁源码） |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将本地候选草稿合并入正式状态并发布 |
-| 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?)` | 项目范围内按关键词 + 可选向量 + 路径绑定精准召回；传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
+| 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?)` | 项目范围内按关键词、默认开启的 OpenAI 兼容向量和路径绑定召回。缺 key、向量失败或 `EMBED=off` 时只用关键词与路径。传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
 | 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?)`、`memory_update`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时在 Git 仓库自动记录 `source_commit`；传 `supersedes_id` 显式替代同类旧决策，恢复历史决策时自动重新激活并刷新 `paths`）；`memory_update` 拒绝修改结构化 `handoff`/`checkpoint`/`baseline` |
 | 运维与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 体检、缓存统计、计划清理与 DSH 会话扫描 |
 | 长文档页面层 | `pages_index`、`pages_search` | 长文档目录摘要与段落检索 |

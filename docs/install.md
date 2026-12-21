@@ -16,7 +16,7 @@
 
 使用要点：
 - **安全合并与可逆卸载**：安装器会预检冲突、拒绝跟随符号链接、保留用户手工修改的配置段；安装归属记录保存在数据目录 `integrations/`。执行 `uvx workspace-memory uninstall --dry-run` 预览后再 `uninstall`，只移除本工具新增的托管段，保留 `HANDOFF.md`、SQLite 记忆库与其他工具配置。
-- **信任确认与刷新缓存**：接入后重启客户端，按提示审阅项目与 Hook 信任。生成的 Hook 使用 `uvx --offline` 避免每次联网；升级版本或清空 `uv` 缓存后，请先手动执行一次 `uvx --refresh workspace-memory --help`，再重启客户端并用 `doctor --plain` 复验。
+- **信任确认与刷新缓存**：接入后重启客户端，按提示审阅项目与 Hook 信任。生成的 Hook 使用 `uvx --offline`，只避免每次重新下载软件包；默认向量请求仍会访问配置的 OpenAI 兼容接口。升级版本或清空 `uv` 缓存后，请先手动执行一次 `uvx --refresh workspace-memory --help`，再重启客户端并用 `doctor --plain` 复验。
 - 在 `setup` 后运行 `init --dry-run` 预览首卡，再运行 `init`。以下示例适用于名为 `shop` 的练习仓库。
   ```sh
   uvx workspace-memory init --goal "避免重复扣款" --next "补支付超时重试测试" --question "超时阈值由谁确认"
@@ -124,7 +124,7 @@ python src/server.py --http 127.0.0.1:8765
 | `WORKSPACE_MEMORY_DB` / `DSH_RAG_DB` | SQLite 数据库文件，默认数据目录下的 `memory.db`。同目录 `*.hooks.sqlite3` 保存本地去重和统计状态 |
 | `WORKSPACE_MEMORY_SAVE_LAST_PACK` / `DSH_RAG_SAVE_LAST_PACK` | 设置为 `1` 时，MCP `handoff_pack` 将最新上下文写入库旁的 `last_pack.txt`。安装版默认 `0`，直接运行源码默认 `1`。关闭后不会清理之前的文件 |
 | `WORKSPACE_MEMORY_HANDOFFS_ROOT` / `DSH_RAG_HANDOFFS_ROOT` | 无项目目录时的看板导出目录，默认数据目录下的 `handoffs/` |
-| `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` | 向量格式。默认 `openai`（OpenAI 兼容 `/embeddings`）。设为 `off` 时只用本地 FTS5 + 路径召回 |
+| `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` | 向量开关。未设置或设为非 `off` 时，默认走 OpenAI 兼容 `/embeddings`。设为 `off` 时只用本地 FTS5 + 路径召回 |
 | `WORKSPACE_MEMORY_EMBED_BASE_URL` / `OPENAI_BASE_URL` | OpenAI 兼容接口根地址，默认 `https://api.openai.com/v1` |
 | `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | 向量模型名，默认 `text-embedding-3-small` |
 | `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | 可选输出维度；设置后随请求发送 `dimensions` |
@@ -141,8 +141,9 @@ python src/server.py --http 127.0.0.1:8765
 - 数据目录包含 `memory.db`、`*.hooks.sqlite3` 和安装收据 `integrations/`。Hook 库包含项目名、去重哈希、待发记忆 ID 与计数，不记录提示词、补丁或原始会话 ID。可选的 `last_pack.txt` 包含交接正文，请按项目数据保护。
 - **客户端转交模型**：当 Hook 或 MCP 工具把交接卡或路径规则返回给客户端后，这些文本会进入当前客户端的对话上下文；是否以及如何发送给远端模型提供方，取决于你所使用的客户端，不属于本工具控制范围。
 - **向量格式**：
-  - 默认使用 OpenAI 兼容 `/embeddings`。配置 `OPENAI_API_KEY` 与可选的 `OPENAI_BASE_URL` 后，待向量化文本会发往该接口；缺 Key 时自动降级为本地检索。
-  - `off`：完全离线，零外部 API 请求。
+  - 安装命令 `uvx workspace-memory` 与源码入口 `python src/cli.py` / `python src/server.py`，在未设置向量开关时都默认启用 OpenAI 兼容 `/embeddings`。配置 API key 后，待向量化文本会发往该接口，因此需要网络。
+  - 缺 key、请求失败或没有当前模型向量时，写入和检索仍可用，`recall` 回退到本地 FTS5 与路径匹配。
+  - `off`：完全关闭向量，零外部向量请求。演示和离线自测使用这一档。
 
 ## 接入 DSH
 

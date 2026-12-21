@@ -5,7 +5,7 @@
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE)
 [![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
 
-**English** · [中文](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/README_ZH.md)
+**English** · [中文](https://github.com/Fqh22/workspace-memory/blob/main/README_ZH.md)
 
 **Switch agents. Keep the decisions behind your code.**
 
@@ -27,7 +27,7 @@ The demo simulates client events and runs the actual MCP server and hooks. It ne
 |---|---|---|---|
 | Dependencies | Text editor | Model runtime or API, sometimes a vector index | Python 3.10+ with SQLite, no extra packages |
 | Token use | Loaded sections count toward the prompt | Summarization and retrieved context | No background model calls. A bounded handoff and up to 3 deduplicated rules per edit or turn |
-| Privacy | Files follow repository access | Depends on where the model and index run | Local SQLite and `HANDOFF.md`. Returned text follows your client's model settings |
+| Privacy | Files follow repository access | Depends on where the model and index run | Local SQLite and `HANDOFF.md`. Default embeddings send text to the configured OpenAI-compatible endpoint when an API key is set. Returned text follows your client's model settings |
 | Concurrent agents | Manual or Git merge | Depends on the backend | Revision checks and three-way merges for compatible checkpoint edits. Optional work claims leave source files unlocked |
 
 ## Connect a client
@@ -39,9 +39,9 @@ Run one setup command at the root of a trusted repository. Append `--dry-run` to
 | Antigravity | `uvx workspace-memory setup antigravity` | Handoff on `SessionStart`. Editing a matching file queues a reminder for the **next model call** (`PreInvocation`) |
 | Codex | `uvx workspace-memory setup codex` | Handoff on `SessionStart` and rules before `apply_patch` |
 | Claude Code | `uvx workspace-memory setup claude` | Handoff on `SessionStart` and rules before `Edit`, `Write` or `MultiEdit` |
-| Other MCP clients | `uvx workspace-memory` over stdio | Ask the agent to call `handoff_pack`, `recall` and `checkpoint_put`. See the [skill template](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md) |
+| Other MCP clients | `uvx workspace-memory` over stdio | Ask the agent to call `handoff_pack`, `recall` and `checkpoint_put`. See the [skill template](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md) |
 
-`setup both` connects Codex and Claude Code. For a smaller tool list in a standalone stdio client, use `uvx workspace-memory --lite`. It exposes only `handoff_pack`, `checkpoint_put`, `remember`, `recall` and `doctor`. For DeepSeek Harness, see the [installation guide](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md) and [optional panel](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/plugin/README.md).
+`setup both` connects Codex and Claude Code. For a smaller tool list in a standalone stdio client, use `uvx workspace-memory --lite`. It exposes only `handoff_pack`, `checkpoint_put`, `remember`, `recall` and `doctor`. For DeepSeek Harness, see the [installation guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md) and [optional panel](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md).
 
 ### Start with your own repository
 
@@ -74,7 +74,7 @@ For the next handoff, give your agent this prompt.
 
 ## Antigravity setup
 
-`setup antigravity` writes project hooks and adds a project MCP entry when no global registration exists. In our `agy 1.5.25` check, `agy mcp list` could omit a project-only entry. Verify the tools inside the workspace. The [setup guide](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md#antigravity) includes the optional global registration.
+`setup antigravity` writes project hooks and adds a project MCP entry when no global registration exists. In our `agy 1.5.25` check, `agy mcp list` could omit a project-only entry. Verify the tools inside the workspace. The [setup guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md#antigravity) includes the optional global registration.
 
 If two registrations match the managed stdio command, hooks keep working. Preview `setup antigravity --dry-run` before removing a duplicate. Setup only removes a project entry it installed and can verify as unchanged. Conflicting targets produce a warning and empty hook output.
 
@@ -82,19 +82,19 @@ If two registrations match the managed stdio command, hooks keep working. Previe
 
 - **Offline hook failed after a cache reset?** Run `uvx --refresh workspace-memory --help` once, restart the client and run `uvx workspace-memory doctor --plain`.
 - **Sharing a local server?** From the project root, run `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`. Configure clients for `http://127.0.0.1:8765/mcp` and check their store IDs with `doctor --plain`. A disabled or unreachable endpoint supplies no context and leaves edits unblocked.
-- **Upgrading from 1.2?** `recall` defaults to the current stdio project. HTTP callers must name the project or explicitly set `all_projects=true`. A single `*` now stays within one path component. Use `**` for nested directories. See [examples](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md).
-- **What stays local?** The installed CLI keeps memory, hook state and setup receipts under `~/.workspace-memory/` by default. Project cards and client configuration live in the repository. A client can send returned context to its model provider. The optional `last_pack.txt` debug copy requires `DSH_RAG_SAVE_LAST_PACK=1` in the installed server.
-- **Leaving a project?** Preview `uvx workspace-memory uninstall --dry-run`, then run `uvx workspace-memory uninstall` to remove managed integration entries. Your handoff and memory remain. One data directory may serve several projects. Review [backup and cleanup](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md) before deleting data.
+- **Upgrading from 1.2?** `recall` defaults to the current stdio project. HTTP callers must name the project or explicitly set `all_projects=true`. A single `*` now stays within one path component. Use `**` for nested directories. See [examples](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md).
+- **What stays local?** The installed CLI keeps memory, hook state and setup receipts under `~/.workspace-memory/` by default. Project cards and client configuration live in the repository. By default, embeddings use an OpenAI-compatible `/embeddings` endpoint and need an API key plus network access; without a key or when the request fails, recall falls back to local keyword and path matching. Set `WORKSPACE_MEMORY_EMBED=off` to disable vectors. A client can send returned context to its model provider. The optional `last_pack.txt` debug copy requires `DSH_RAG_SAVE_LAST_PACK=1` in the installed server.
+- **Leaving a project?** Preview `uvx workspace-memory uninstall --dry-run`, then run `uvx workspace-memory uninstall` to remove managed integration entries. Your handoff and memory remain. One data directory may serve several projects. Review [backup and cleanup](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md) before deleting data.
 
 ## Documentation
 
-- [Installation, Clients, Hooks & Privacy](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/install.md)
-- [Handoff Skill Template (`SKILL.md`)](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/SKILL.md)
-- [MCP Tools, Merge Rules & Offline Publish](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/tools.md)
-- [Architecture & Data Model](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/design.md)
-- [Operations, Backup, Cleanup & Upgrade](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/ops.md)
-- [Context Pack Format](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/pack-format.md)
-- [Roadmap & Release Policy](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/roadmap.md)
-- [Development & Testing](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/docs/dev.md)
+- [Installation, Clients, Hooks & Privacy](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)
+- [Handoff Skill Template (`SKILL.md`)](https://github.com/Fqh22/workspace-memory/blob/main/docs/SKILL.md)
+- [MCP Tools, Merge Rules & Offline Publish](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)
+- [Architecture & Data Model](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md)
+- [Operations, Backup, Cleanup & Upgrade](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md)
+- [Context Pack Format](https://github.com/Fqh22/workspace-memory/blob/main/docs/pack-format.md)
+- [Roadmap & Release Policy](https://github.com/Fqh22/workspace-memory/blob/main/docs/roadmap.md)
+- [Development & Testing](https://github.com/Fqh22/workspace-memory/blob/main/docs/dev.md)
 
 Licensed under the [MIT License](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE).

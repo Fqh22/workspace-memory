@@ -6,7 +6,10 @@
 ## 当前状态
 
 - 安装入口：`uvx workspace-memory`。源码入口：`python src/cli.py` / `python src/server.py`。
-- 默认检索：本地 FTS5 + 路径匹配。向量只使用 OpenAI 兼容 `/embeddings`；设 `WORKSPACE_MEMORY_EMBED=off` 可关闭。
+- 默认向量：OpenAI 兼容 `/embeddings`。未设置 `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` 时，安装命令和源码入口都启用该后端。默认模型 `text-embedding-3-small`，默认地址 `https://api.openai.com/v1`。
+- 向量需要 API key（`OPENAI_API_KEY` 或 `WORKSPACE_MEMORY_EMBED_API_KEY`）和网络。缺 key、请求失败或没有当前模型向量时，`recall` 仍用本地 FTS5 与路径匹配。
+- 设 `WORKSPACE_MEMORY_EMBED=off` 或 `DSH_RAG_EMBED=off` 后完全关闭向量，检索只走本地 FTS5 与路径匹配。
+- 演示和离线自测会把向量设为 `off`，因此不需要模型密钥。
 - `recall` 默认限定当前项目；跨项目必须显式 `all_projects=true` / `--all-projects`。
 - 新鲜度三态：🟢 最新 / 🔴 已过期 / ⚪ 无法比对。缺快照、worktree 分叉或 Git 超时不给假绿灯。
 - 环境变量新名是 `WORKSPACE_MEMORY_*`，旧名 `DSH_RAG_*` 继续可用。
@@ -32,5 +35,5 @@
 已经变化、不要再按旧文执行的部分：
 
 - `recall` 在 v1.3 起默认按当前项目过滤，不再把 `project` 只当展示字段。
-- 源码运行的向量后端默认关闭，与安装版一致。
+- 向量默认已改为 OpenAI 兼容 `/embeddings`，不再使用其他向量后端。
 - 仓库交接正文以本节以上的当前状态为准。
