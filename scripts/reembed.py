@@ -23,14 +23,19 @@ BATCH = 16
 def main() -> int:
     keep_old = "--keep-old" in sys.argv
 
+    if embed.BACKEND == "off":
+        reason = embed.error() or "向量后端已关闭，请先设置 WORKSPACE_MEMORY_EMBED=openai"
+        print("无法重建向量:", reason)
+        return 1
+
     info = embed.probe()
     print("后端:", info["backend"])
-    print("模型:", info["model"], "维度:", info["dim"])
-    print("key :", "有" if info["hasKey"] else "缺失")
+    print("模型:", info["model"], "维度:", info["dim"] if info["dim"] is not None else "自动")
+    print("key :", "有" if info["hasKey"] else "未设置（回环地址免 key）")
     if info["error"]:
         print("自检失败:", info["error"])
         return 1
-    if info["sampleDim"] != info["dim"]:
+    if info["dim"] is not None and info["sampleDim"] != info["dim"]:
         print(f"维度不符：期望 {info['dim']}，实际 {info['sampleDim']}")
         return 1
     print("自检通过，返回维度", info["sampleDim"])

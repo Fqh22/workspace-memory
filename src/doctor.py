@@ -232,7 +232,13 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
         import embed
 
         if embed.BACKEND == "off":
-            checks.append(_check("向量覆盖", "ok", "已关闭，使用本地检索"))
+            err = embed.error()
+            if err:
+                checks.append(_check("向量覆盖", "warn", f"已关闭（{err}）"))
+            else:
+                checks.append(_check("向量覆盖", "ok", "已关闭，使用本地检索"))
+        elif embed.error():
+            checks.append(_check("向量覆盖", "warn", f"配置异常：{embed.error()}"))
         else:
             missing_vec = store.missing_vectors(embed.MODEL_NAME)
             checks.append(_check(

@@ -290,17 +290,23 @@ def make_handlers(
         return ok(f"id={mid}: {msg}")
 
     def tool_memory_stats(_: dict[str, Any]) -> dict[str, Any]:
-        s = get_store().stats()
         rt = get_runtime()
         import embed as embed_mod
 
+        vec_off = embed_mod.BACKEND == "off"
+        s = get_store().stats(None if vec_off else embed_mod.MODEL_NAME)
         embed_err = embed_mod.error()
+        missing_vec = s.get("missing_vectors", 0)
         lines = [
             f"记忆总数: {s['total']}",
             f"生效中: {s['active']}",
             f"已向量化: {s['vectors']}",
-            f"缺向量: {s.get('missing_vectors', 0)}"
-            + ("（跑 scripts/backfill_vectors.py 补）" if s.get("missing_vectors") else ""),
+            (
+                "缺向量: 0（向量已关闭）"
+                if vec_off
+                else f"缺向量: {missing_vec}"
+                + ("（跑 scripts/backfill_vectors.py 补）" if missing_vec else "")
+            ),
             f"项目数: {s['projects']}",
             f"会话台账: {s.get('sessions', 0)}",
             "按类型: " + ("，".join(f"{k}={v}" for k, v in (s.get("kinds") or {}).items()) or "（空）"),
@@ -308,8 +314,8 @@ def make_handlers(
             f"结构版本: v{(s.get('schema') or {}).get('version', '?')}"
             + ("（有迁移备份表 _v4_*）" if (s.get("schema") or {}).get("leftovers") else ""),
             (
-                "向量模型: 已关闭（本地检索）"
-                if embed_mod.BACKEND == "off"
+                (f"向量模型: 已关闭（{embed_err}）" if embed_err else "向量模型: 已关闭（本地检索）")
+                if vec_off
                 else f"向量模型: {embed_mod.MODEL_NAME}" + (f"（不可用: {embed_err}）" if embed_err else "（正常）")
             ),
         ]

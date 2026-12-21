@@ -175,10 +175,18 @@ class SearchMixin:
         np = _numpy()
         if np is not None:
             vecs: list[Any] = []
+            dims: set[int] = set()
             for r in rows:
                 ids.append(int(r["memory_id"]))
-                vecs.append(np.frombuffer(r["vec"], dtype=np.float32))
-            mat: Any = np.vstack(vecs) if vecs else np.zeros((0, 1), dtype=np.float32)
+                arr = np.frombuffer(r["vec"], dtype=np.float32)
+                dims.add(int(arr.shape[0]))
+                vecs.append(arr)
+            if not vecs:
+                mat: Any = np.zeros((0, 1), dtype=np.float32)
+            elif len(dims) == 1:
+                mat = np.vstack(vecs)
+            else:
+                mat = vecs
         else:
             py_vecs: list[array.array] = []
             for r in rows:
@@ -218,7 +226,7 @@ class SearchMixin:
                 return []
             if len(positions) != len(ids):
                 ids = [ids[i] for i in positions]
-                mat = mat[positions] if np is not None else [mat[i] for i in positions]
+                mat = [mat[i] for i in positions] if (np is None or isinstance(mat, list)) else mat[positions]
         out = embed([query])
         if not out:
             return []
@@ -227,7 +235,14 @@ class SearchMixin:
             return _cosine_top_k_py(ids, mat, [float(x) for x in out[0]], k)
 
         qv = np.asarray(out[0], dtype=np.float32)
-        if mat.shape[1] != qv.shape[0]:
+        if isinstance(mat, list):
+            filtered = [(mid, v) for mid, v in zip(ids, mat) if v.shape[0] == qv.shape[0]]
+            if not filtered:
+                return []
+            ids = [mid for mid, _ in filtered]
+            mat = np.vstack([v for _, v in filtered])
+            k = min(limit * 4, len(ids))
+        elif mat.shape[1] != qv.shape[0]:
             return []
         qn = np.linalg.norm(qv)
         if qn == 0:

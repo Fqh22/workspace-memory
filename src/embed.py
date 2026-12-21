@@ -1,9 +1,10 @@
 """OpenAI-compatible embedding client.
 
-The only vector format is the OpenAI embeddings API:
-POST {base}/embeddings with JSON {model, input} and a Bearer token.
-Set WORKSPACE_MEMORY_EMBED=off or DSH_RAG_EMBED=off to disable vectors and
-keep retrieval on local FTS5 plus path matching.
+Vectors are off by default so retrieval stays local (SQLite FTS5 plus path
+matching) with zero external API calls. When enabled with
+WORKSPACE_MEMORY_EMBED=openai (or legacy DSH_RAG_EMBED=openai), the only
+supported vector format is the OpenAI embeddings API:
+POST {base}/embeddings with JSON {model, input} and an optional Bearer token.
 
 ⚠️ Changing model or dimensions requires rebuilding vectors with scripts/reembed.py.
 """
@@ -13,12 +14,28 @@ import hashlib
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
 import envcfg
 
-BACKEND = "off" if envcfg.get("EMBED").lower() == "off" else "openai"
+_OFF_VALUES = frozenset({"", "off", "0", "false", "none"})
+_ON_VALUES = frozenset({"openai", "on", "1", "true"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+_raw_backend = envcfg.get("EMBED").lower()
+_config_error: str | None = None
+if _raw_backend in _OFF_VALUES:
+    BACKEND = "off"
+elif _raw_backend in _ON_VALUES:
+    BACKEND = "openai"
+else:
+    BACKEND = "off"
+    _config_error = (
+        f"不支持的向量后端 '{_raw_backend}'；仅支持 OpenAI 兼容格式"
+        "（设 WORKSPACE_MEMORY_EMBED=openai）或 off"
+    )
 
 OPENAI_BASE_URL = (
     envcfg.get("EMBED_BASE_URL")
@@ -26,7 +43,20 @@ OPENAI_BASE_URL = (
     or "https://api.openai.com/v1"
 ).rstrip("/")
 OPENAI_MODEL = envcfg.get("EMBED_MODEL", "text-embedding-3-small")
-OPENAI_DIM = int(envcfg.get("EMBED_DIM", "1536"))
+
+_RAW_DIM = envcfg.get("EMBED_DIM")
+OPENAI_DIM: int | None = None
+if _RAW_DIM:
+    try:
+        _parsed_dim = int(_RAW_DIM)
+        if _parsed_dim > 0:
+            OPENAI_DIM = _parsed_dim
+        elif BACKEND == "openai":
+            _config_error = f"WORKSPACE_MEMORY_EMBED_DIM 必须是正整数，收到: {_RAW_DIM!r}"
+    except ValueError:
+        if BACKEND == "openai":
+            _config_error = f"WORKSPACE_MEMORY_EMBED_DIM 必须是正整数，收到: {_RAW_DIM!r}"
+
 OPENAI_BATCH = 32
 OPENAI_TIMEOUT = 10
 OPENAI_RETRIES = 1
@@ -34,21 +64,30 @@ MAX_CHARS = 4000
 CACHE_MAX = 512
 
 if BACKEND == "off":
-    DIM = 0
+    DIM: int | None = 0
     MODEL_NAME = "off"
 else:
     DIM = OPENAI_DIM
-    MODEL_NAME = f"openai/{OPENAI_MODEL}@{OPENAI_DIM}"
+    MODEL_NAME = (
+        f"openai/{OPENAI_MODEL}@{OPENAI_DIM}"
+        if OPENAI_DIM is not None
+        else f"openai/{OPENAI_MODEL}"
+    )
 
-_error: str | None = None
+_error: str | None = _config_error
 _cache: OrderedDict[str, list[float]] = OrderedDict()
 _KEY: str | None = None
-_KEY_NAMES = ("OPENAI_API_KEY", "WORKSPACE_MEMORY_EMBED_API_KEY", "DSH_RAG_EMBED_API_KEY")
+_KEY_NAMES = ("WORKSPACE_MEMORY_EMBED_API_KEY", "DSH_RAG_EMBED_API_KEY", "OPENAI_API_KEY")
 
 
 def _key(text: str) -> str:
     """Cache key for the truncated text actually sent to the provider."""
     return hashlib.sha1(text[:MAX_CHARS].encode("utf-8")).hexdigest()
+
+
+def _is_loopback_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
 
 
 def error() -> str | None:
@@ -62,7 +101,7 @@ def embeddings_url() -> str:
 
 
 def get_key() -> str | None:
-    """Read the OpenAI-compatible API key from the environment."""
+    """Read the OpenAI-compatible API key; dedicated env names win over OPENAI_API_KEY."""
     global _KEY, _error
     if _KEY:
         return _KEY
@@ -71,28 +110,35 @@ def get_key() -> str | None:
         if raw and raw.strip():
             _KEY = raw.strip()
             return _KEY
-    current = envcfg.get("EMBED_API_KEY")
-    if current:
-        _KEY = current
-        return _KEY
-    _error = "找不到 OpenAI 兼容 API key（找过：OPENAI_API_KEY、WORKSPACE_MEMORY_EMBED_API_KEY）"
+    if _is_loopback_url(OPENAI_BASE_URL):
+        return None
+    _error = (
+        "找不到 OpenAI 兼容 API key"
+        "（找过：WORKSPACE_MEMORY_EMBED_API_KEY、DSH_RAG_EMBED_API_KEY、OPENAI_API_KEY）"
+    )
     return None
 
 
 def _openai_embed(batch: list[str]) -> list[list[float]]:
+    if _config_error:
+        raise RuntimeError(_config_error)
     key = get_key()
-    if not key:
+    if not key and not _is_loopback_url(OPENAI_BASE_URL):
         raise RuntimeError(_error or "缺少 key")
 
     payload: dict[str, object] = {"model": OPENAI_MODEL, "input": batch}
-    if envcfg.get("EMBED_DIM"):
+    if OPENAI_DIM is not None:
         payload["dimensions"] = OPENAI_DIM
+
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         embeddings_url(),
         data=body,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
 
@@ -119,6 +165,9 @@ def embed(texts: list[str]) -> list[list[float]] | None:
     if not texts:
         return []
     if BACKEND == "off":
+        return None
+    if _config_error:
+        _error = _config_error
         return None
 
     todo: list[tuple[str, str]] = []
@@ -157,15 +206,18 @@ def embed(texts: list[str]) -> list[list[float]] | None:
 
 
 def probe() -> dict:
-    """Self-check: backend config and one live call."""
+    """Self-check: backend config and one live call when enabled and valid."""
     info = {
         "backend": BACKEND,
         "model": MODEL_NAME,
         "dim": DIM,
-        "hasKey": bool(get_key()),
+        "url": embeddings_url() if BACKEND != "off" else None,
+        "hasKey": bool(get_key()) if (BACKEND != "off" and not _config_error) else False,
         "sampleDim": None,
-        "error": None,
+        "error": _config_error,
     }
+    if BACKEND == "off" or _config_error:
+        return info
     vecs = embed(["连通性自检"])
     if vecs:
         info["sampleDim"] = len(vecs[0])

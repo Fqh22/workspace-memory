@@ -37,7 +37,7 @@
 | `projects` | 项目名、目录记录与归档标记 |
 | `memories` | 交接、checkpoint、决策、踩坑、事实、待办、会话摘要（`active` / `superseded` / `draft` / `archived`） |
 | `sessions` | DSH 会话台账、压缩与接力度量 |
-| `vectors` | 按向量模型隔离的嵌入向量 |
+| `vectors` | 按向量模型隔离的嵌入向量（默认 `off` 不写入；启用 `openai` 后仅支持 OpenAI 兼容 `/embeddings`） |
 | `memories_fts` | FTS5 全文索引（中文 bigram 切词） |
 | `pages`、`chunks` | 长文档目录项与可检索段落 |
 | `handoff_snapshots` | 已发布版本（`project + revision`）对应的 Git/文件现场指纹快照 |

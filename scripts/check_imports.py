@@ -29,7 +29,6 @@ CORE = (
     "paths",
     "schema",
     "card",
-    "platform_info",
     "engine",
     "mcp_schemas",
     "transport_http",

@@ -28,6 +28,11 @@ BATCH = 16
 def main() -> int:
     dry = "--dry-run" in sys.argv
 
+    if embed.BACKEND == "off":
+        reason = embed.error() or "向量后端已关闭，请先设置 WORKSPACE_MEMORY_EMBED=openai"
+        print("无法补齐向量:", reason)
+        return 1
+
     s = Store()
     rows = s.missing_vectors(embed.MODEL_NAME)
     print(f"模型: {embed.MODEL_NAME}")
@@ -39,8 +44,9 @@ def main() -> int:
     if not rows or dry:
         return 0
 
-    if not embed.probe()["hasKey"]:
-        print("没有可用的 embedding 凭据，先配 key 再跑；关键词检索不受影响。")
+    info = embed.probe()
+    if info["error"]:
+        print(f"embedding 自检失败: {info['error']}；关键词检索不受影响。")
         return 1
 
     ok = failed = 0

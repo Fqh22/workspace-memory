@@ -7,26 +7,24 @@ from pathlib import Path
 import envcfg
 
 
+def _set_default(suffix: str, value: str) -> str:
+    resolved = envcfg.get(suffix) or value
+    os.environ[envcfg.CURRENT_PREFIX + suffix] = resolved
+    os.environ[envcfg.LEGACY_PREFIX + suffix] = resolved
+    return resolved
+
+
 def _configure():
     envcfg.apply_aliases()
     cwd = Path.cwd()
     project = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
-    parent = envcfg.get("PROJECTS_ROOT") or str(project.parent)
-    os.environ.setdefault("DSH_RAG_PROJECTS_ROOT", parent)
-    os.environ.setdefault("WORKSPACE_MEMORY_PROJECTS_ROOT", parent)
+    parent = _set_default("PROJECTS_ROOT", str(project.parent))
     key = hashlib.sha256(os.fsencode(os.path.normcase(Path(parent).resolve()))).hexdigest()[:16]
-    data = envcfg.get("DATA") or str(Path.home() / ".workspace-memory" / key)
-    os.environ.setdefault("DSH_RAG_DATA", data)
-    os.environ.setdefault("WORKSPACE_MEMORY_DATA", data)
-    handoffs = envcfg.get("HANDOFFS_ROOT") or str(Path(data) / "handoffs")
-    os.environ.setdefault("DSH_RAG_HANDOFFS_ROOT", handoffs)
-    os.environ.setdefault("WORKSPACE_MEMORY_HANDOFFS_ROOT", handoffs)
-    os.environ.setdefault("DSH_RAG_EMBED", "openai")
-    os.environ.setdefault("WORKSPACE_MEMORY_EMBED", "openai")
-    os.environ.setdefault("DSH_RAG_SAVE_LAST_PACK", "0")
-    os.environ.setdefault("WORKSPACE_MEMORY_SAVE_LAST_PACK", "0")
-    os.environ.setdefault("DSH_RAG_DOCTOR_DSH", "0")
-    os.environ.setdefault("WORKSPACE_MEMORY_DOCTOR_DSH", "0")
+    data = _set_default("DATA", str(Path.home() / ".workspace-memory" / key))
+    _set_default("HANDOFFS_ROOT", str(Path(data) / "handoffs"))
+    _set_default("EMBED", "off")
+    _set_default("SAVE_LAST_PACK", "0")
+    _set_default("DOCTOR_DSH", "0")
 
 
 def serve():

@@ -6,7 +6,7 @@
 ## 当前状态
 
 - 安装入口：`uvx workspace-memory`。源码入口：`python src/cli.py` / `python src/server.py`。
-- 默认检索：本地 FTS5 + 路径匹配。向量只使用 OpenAI 兼容 `/embeddings`；设 `WORKSPACE_MEMORY_EMBED=off` 可关闭。
+- 默认检索：本地 FTS5 + 路径匹配（向量默认 `off`，零外部请求）。可选语义向量唯一支持 OpenAI 兼容 `/embeddings`（显式设 `WORKSPACE_MEMORY_EMBED=openai` 启用；专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于 `OPENAI_API_KEY`，本机回环地址可免 Key）。
 - `recall` 默认限定当前项目；跨项目必须显式 `all_projects=true` / `--all-projects`。
 - 新鲜度三态：🟢 最新 / 🔴 已过期 / ⚪ 无法比对。缺快照、worktree 分叉或 Git 超时不给假绿灯。
 - 环境变量新名是 `WORKSPACE_MEMORY_*`，旧名 `DSH_RAG_*` 继续可用。
@@ -27,7 +27,7 @@
 
 ## 历史研究（2026-11，已过时）
 
-早期仓库名是 `dsh-rag`。当时的 census 结论是：不要从对话猜项目，不要重建会话回放器，不要按项目推送零消费的 pitfall。那些止损线仍然成立。
+早期仓库名是 `dsh-rag`。当时的 census 结论是：不要从对话猜项目，不要重建会话回放器，不要按项目推送零消费的 pitfall。另外 2026-11 在开启向量时做的 `recall` 评测显示：字面原词 top3 为 100%，但改说法 top1 仅 33%，且不可答问题会硬凑 top1——这是保持默认关闭向量的实证依据。那些止损线仍然成立。
 
 已经变化、不要再按旧文执行的部分：
 

@@ -49,7 +49,6 @@ py-modules = [
     "merge",
     "pages",
     "paths",
-    "platform_info",
     "projects",
     "schema",
     "server",
