@@ -24,17 +24,20 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           test "$(python -c 'import importlib.metadata as m; print(m.version("workspace-memory"))')" = "$VERSION"
           python -c "import json, sys; d = json.load(open('server.json', encoding='utf-8')); v = sys.argv[1]; assert d['version'] == v and d['packages'][0]['version'] == v, (d['version'], d['packages'][0]['version'], v)" "$VERSION"
+          (
+            cd "$RUNNER_TEMP"
+            test "$(workspace-memory --version)" = "workspace-memory $VERSION"
+            workspace-memory demo
+            printf '%s\n%s\n%s\n%s\n' \
+              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+              '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+              '{"jsonrpc":"2.0","id":3,"method":"prompts/list"}' \
+              '{"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}' \
+              | workspace-memory \
+              | python -c 'import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert lines[0]["result"]["serverInfo"]["name"]=="workspace-memory"; tools=lines[1]["result"]["tools"]; assert len(tools)==13 and all("annotations" in t for t in tools), len(tools); prompts=lines[2]["result"]["prompts"]; assert len(prompts)==3, len(prompts); rtpls=lines[3]["result"]["resourceTemplates"]; assert len(rtpls)==3, len(rtpls)'
+          )
+          python -m pip install -r requirements.txt
           python -B scripts/run_selftests.py
-          cd "$RUNNER_TEMP"
-          test "$(workspace-memory --version)" = "workspace-memory $VERSION"
-          workspace-memory demo
-          printf '%s\n%s\n%s\n%s\n' \
-            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
-            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-            '{"jsonrpc":"2.0","id":3,"method":"prompts/list"}' \
-            '{"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}' \
-            | workspace-memory \
-            | python -c 'import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert lines[0]["result"]["serverInfo"]["name"]=="workspace-memory"; tools=lines[1]["result"]["tools"]; assert len(tools)==13 and all("annotations" in t for t in tools), len(tools); prompts=lines[2]["result"]["prompts"]; assert len(prompts)==3, len(prompts); rtpls=lines[3]["result"]["resourceTemplates"]; assert len(rtpls)==3, len(rtpls)'
       - uses: actions/upload-artifact@v7
         with:
           name: distributions

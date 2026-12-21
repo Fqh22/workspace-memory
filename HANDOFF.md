@@ -1,6 +1,6 @@
 # HANDOFF · Workspace Memory
 
-> Current line: `main` (v1.4.0-ready; latest tagged release is `v1.3.0`)
+> Current release: `v1.4.0` (2026-12-21)
 > Purpose: **Switch agents. Keep the decisions behind your code.** Active cross-client handoffs live in `HANDOFF.md`; file-specific constraints surface deterministically by path.
 
 ## Current State
@@ -22,7 +22,6 @@
 1. Record real-session adoption metrics across Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode (separating config installed, event observed, and model acted on the handoff).
 2. Compare `lite` vs. `core` vs. `full` tool-selection accuracy and prompt overhead on identical tasks.
 3. Measure hook startup, Git freshness, and FTS5 latency on large monorepos and multi-file patches.
-4. Cut `v1.4.0` when ready (bump `pyproject.toml`, `server.json`, `src/mcp_schemas.py`, `CHANGELOG.md`, push tag `v1.4.0`, close superseded PRs `#4`/`#6`, and optionally publish to the official MCP Registry).
 
 ## Non-Goals (Do Not Re-propose)
 

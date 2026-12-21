@@ -3,7 +3,7 @@
   "name": "io.github.Fqh22/workspace-memory",
   "title": "Workspace Memory",
   "description": "Resume coding across agents with local handoffs, Git freshness checks and path-scoped decisions.",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "repository": {
     "url": "https://github.com/Fqh22/workspace-memory",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "workspace-memory",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

@@ -8,7 +8,7 @@ Workspace Memory focuses on one core loop: **switch agents and continue the next
 - **Non-goals**: No background model rewriting of memory, no mandatory third-party runtime dependencies, no hidden Git branches/worktrees, no cloud sync, and no claiming "hook returned text" equals "model adopted it".
 - **Vector defaults**: Retrieval stays local (`WORKSPACE_MEMORY_EMBED=off`) by default. Optional semantic recall supports only OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`).
 
-## Delivered in v1.3.0 & Unreleased `main`
+## Delivered in v1.4.0
 
 - Project-scoped `recall` by default (`all_projects=true` / `--all-projects` for cross-project search).
 - Five-tool `--lite` mode and clean 13-tool `core` default for both stdio and HTTP.
@@ -23,4 +23,3 @@ Workspace Memory focuses on one core loop: **switch agents and continue the next
 1. Record real-session adoption metrics across Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode (separating config written, event observed, and model acted on the handoff).
 2. Compare `lite` vs `core` vs `full` tool-selection accuracy and prompt overhead on identical tasks.
 3. Measure hook startup, Git check, and local FTS5 latency on large monorepos and multi-file patches.
-4. Cut `v1.4.0` to publish the upgraded defaults, clients, Prompts/Resources, and `server.json` to PyPI, GitHub Releases, and the official MCP Registry.

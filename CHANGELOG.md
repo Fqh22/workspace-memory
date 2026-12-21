@@ -5,15 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
 ### Added
 - MCP `prompts` (`resume`, `handoff`, `remember-rule`) and `resources` (`workspace-memory://projects/{project}/handoff`, `.../pack`, `.../decisions`) over both stdio and Streamable HTTP.
 - Project-local `setup` / `uninstall` / `doctor --plain` support for Gemini CLI (`.gemini/settings.json`) and OpenCode (`opencode.json`).
 - Standard `agentskills.io` skill at `skills/workspace-memory-handoff/SKILL.md` (compatible with `npx skills add Fqh22/workspace-memory`; mirrored at `docs/SKILL.md`).
-- Full client compatibility guides (`docs/en/clients.md`, `docs/clients.md`) with one-click VS Code and Cursor install badges and copy-paste configs for Claude Desktop, Windsurf, Cline/Roo Code, and Zed.
+- Full client compatibility guides (`docs/en/clients.md`, `docs/clients.md`) with one-click VS Code and Cursor install badges, copy-paste configs for Claude Desktop, Windsurf, Cline/Roo Code, and Zed, and an honest per-client verification status matrix.
 - GitHub Issue templates (bug report, client compatibility/adoption report, feature request), PR template, Dependabot config, and cross-platform CI matrix (`ubuntu`, `macos`, `windows`).
-- `scripts/selftest_ecosystem.py` validating MCP Prompts/Resources, Gemini CLI/OpenCode setup, Skill frontmatter, registry manifests, install badge payloads, and community templates.
-- Dedicated **Keyword + Path (`off`) vs. Hybrid Vector (`openai`)** comparison docs in `docs/en/design.md`, `docs/design.md`, `docs/en/tools.md`, `docs/tools.md`, `README.md`, and `README_ZH.md` (covering FTS5, RRF `k=60`, paraphrase recall, unrelated-query false positives, latency/privacy, maintenance, and `numpy` acceleration).
-- Daily workflow summary in `README.md` / `README_ZH.md` and refreshed English repository `HANDOFF.md`, `AGENTS.md`, and `requirements.txt`.
+- `scripts/selftest_ecosystem.py` validating MCP Prompts/Resources, Gemini CLI/OpenCode setup, Skill frontmatter, registry manifests, install badge payloads, community templates, English defaults, and doc anchor consistency.
+- Dedicated **Keyword vs. Vector** retrieval comparison docs in `docs/en/design.md`, `docs/design.md`, `docs/en/tools.md`, `docs/tools.md`, `README.md`, and `README_ZH.md` (covering FTS5, RRF `k=60`, paraphrase recall, unrelated-query false positives, latency/privacy, maintenance, and `numpy` acceleration).
+- Storefront polish in `README.md` / `README_ZH.md` with a real collapsible `resume --path src/pay.py` output preview, clear hook vs. hookless wording, daily workflow summary, and refreshed English repository `HANDOFF.md`, `AGENTS.md`, and `requirements.txt`.
 - Remaining English defaults polish across `embed.py`, `cleanup.py`, `pages.py`, `store_handoff.py`, `cli.py`, `wm_onboard.py`, and `server.py` (with full `WORKSPACE_MEMORY_LANG=zh` compatibility).
 - Updated GitHub Actions workflows to `checkout@v7`, `setup-python@v7`, `setup-node@v7`, `upload-artifact@v7`, and `download-artifact@v8`.
 - Official MCP Registry manifest (`server.json`, schema `2025-12-11`) and PyPI ownership marker in `README.md`.

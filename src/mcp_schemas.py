@@ -10,7 +10,7 @@ SERVER_NAME = "workspace-memory"
 try:
     SERVER_VERSION = _pkg_version("workspace-memory")
 except PackageNotFoundError:
-    SERVER_VERSION = "1.3.0"
+    SERVER_VERSION = "1.4.0"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
