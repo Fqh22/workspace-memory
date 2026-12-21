@@ -21,18 +21,18 @@ jobs:
           python -m build
           python -m twine check --strict dist/*
           python -m pip install dist/*.whl
-          test "v$(python -c 'import importlib.metadata as m; print(m.version("workspace-memory"))')" = "$GITHUB_REF_NAME"
-          python scripts/selftest_hooks.py
-          python scripts/selftest_onboarding.py
-          python scripts/selftest_antigravity.py
-          python scripts/selftest_v121.py
-          python scripts/selftest_scenarios.py
-          python scripts/selftest_experience.py
-          python scripts/selftest_update.py
+          VERSION="${GITHUB_REF_NAME#v}"
+          test "$(python -c 'import importlib.metadata as m; print(m.version("workspace-memory"))')" = "$VERSION"
+          python -c "import json, sys; d = json.load(open('server.json', encoding='utf-8')); v = sys.argv[1]; assert d['version'] == v and d['packages'][0]['version'] == v, (d['version'], d['packages'][0]['version'], v)" "$VERSION"
+          python -B scripts/run_selftests.py
           cd "$RUNNER_TEMP"
-          test "$(workspace-memory --version)" = "workspace-memory ${GITHUB_REF_NAME#v}"
+          test "$(workspace-memory --version)" = "workspace-memory $VERSION"
           workspace-memory demo
-          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' | workspace-memory | python -c 'import json,sys; assert json.load(sys.stdin)["result"]["serverInfo"]["name"] == "workspace-memory"'
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | workspace-memory \
+            | python -c 'import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert lines[0]["result"]["serverInfo"]["name"]=="workspace-memory"; tools=lines[1]["result"]["tools"]; assert len(tools)==13 and all("annotations" in t for t in tools), len(tools)'
       - uses: actions/upload-artifact@v4
         with:
           name: distributions
@@ -45,26 +45,44 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: distributions
           path: dist
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          ver = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          body = m.group(1).strip() if m else ""
+          if body:
+              Path("dist/RELEASE_NOTES.md").write_text(body + "\n", encoding="utf-8")
+              print("extracted=true")
+          else:
+              print("extracted=false")
+          PY
       - name: Publish release and checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
           sha256sum *.whl *.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Workspace Memory $GITHUB_REF_NAME" --generate-notes \
-            --notes 'Try `uvx workspace-memory demo` for a simulated Codex to Antigravity handoff using real local MCP calls.
-
-          - Create a starter handoff with `init`, preview a rule with `resume --path src/pay.py` and verify routing with `doctor --plain`.
-          - Use `uvx workspace-memory --lite` for five stdio tools. See recent writes and conflicts with `status --stats --plain`.
-          - Get more reliable freshness checks for renamed and non-ASCII files. Antigravity now keeps queued reminders across turns.
-
-          **Upgrading from 1.2** — `recall` uses the current stdio project. HTTP requires a project or explicit `all_projects=true`. Use `**` to match across directories. The installed server saves `last_pack.txt` only with `DSH_RAG_SAVE_LAST_PACK=1`.' \
-            *.whl *.tar.gz SHA256SUMS
+          if [ -s RELEASE_NOTES.md ]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Workspace Memory $GITHUB_REF_NAME" \
+              --notes-file RELEASE_NOTES.md \
+              *.whl *.tar.gz SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Workspace Memory $GITHUB_REF_NAME" --generate-notes \
+              *.whl *.tar.gz SHA256SUMS
+          fi
 
   pypi:
     needs: build

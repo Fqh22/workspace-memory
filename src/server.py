@@ -198,15 +198,19 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": _visible_tools()}}
 
     if method == "tools/call":
+        zh = envcfg.lang() == "zh"
         name = params.get("name")
         args = params.get("arguments") or {}
         if ACTIVE_TOOL_PROFILE != "full" and name not in {t["name"] for t in _visible_tools()}:
-            return {"jsonrpc": "2.0", "id": rid,
-                    "error": {"code": -32601, "message": f"工具在当前模式({ACTIVE_TOOL_PROFILE})未启用: {name}"}}
+            msg = (
+                f"工具在当前模式({ACTIVE_TOOL_PROFILE})未启用: {name}"
+                if zh else f"Tool not enabled in profile '{ACTIVE_TOOL_PROFILE}': {name}"
+            )
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": msg}}
         handler = HANDLERS.get(name)
         if handler is None:
-            return {"jsonrpc": "2.0", "id": rid,
-                    "error": {"code": -32601, "message": f"未知工具: {name}"}}
+            msg = f"未知工具: {name}" if zh else f"Unknown tool: {name}"
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": msg}}
         try:
             result = handler(args)
         except projects_mod.HandoffConflict as exc:
@@ -220,6 +224,9 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
             hint = (
                 f"{exc}\n冲突合并提示：请先重读看板（当前 expected_revision={cur_rev or '请重读'}），"
                 "务必合并保留另一位 Agent 刚写入的 validation / done 条目，不要整段覆盖后重试。"
+                if zh else
+                f"{exc}\nMerge hint: re-read the handoff (current expected_revision={cur_rev or 're-read'}) "
+                "and preserve the other agent's validation / done items before retrying."
             )
             result = {
                 **_err(hint),
@@ -230,7 +237,10 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
             }
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
-            result = _err(f"工具执行失败: {type(exc).__name__}: {exc}")
+            result = _err(
+                f"工具执行失败: {type(exc).__name__}: {exc}"
+                if zh else f"Tool execution failed: {type(exc).__name__}: {exc}"
+            )
         if name in ("checkpoint_put", "handoff_put") and store is not None:
             try:
                 from wm_hooks import record_publication
@@ -245,8 +255,8 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
     if rid is not None:
-        return {"jsonrpc": "2.0", "id": rid,
-                "error": {"code": -32601, "message": f"未实现的方法: {method}"}}
+        msg = f"未实现的方法: {method}" if envcfg.lang() == "zh" else f"Method not implemented: {method}"
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": msg}}
     return None
 
 

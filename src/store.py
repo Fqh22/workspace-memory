@@ -306,7 +306,7 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         """
         project = self.normalize_project(project)
         kind = (kind or "fact").strip() or "fact"
-        title = (title or "").strip()[:200] or "(无标题)"
+        title = (title or "").strip()[:200] or ("(无标题)" if envcfg.lang() == "zh" else "(untitled)")
         content = (content or "").strip()
         ts = ts or now_iso()
         h = self._hash(project, title, content)
@@ -600,17 +600,21 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         2. FTS 索引（rowid 对齐，先删后插）
         3. 向量 —— 默认由本方法重算；语义检索依赖它，调用方很容易忘
         """
+        zh = envcfg.lang() == "zh"
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM memories WHERE id = ?", (int(memory_id),)
             ).fetchone()
             if not row:
-                return False, f"id={memory_id} 不存在"
+                return False, f"id={memory_id} 不存在" if zh else f"id={memory_id} does not exist"
             if row["kind"] in {"handoff", "checkpoint", "baseline"}:
-                return False, "交接和基线必须通过 checkpoint_put 或 handoff_put 校验版本并发布"
+                return False, (
+                    "交接和基线必须通过 checkpoint_put 或 handoff_put 校验版本并发布"
+                    if zh else "Handoff, checkpoint, and baseline records must be updated via checkpoint_put or handoff_put."
+                )
 
             new_title = (title if title is not None else row["title"])
-            new_title = (new_title or "").strip()[:200] or "(无标题)"
+            new_title = (new_title or "").strip()[:200] or ("(无标题)" if zh else "(untitled)")
             new_content = (content if content is not None else row["content"])
             new_content = (new_content or "").strip()
 
@@ -620,14 +624,17 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
                 if meta is not None else row["meta_json"]
             )
             if new_hash == row["content_hash"] and new_meta == row["meta_json"]:
-                return True, "内容没有变化"
+                return True, "内容没有变化" if zh else "No changes"
 
             dup = self._conn.execute(
                 "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
                 (new_hash, int(memory_id)),
             ).fetchone()
             if dup:
-                return False, f"与 id={dup['id']} 内容重复，未修改"
+                return False, (
+                    f"与 id={dup['id']} 内容重复，未修改"
+                    if zh else f"Duplicate of id={dup['id']}; unchanged"
+                )
 
             self._conn.execute(
                 "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, updated_at=? "
@@ -641,7 +648,7 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         if reembed:
             self._reembed(int(memory_id), new_title, new_content)
 
-        return True, "已更新"
+        return True, "已更新" if zh else "Updated"
 
     def _reembed(self, memory_id: int, title: str, content: str) -> None:
         """重算一条记忆的向量。

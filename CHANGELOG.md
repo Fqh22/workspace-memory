@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- Official MCP Registry manifest (`server.json`, schema `2025-12-11`) and PyPI ownership marker in `README.md`.
+- Full English default output across MCP tool responses, JSON-RPC errors, conflict merge hints, `doctor`, and `memory_stats` (`WORKSPACE_MEMORY_LANG=zh` retains full Chinese output).
+- Streamable HTTP `2025-06-18` header/negotiation support: `MCP-Protocol-Version` response header, bounded optional `Mcp-Session-Id` tracking with `DELETE /mcp` cleanup, and single-event SSE responses when `Accept` explicitly requests `text/event-stream` without `application/json`.
 - Full English documentation under `docs/en/` (`install.md`, `tools.md`, `design.md`, `ops.md`, `pack-format.md`, `roadmap.md`, `dev.md`).
 - English MCP tool descriptions, `SERVER_INSTRUCTIONS`, and MCP 2025-06-18 `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on all 19 tools.
 - Language setting `WORKSPACE_MEMORY_LANG` (`en` default, `zh` supported) for rendered `HANDOFF.md`, context packs, freshness status, and active claims.

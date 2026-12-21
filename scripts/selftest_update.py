@@ -18,6 +18,7 @@ os.environ["DSH_RAG_DATA"] = str(tmp / "data")
 os.environ["DSH_RAG_PROJECTS_ROOT"] = str(tmp / "projects")
 os.environ["DSH_RAG_HANDOFFS_ROOT"] = str(tmp / "cards")
 os.environ["DSH_RAG_EMBED"] = "off"
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 sys.path.insert(0, str(SRC))
 
 import embed  # noqa: E402

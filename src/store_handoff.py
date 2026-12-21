@@ -421,6 +421,8 @@ class HandoffMixin:
             if status == "conflict":
                 raise projects_mod.HandoffConflict(
                     "交接版本已变更或缺失。请先读取当前 HANDOFF.md，再提交 expected_revision。"
+                    if envcfg.lang() == "zh" else
+                    "Handoff revision changed or missing. Re-read HANDOFF.md and pass expected_revision."
                 )
             yield revision, projects_mod.is_file_only_handoff(text)
 
@@ -439,17 +441,22 @@ class HandoffMixin:
 
         若无祖先快照、目标为手工看板或存在真实字段冲突，仍抛出 HandoffConflict。
         """
+        zh = envcfg.lang() == "zh"
         project = self.normalize_project(project)
         exp_rev = str(expected_revision or "").strip()
         if not exp_rev or exp_rev == projects_mod.MISSING_REVISION:
             raise projects_mod.HandoffConflict(
                 "交接版本已变更或缺失。请先读取当前 HANDOFF.md，再提交 expected_revision。"
+                if zh else
+                "Handoff revision changed or missing. Re-read HANDOFF.md and pass expected_revision."
             )
         base_snap = self.get_snapshot(project, exp_rev)
         base_meta = base_snap.get("checkpoint_meta") if isinstance(base_snap, dict) else None
         if not isinstance(base_meta, dict):
             raise projects_mod.HandoffConflict(
                 "交接版本已变更（缺少基线快照，无法自动合并）。请先读取当前 HANDOFF.md，再提交 expected_revision。"
+                if zh else
+                "Handoff revision changed (no base snapshot for auto-merge). Re-read HANDOFF.md and pass expected_revision."
             )
 
         path = projects_mod.handoff_path(project)
@@ -458,6 +465,8 @@ class HandoffMixin:
             if text is None or projects_mod.is_file_only_handoff(text):
                 raise projects_mod.HandoffConflict(
                     "交接看板已由外部更新且无托管结构。请先读取当前 HANDOFF.md，再提交 expected_revision。"
+                    if zh else
+                    "HANDOFF.md was updated externally without managed structure. Re-read HANDOFF.md and pass expected_revision."
                 )
             cur_cp = self.get_checkpoint(project)
             cur_meta = dict(cur_cp.meta) if cur_cp else {}
@@ -468,6 +477,9 @@ class HandoffMixin:
                 raise projects_mod.HandoffConflict(
                     f"交接版本已变更，以下字段存在并发冲突：{', '.join(conflicts)}。"
                     "请先读取当前 HANDOFF.md 并手动合并后再提交。"
+                    if zh else
+                    f"Handoff revision changed with conflicting edits in: {', '.join(conflicts)}. "
+                    "Re-read HANDOFF.md, merge manually, and retry."
                 )
             mid, created, card_text = self.checkpoint_put(
                 project,

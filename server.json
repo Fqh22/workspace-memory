@@ -1,0 +1,56 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Fqh22/workspace-memory",
+  "title": "Workspace Memory",
+  "description": "Resume coding across agents with local handoffs, Git freshness checks and path-scoped decisions.",
+  "version": "1.3.0",
+  "repository": {
+    "url": "https://github.com/Fqh22/workspace-memory",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "workspace-memory",
+      "version": "1.3.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "WORKSPACE_MEMORY_LANG",
+          "description": "Output language for handoffs, packs, freshness and tool responses: en (default) or zh.",
+          "isRequired": false
+        },
+        {
+          "name": "WORKSPACE_MEMORY_TOOL_PROFILE",
+          "description": "MCP tool profile: core (default, 13 tools), lite (5 tools), or full (19 tools).",
+          "isRequired": false
+        },
+        {
+          "name": "WORKSPACE_MEMORY_EMBED",
+          "description": "Vector backend: off (default, local FTS5 + path matching) or openai (OpenAI-compatible /embeddings).",
+          "isRequired": false
+        },
+        {
+          "name": "WORKSPACE_MEMORY_EMBED_API_KEY",
+          "description": "API key for optional OpenAI-compatible /embeddings (takes precedence over OPENAI_API_KEY).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "WORKSPACE_MEMORY_EMBED_BASE_URL",
+          "description": "Optional base URL for OpenAI-compatible /embeddings (defaults to https://api.openai.com/v1).",
+          "isRequired": false
+        },
+        {
+          "name": "WORKSPACE_MEMORY_EMBED_MODEL",
+          "description": "Optional embedding model name (defaults to text-embedding-3-small).",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

@@ -101,3 +101,5 @@ If two registrations match the managed stdio command, hooks keep working. Previe
 - [Security](https://github.com/Fqh22/workspace-memory/blob/main/SECURITY.md) · [Contributing](https://github.com/Fqh22/workspace-memory/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/Fqh22/workspace-memory/blob/main/CHANGELOG.md)
 
 Licensed under the [MIT License](https://github.com/Fqh22/workspace-memory/blob/v1.3.0/LICENSE).
+
+<!-- mcp-name: io.github.Fqh22/workspace-memory -->

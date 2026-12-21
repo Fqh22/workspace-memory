@@ -344,6 +344,239 @@ def main() -> int:
 
     check("Ancestor symlink allowed and inner symlink rejected", t_symlinks)
 
+    print("\n== 5. Default English MCP tool outputs, errors, conflicts and doctor ==")
+
+    def t_english_responses() -> None:
+        with tempfile.TemporaryDirectory(prefix="wm-en-mcp-") as tmp:
+            base = Path(tmp).resolve()
+            proj = base / "projects" / "shop"
+            proj.mkdir(parents=True)
+            env = clean_env(
+                HOME=str(base / "home"),
+                USERPROFILE=str(base / "home"),
+                CODEX_HOME=str(base / "home/.codex"),
+                WORKSPACE_MEMORY_PROJECTS_ROOT=str(proj.parent),
+                WORKSPACE_MEMORY_DATA=str(base / "data"),
+                WORKSPACE_MEMORY_DB=str(base / "en.db"),
+                WORKSPACE_MEMORY_HANDOFFS_ROOT=str(base / "cards"),
+                WORKSPACE_MEMORY_EMBED="off",
+                WORKSPACE_MEMORY_DOCTOR_DSH="0",
+                WORKSPACE_MEMORY_STARTUP_ARCHIVE="0",
+            )
+            reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"},
+                }},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                    "name": "remember", "arguments": {
+                        "project": "shop", "kind": "decision", "title": "Retry", "content": "Reuse key",
+                        "paths": ["src/pay.py"],
+                    },
+                }},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                    "name": "recall", "arguments": {"project": "shop", "query": "Retry", "path": "src/pay.py"},
+                }},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                    "name": "memory_stats", "arguments": {},
+                }},
+                {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+                    "name": "memory_update", "arguments": {"id": 1, "content": "Reuse idempotency key"},
+                }},
+                {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+                    "name": "checkpoint_put", "arguments": {"project": "shop", "goal": "Ship v1.4"},
+                }},
+                {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+                    "name": "handoff_pack", "arguments": {"project": "shop", "worktree": str(proj)},
+                }},
+                {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
+                    "name": "handoff_get", "arguments": {"project": "shop"},
+                }},
+                {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {
+                    "name": "checkpoint_put", "arguments": {
+                        "project": "shop", "expected_revision": "bad-rev", "goal": "Conflict",
+                    },
+                }},
+                {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {
+                    "name": "doctor", "arguments": {},
+                }},
+                {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {
+                    "name": "handoff_pack", "arguments": {},
+                }},
+                {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {
+                    "name": "archive_sessions", "arguments": {},
+                }},
+                {"jsonrpc": "2.0", "id": 13, "method": "nonexistent/method"},
+            ]
+            proc = subprocess.run(
+                [PY, "-B", str(SRC / "server.py")],
+                cwd=proj,
+                env=env,
+                input="\n".join(json.dumps(r) for r in reqs) + "\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=True,
+            )
+            by_id = {o["id"]: o for o in (json.loads(line) for line in proc.stdout.splitlines() if line.strip())}
+            assert len(by_id) == 13, len(by_id)
+            for rid in range(2, 12):
+                text = by_id[rid]["result"]["content"][0]["text"]
+                assert not _CJK_RE.search(text), f"CJK leaked in id={rid}: {text!r}"
+            recall_text = by_id[3]["result"]["content"][0]["text"]
+            assert "### [shop] Retry" in recall_text and "id:" in recall_text and "paths: src/pay.py" in recall_text
+            assert by_id[9]["result"]["structuredContent"]["publication"]["status"] == "conflict"
+            assert not _CJK_RE.search(by_id[12]["error"]["message"]), by_id[12]
+            assert not _CJK_RE.search(by_id[13]["error"]["message"]), by_id[13]
+
+    check("Default English MCP tool outputs, conflict hints and doctor have zero CJK", t_english_responses)
+
+    print("\n== 6. Official MCP Registry server.json & README ownership marker ==")
+
+    def t_registry_manifest() -> None:
+        manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        pyproj = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        ver = re.search(r'^version\s*=\s*"([^"]+)"', pyproj, re.M).group(1)
+        assert manifest["$schema"] == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+        assert manifest["name"] == "io.github.Fqh22/workspace-memory"
+        assert manifest["version"] == ver
+        pkg = manifest["packages"][0]
+        assert pkg["registryType"] == "pypi" and pkg["identifier"] == "workspace-memory"
+        assert pkg["version"] == ver and pkg["runtimeHint"] == "uvx"
+        assert pkg["transport"]["type"] == "stdio"
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        assert "<!-- mcp-name: io.github.Fqh22/workspace-memory -->" in readme
+
+    check("server.json schema/version and README mcp-name marker", t_registry_manifest)
+
+    print("\n== 7. Streamable HTTP 2025-06-18 headers, session lifecycle and SSE framing ==")
+
+    def t_streamable_http() -> None:
+        import http.client
+        import socket
+        import time
+
+        with tempfile.TemporaryDirectory(prefix="wm-shttp-") as tmp:
+            base = Path(tmp).resolve()
+            (base / "projects" / "shop").mkdir(parents=True)
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            env = clean_env(
+                HOME=str(base / "home"),
+                USERPROFILE=str(base / "home"),
+                WORKSPACE_MEMORY_PROJECTS_ROOT=str(base / "projects"),
+                WORKSPACE_MEMORY_DATA=str(base / "data"),
+                WORKSPACE_MEMORY_DB=str(base / "shttp.db"),
+                WORKSPACE_MEMORY_HANDOFFS_ROOT=str(base / "cards"),
+                WORKSPACE_MEMORY_EMBED="off",
+                WORKSPACE_MEMORY_DOCTOR_DSH="0",
+                WORKSPACE_MEMORY_STARTUP_ARCHIVE="0",
+            )
+            srv = subprocess.Popen(
+                [PY, "-B", str(SRC / "server.py"), "--http", f"127.0.0.1:{port}"],
+                cwd=SRC,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                ready = False
+                for _ in range(50):
+                    try:
+                        c = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                        c.request("GET", "/healthz")
+                        r = c.getresponse()
+                        r.read()
+                        c.close()
+                        if r.status == 200:
+                            ready = True
+                            break
+                    except OSError:
+                        time.sleep(0.1)
+                assert ready, "HTTP server failed to start"
+
+                # 1. initialize returns Mcp-Session-Id & MCP-Protocol-Version
+                init_body = json.dumps({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+                })
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", init_body, {"Content-Type": "application/json"})
+                r = c.getresponse()
+                r.read()
+                sid = r.getheader("Mcp-Session-Id")
+                proto = r.getheader("MCP-Protocol-Version")
+                c.close()
+                assert r.status == 200 and sid and proto == "2025-06-18", (r.status, sid, proto)
+
+                # 2. SSE-only Accept returns text/event-stream single event
+                ping_body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", ping_body, {
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                    "Mcp-Session-Id": sid,
+                    "MCP-Protocol-Version": "2025-06-18",
+                })
+                r = c.getresponse()
+                sse_raw = r.read().decode("utf-8")
+                ctype = r.getheader("Content-Type") or ""
+                echo_sid = r.getheader("Mcp-Session-Id")
+                c.close()
+                assert r.status == 200 and "text/event-stream" in ctype and echo_sid == sid, (r.status, ctype, echo_sid)
+                assert sse_raw.startswith("event: message\ndata: ") and sse_raw.endswith("\n\n"), sse_raw
+                parsed_sse = json.loads(sse_raw.split("data: ", 1)[1].strip())
+                assert parsed_sse["id"] == 2 and parsed_sse["result"] == {}
+
+                # 3. Mixed Accept returns application/json
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", ping_body, {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                })
+                r = c.getresponse()
+                r.read()
+                ctype2 = r.getheader("Content-Type") or ""
+                c.close()
+                assert r.status == 200 and "application/json" in ctype2, (r.status, ctype2)
+
+                # 4. GET /mcp returns 405 with Allow and MCP-Protocol-Version
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("GET", "/mcp")
+                r = c.getresponse()
+                r.read()
+                allow = r.getheader("Allow") or ""
+                get_proto = r.getheader("MCP-Protocol-Version")
+                c.close()
+                assert r.status == 405 and "POST" in allow and "DELETE" in allow and get_proto == "2025-06-18"
+
+                # 5. DELETE /mcp with session id returns 200
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("DELETE", "/mcp", headers={"Mcp-Session-Id": sid})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 200
+            finally:
+                srv.terminate()
+                srv.wait(timeout=8)
+
+    check("Streamable HTTP headers, session lifecycle, SSE framing and GET 405", t_streamable_http)
+
+    print("\n== 8. Dynamic release notes in release.yml ==")
+
+    def t_release_workflow() -> None:
+        wf = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        assert "Upgrading from 1.2" not in wf, "hardcoded v1.3.0 notes still present"
+        assert "CHANGELOG.md" in wf and "--notes-file RELEASE_NOTES.md" in wf
+        assert "scripts/run_selftests.py" in wf and "server.json" in wf
+        ch = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        m = re.search(r"^## \[1\.3\.0\][^\n]*\n(.*?)(?=^## \[|\Z)", ch, re.M | re.S)
+        assert m and m.group(1).strip(), "failed to extract [1.3.0] section from CHANGELOG.md"
+
+    check("release.yml extracts CHANGELOG notes dynamically and checks server.json", t_release_workflow)
+
     print(f"\n结果: {'全部通过' if failed == 0 else f'{failed} 失败'}")
     return 1 if failed else 0
 

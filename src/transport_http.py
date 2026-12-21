@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import hmac
 import json
+import threading
+import time
 import traceback
+import uuid
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -29,6 +33,16 @@ _LOOPBACK_NAMES = frozenset({
 # 项目原名 dsh-rag，环境变量保留 DSH_RAG_* 前缀（见 README）。
 TOKEN_ENV = "DSH_RAG_TOKEN"
 TOKEN_SUFFIX = "TOKEN"
+DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+MAX_SESSIONS = 1024
+
+
+def _wants_sse_only(accept_header: str | None) -> bool:
+    """Return True only when Accept asks for text/event-stream without JSON or */*."""
+    if not accept_header:
+        return False
+    types = [part.split(";", 1)[0].strip().lower() for part in accept_header.split(",") if part.strip()]
+    return "text/event-stream" in types and "application/json" not in types and "*/*" not in types
 
 
 def parse_http_addr(argv: list[str]) -> str | None:
@@ -169,13 +183,38 @@ def serve_http(
     log_fn: Callable[[str], None],
     server_class: type[ThreadingHTTPServer] = ThreadingHTTPServer,
 ) -> None:
-    """stateless HTTP：POST /mcp 收发 JSON-RPC，GET /healthz 探活。"""
+    """Streamable HTTP transport: POST /mcp (JSON or single-event SSE), DELETE /mcp, GET /healthz."""
+    sessions: OrderedDict[str, float] = OrderedDict()
+    sessions_lock = threading.Lock()
+
+    def _new_session() -> str:
+        sid = uuid.uuid4().hex
+        with sessions_lock:
+            sessions[sid] = time.time()
+            sessions.move_to_end(sid)
+            while len(sessions) > MAX_SESSIONS:
+                sessions.popitem(last=False)
+        return sid
+
+    def _drop_session(sid: str | None) -> None:
+        if not sid:
+            return
+        with sessions_lock:
+            sessions.pop(sid, None)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D401
             log_fn("http " + (fmt % args))
+
+        def _protocol_headers(self, resp: Any = None) -> dict[str, str]:
+            ver = (self.headers.get("MCP-Protocol-Version") or "").strip()
+            if not ver and isinstance(resp, dict):
+                res = resp.get("result")
+                if isinstance(res, dict) and isinstance(res.get("protocolVersion"), str):
+                    ver = res["protocolVersion"].strip()
+            return {"MCP-Protocol-Version": ver or DEFAULT_PROTOCOL_VERSION}
 
         def _json(
             self,
@@ -197,9 +236,25 @@ def serve_http(
             self.end_headers()
             self.wfile.write(body)
 
-        def _accepted(self) -> None:
+        def _sse(self, obj: Any, *, extra: dict[str, str] | None = None) -> None:
+            data = json.dumps(obj, ensure_ascii=False)
+            body = f"event: message\ndata: {data}\n\n".encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            if extra:
+                for key, value in extra.items():
+                    self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _accepted(self, extra: dict[str, str] | None = None) -> None:
             self.send_response(202)
             self.send_header("Content-Length", "0")
+            if extra:
+                for key, value in extra.items():
+                    self.send_header(key, value)
             self.end_headers()
 
         def _client_host(self) -> str:
@@ -247,15 +302,14 @@ def serve_http(
             self.end_headers()
 
         def do_DELETE(self) -> None:  # noqa: N802
-            # Streamable HTTP MCP 客户端关闭会话时可能发 DELETE /mcp。
-            # 与 POST 使用同一套回环 / 跨站检查，避免被页面顺手关掉会话。
             if self._forbidden():
                 return
             bare = self.path.split("?", 1)[0].rstrip("/")
             if bare not in ("/mcp", ""):
                 self._json(404, {"ok": False, "error": "not found"})
                 return
-            self._json(200, {"ok": True})
+            _drop_session((self.headers.get("Mcp-Session-Id") or "").strip())
+            self._json(200, {"ok": True}, extra=self._protocol_headers())
 
         def do_GET(self) -> None:  # noqa: N802
             if self._forbidden():
@@ -266,6 +320,7 @@ def serve_http(
             if self.path.rstrip("/") == "/mcp":
                 self.send_response(405)
                 self.send_header("Allow", "POST, DELETE, OPTIONS")
+                self.send_header("MCP-Protocol-Version", self._protocol_headers()["MCP-Protocol-Version"])
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -297,18 +352,33 @@ def serve_http(
                                  "error": {"code": -32600, "message": "Invalid Request"}})
                 return
             try:
+                req_sid = (self.headers.get("Mcp-Session-Id") or "").strip()
+                use_sse = _wants_sse_only(self.headers.get("Accept"))
                 if isinstance(req, list):
                     out = [r for r in (dispatch_fn(x) for x in req) if r is not None]
+                    extra = self._protocol_headers(out[0] if out else None)
+                    if req_sid:
+                        extra["Mcp-Session-Id"] = req_sid
                     if out:
-                        self._json(200, out)
+                        if use_sse:
+                            self._sse(out, extra=extra)
+                        else:
+                            self._json(200, out, extra=extra)
                     else:
-                        self._accepted()
+                        self._accepted(extra=extra)
                 else:
                     resp = dispatch_fn(req)
+                    extra = self._protocol_headers(resp)
+                    if req.get("method") == "initialize" and isinstance(resp, dict) and "result" in resp:
+                        extra["Mcp-Session-Id"] = _new_session()
+                    elif req_sid:
+                        extra["Mcp-Session-Id"] = req_sid
                     if resp is None:
-                        self._accepted()
+                        self._accepted(extra=extra)
+                    elif use_sse:
+                        self._sse(resp, extra=extra)
                     else:
-                        self._json(200, resp)
+                        self._json(200, resp, extra=extra)
             except Exception as exc:  # noqa: BLE001
                 log_fn(traceback.format_exc())
                 self._json(500, {"jsonrpc": "2.0", "id": None,

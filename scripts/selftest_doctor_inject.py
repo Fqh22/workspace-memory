@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 os.environ["DSH_RAG_EMBED"] = "off"
+os.environ["WORKSPACE_MEMORY_LANG"] = "zh"
 
 import doctor  # noqa: E402
 
