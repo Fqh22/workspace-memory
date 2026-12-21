@@ -10,11 +10,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import envcfg
 
-def _env_path(name: str, default: Path) -> Path:
-    raw = os.environ.get(name)
-    if raw and raw.strip():
-        return Path(raw.strip()).expanduser()
+
+def _env_path(suffix: str, default: Path) -> Path:
+    raw = envcfg.get(suffix)
+    if raw:
+        return Path(raw).expanduser()
     return default
 
 
@@ -22,14 +24,14 @@ def _env_path(name: str, default: Path) -> Path:
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 
 # 运行期数据（memory.db、备份、changelog 状态）。自测用 DSH_RAG_DATA 指到临时目录。
-DATA_ROOT: Path = _env_path("DSH_RAG_DATA", REPO_ROOT / "data")
+DATA_ROOT: Path = _env_path("DATA", REPO_ROOT / "data")
 WATCH_STATE: Path = DATA_ROOT / "watch-state.json"
 
 # 被记忆的项目都放在这个目录下，一个子目录 = 一个项目。
 # 默认指向本仓库的父目录。
 # 可用 DSH_RAG_PROJECTS_ROOT 覆盖。
 PROJECTS_ROOT: Path = _env_path(
-    "DSH_RAG_PROJECTS_ROOT",
+    "PROJECTS_ROOT",
     REPO_ROOT.parent,
 )
 
@@ -38,6 +40,6 @@ PROJECTS_ROOT: Path = _env_path(
 # 挡不住它，测试内容会覆盖生产项目的交接卡（2026-11-05 就发生过一次）。
 # 自测一律把 DSH_RAG_PROJECTS_ROOT / DSH_RAG_HANDOFFS_ROOT 指到临时目录。
 HANDOFFS_ROOT: Path = _env_path(
-    "DSH_RAG_HANDOFFS_ROOT",
+    "HANDOFFS_ROOT",
     REPO_ROOT / "data" / "handoffs",
 )

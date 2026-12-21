@@ -4,17 +4,29 @@ import os
 import sys
 from pathlib import Path
 
+import envcfg
+
 
 def _configure():
+    envcfg.apply_aliases()
     cwd = Path.cwd()
     project = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
-    parent = os.environ.setdefault("DSH_RAG_PROJECTS_ROOT", str(project.parent))
+    parent = envcfg.get("PROJECTS_ROOT") or str(project.parent)
+    os.environ.setdefault("DSH_RAG_PROJECTS_ROOT", parent)
+    os.environ.setdefault("WORKSPACE_MEMORY_PROJECTS_ROOT", parent)
     key = hashlib.sha256(os.fsencode(os.path.normcase(Path(parent).resolve()))).hexdigest()[:16]
-    data = os.environ.setdefault("DSH_RAG_DATA", str(Path.home() / ".workspace-memory" / key))
-    os.environ.setdefault("DSH_RAG_HANDOFFS_ROOT", str(Path(data) / "handoffs"))
-    os.environ.setdefault("DSH_RAG_EMBED", "off")
+    data = envcfg.get("DATA") or str(Path.home() / ".workspace-memory" / key)
+    os.environ.setdefault("DSH_RAG_DATA", data)
+    os.environ.setdefault("WORKSPACE_MEMORY_DATA", data)
+    handoffs = envcfg.get("HANDOFFS_ROOT") or str(Path(data) / "handoffs")
+    os.environ.setdefault("DSH_RAG_HANDOFFS_ROOT", handoffs)
+    os.environ.setdefault("WORKSPACE_MEMORY_HANDOFFS_ROOT", handoffs)
+    os.environ.setdefault("DSH_RAG_EMBED", "openai")
+    os.environ.setdefault("WORKSPACE_MEMORY_EMBED", "openai")
     os.environ.setdefault("DSH_RAG_SAVE_LAST_PACK", "0")
+    os.environ.setdefault("WORKSPACE_MEMORY_SAVE_LAST_PACK", "0")
     os.environ.setdefault("DSH_RAG_DOCTOR_DSH", "0")
+    os.environ.setdefault("WORKSPACE_MEMORY_DOCTOR_DSH", "0")
 
 
 def serve():
@@ -38,6 +50,7 @@ def serve():
 def main():
     if sys.argv[1:] == ["--lite"]:
         os.environ["DSH_RAG_TOOL_PROFILE"] = "lite"
+        os.environ["WORKSPACE_MEMORY_TOOL_PROFILE"] = "lite"
         return serve()
     if len(sys.argv) == 1:
         print("Workspace Memory | MCP on stdio | Ctrl+C to stop | --help for CLI", file=sys.stderr)

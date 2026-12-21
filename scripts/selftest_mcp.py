@@ -64,7 +64,7 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DSH_RAG_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "WORKSPACE_MEMORY_"))}
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONPATH"] = str(SRC)
     env["HOME"] = env["USERPROFILE"] = str(tmp / "home")

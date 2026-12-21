@@ -12,16 +12,16 @@
 """
 from __future__ import annotations
 
-import os
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import envcfg
 import schema
 
 SESSIONS_ROOT = Path.home() / ".dsh" / "sessions"
-LOG_DIR = Path(os.environ.get("DSH_RAG_LOG_DIR") or Path(__file__).resolve().parent.parent / "logs")
+LOG_DIR = Path(envcfg.get("LOG_DIR") or Path(__file__).resolve().parent.parent / "logs")
 AUTO_INJECT_LOG = LOG_DIR / "auto-inject.log"
 
 
@@ -46,9 +46,9 @@ def _check_auto_inject(store) -> dict[str, Any]:
     判据不是"多久没注入"（用户可能一周没开会话），而是
     「最近有会话活动，但同期没有成功注入」——那才是链路断了。
     """
-    disabled = (os.environ.get("DSH_RAG_AUTO_INJECT") or "").strip().lower() in ("off", "0", "false")
+    disabled = envcfg.get("AUTO_INJECT").lower() in ("off", "0", "false")
     if disabled:
-        return _check("开场自动注入", "ok", "已关闭（DSH_RAG_AUTO_INJECT=off）")
+        return _check("开场自动注入", "ok", "已关闭（WORKSPACE_MEMORY_AUTO_INJECT=off）")
 
     if not AUTO_INJECT_LOG.is_file():
         return _check("开场自动注入", "warn",
@@ -175,7 +175,7 @@ def _probe_dsh(store, session_probe, checks):
 
 def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[str, Any]:
     if session_probe is None:
-        session_probe = 0 if os.getenv("DSH_RAG_DOCTOR_DSH") == "0" else 6
+        session_probe = 0 if envcfg.get("DOCTOR_DSH") == "0" else 6
     checks: list[dict[str, Any]] = []
     conn = store._conn
 

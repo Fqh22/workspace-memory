@@ -25,7 +25,7 @@ with tarfile.open(w.parent / f"workspace_memory-{version}.tar.gz") as tar:
     assert not any(
         s.endswith((".db", ".sqlite3", "HANDOFF.md", "AGENTS.md", ".env")) for s in tar.getnames()
     )
-env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "UV_", "GIT_"))}
+env = {k: v for k, v in os.environ.items() if not k.startswith(("DSH_RAG_", "WORKSPACE_MEMORY_", "UV_", "GIT_"))}
 env.update(
     HOME=str(base / "home"),
     USERPROFILE=str(base / "home"),

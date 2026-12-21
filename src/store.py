@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 import threading
 from dataclasses import dataclass, field
@@ -23,6 +22,7 @@ from datetime import datetime
 from pathlib import PureWindowsPath
 from typing import Any
 
+import envcfg
 import paths
 import projects as projects_mod
 import schema
@@ -33,7 +33,7 @@ from store_search import LOG_KINDS, SearchMixin, _fts_query, tokenize_zh
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 # 数据目录可整体搬走（DSH_RAG_DATA），单库仍可用 DSH_RAG_DB 精确指定
 DB_PATH = __import__("pathlib").Path(
-    os.environ.get("DSH_RAG_DB") or (paths.DATA_ROOT / "memory.db")
+    envcfg.get("DB") or (paths.DATA_ROOT / "memory.db")
 )
 
 # 一个项目最多保留的 active checkpoint 数（更早的自动 superseded，可追溯）

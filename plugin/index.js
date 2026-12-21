@@ -32,7 +32,7 @@ function resolveRoot() {
       return false
     }
   }
-  const env = process.env.DSH_RAG_ROOT
+  const env = process.env.WORKSPACE_MEMORY_ROOT || process.env.DSH_RAG_ROOT
   if (env) {
     const p = path.resolve(env)
     return has_cli(p) ? p : null
@@ -49,7 +49,7 @@ function resolveRoot() {
 }
 
 const ROOT = resolveRoot()
-const ROOT_HINT = '找不到 dsh-rag 仓库：设置环境变量 DSH_RAG_ROOT 指向 clone 的目录（里面应有 src/cli.py），或把仓库放到 ~/Documents/Projects/dsh-rag'
+const ROOT_HINT = '找不到 Workspace Memory 仓库：设置环境变量 WORKSPACE_MEMORY_ROOT 或 DSH_RAG_ROOT 指向 clone 的目录（里面应有 src/cli.py）'
 
 /**
  * 用哪个 Python 跑 cli.py：优先环境变量，其次项目 .venv（Windows / POSIX 两种布局），
@@ -57,7 +57,9 @@ const ROOT_HINT = '找不到 dsh-rag 仓库：设置环境变量 DSH_RAG_ROOT �
  * 换台机器 / Linux / CI 上会直接 ENOENT（2026-11-06 CI 复现）。
  */
 function resolvePython(root) {
-  if (process.env.DSH_RAG_PYTHON) return process.env.DSH_RAG_PYTHON
+  if (process.env.WORKSPACE_MEMORY_PYTHON || process.env.DSH_RAG_PYTHON) {
+    return process.env.WORKSPACE_MEMORY_PYTHON || process.env.DSH_RAG_PYTHON
+  }
   if (root) {
     const candidates = process.platform === 'win32'
       ? [path.join(root, '.venv', 'Scripts', 'python.exe')]
@@ -226,7 +228,7 @@ function isLoopback(req) {
  * 关闭：环境变量 DSH_RAG_AUTO_INJECT=off
  */
 function attachAutoInject(ctx, runCli) {
-  const mode = String(process.env.DSH_RAG_AUTO_INJECT || 'pointer').toLowerCase()
+  const mode = String(process.env.WORKSPACE_MEMORY_AUTO_INJECT || process.env.DSH_RAG_AUTO_INJECT || 'pointer').toLowerCase()
   if (mode === 'off' || mode === '0' || mode === 'false') return null
 
   const agents = new Map()   // sessionId → agent（agent 可能先于会话创建）

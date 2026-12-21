@@ -1,11 +1,11 @@
 """MCP 工具业务处理器（与 JSON-RPC 传输层解耦）。"""
 from __future__ import annotations
 
-import os
 import traceback
 from pathlib import Path
 from typing import Any, Callable
 
+import envcfg
 import projects as projects_mod
 
 
@@ -307,7 +307,11 @@ def make_handlers(
             f"数据库: {rt['db_path']}",
             f"结构版本: v{(s.get('schema') or {}).get('version', '?')}"
             + ("（有迁移备份表 _v4_*）" if (s.get("schema") or {}).get("leftovers") else ""),
-            f"向量模型: {embed_mod.MODEL_NAME}" + (f"（不可用: {embed_err}）" if embed_err else "（正常）"),
+            (
+                "向量模型: 已关闭（本地检索）"
+                if embed_mod.BACKEND == "off"
+                else f"向量模型: {embed_mod.MODEL_NAME}" + (f"（不可用: {embed_err}）" if embed_err else "（正常）")
+            ),
         ]
         return ok("\n".join(lines))
 
@@ -375,7 +379,7 @@ def make_handlers(
             log_fn("handoff_pack 计算新鲜度失败:\n" + traceback.format_exc())
 
         body = pack["text"] + "\n".join(tail)
-        if os.getenv("DSH_RAG_SAVE_LAST_PACK", "1") == "1":
+        if envcfg.get("SAVE_LAST_PACK", "1") == "1":
             try:
                 (Path(rt["db_path"]).parent / "last_pack.txt").write_text(body, encoding="utf-8")
             except OSError:

@@ -3,4 +3,3 @@
 # 下方两项用于加速向量检索与解析 DSH zstd 会话归档（等价于 pip install -e .[all]）。
 numpy>=1.26
 zstandard>=0.22
-# fastembed>=0.9      # 仅 DSH_RAG_EMBED=local 时需要（约 91MB 模型 + onnxruntime）

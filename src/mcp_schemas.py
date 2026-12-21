@@ -1,8 +1,9 @@
-"""MCP 工具声明清单与工具集档位（纯声明层，零内部模块依赖）。"""
+"""MCP 工具声明清单与工具集档位（纯声明层，只读取 envcfg）。"""
 from __future__ import annotations
 
-import os
 from typing import Any
+
+import envcfg
 
 SERVER_NAME = "workspace-memory"
 SERVER_VERSION = "1.3.0"
@@ -42,7 +43,7 @@ HANDOFF_REVISION_SCHEMA: dict[str, Any] = {
 
 def resolve_tool_profile(transport: str) -> str:
     """按传输模式或环境变量决定工具集档位：HTTP 默认 core，stdio 默认 full。"""
-    raw = (os.environ.get("DSH_RAG_TOOL_PROFILE") or "").strip().lower()
+    raw = envcfg.get("TOOL_PROFILE").lower()
     if raw in ("lite", "core", "full"):
         return raw
     return "core" if transport == "http" else "full"
