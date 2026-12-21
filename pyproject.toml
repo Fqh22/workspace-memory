@@ -16,7 +16,6 @@ dependencies = []
 [project.optional-dependencies]
 vectors = ["numpy>=1.26"]
 dsh = ["zstandard>=0.22"]
-local-embed = ["numpy>=1.26", "fastembed>=0.9"]
 all = ["numpy>=1.26", "zstandard>=0.22"]
 
 [project.urls]

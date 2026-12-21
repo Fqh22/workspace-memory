@@ -124,7 +124,11 @@ python src/server.py --http 127.0.0.1:8765
 | `WORKSPACE_MEMORY_DB` / `DSH_RAG_DB` | SQLite 数据库文件，默认数据目录下的 `memory.db`。同目录 `*.hooks.sqlite3` 保存本地去重和统计状态 |
 | `WORKSPACE_MEMORY_SAVE_LAST_PACK` / `DSH_RAG_SAVE_LAST_PACK` | 设置为 `1` 时，MCP `handoff_pack` 将最新上下文写入库旁的 `last_pack.txt`。安装版默认 `0`，直接运行源码默认 `1`。关闭后不会清理之前的文件 |
 | `WORKSPACE_MEMORY_HANDOFFS_ROOT` / `DSH_RAG_HANDOFFS_ROOT` | 无项目目录时的看板导出目录，默认数据目录下的 `handoffs/` |
-| `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` | 向量后端，默认 `off`（纯本地 FTS5 + 路径召回，零外部请求）。可选 `zhipu` / `local` |
+| `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` | 向量格式。默认 `openai`（OpenAI 兼容 `/embeddings`）。设为 `off` 时只用本地 FTS5 + 路径召回 |
+| `WORKSPACE_MEMORY_EMBED_BASE_URL` / `OPENAI_BASE_URL` | OpenAI 兼容接口根地址，默认 `https://api.openai.com/v1` |
+| `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | 向量模型名，默认 `text-embedding-3-small` |
+| `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | 可选输出维度；设置后随请求发送 `dimensions` |
+| `OPENAI_API_KEY` / `WORKSPACE_MEMORY_EMBED_API_KEY` | OpenAI 兼容接口密钥 |
 | `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（HTTP 默认，13 工具）、`full`（stdio 默认，19 工具） |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | 可选 HTTP Bearer 令牌；未设置时依赖本机回环与跨站校验 |
 | `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | 长期事实自动进包开关，默认关闭（DSH 中对应 `RAG_PROJECT_AUTHORITY`） |
@@ -136,10 +140,9 @@ python src/server.py --http 127.0.0.1:8765
 **隐私与数据流边界**：
 - 数据目录包含 `memory.db`、`*.hooks.sqlite3` 和安装收据 `integrations/`。Hook 库包含项目名、去重哈希、待发记忆 ID 与计数，不记录提示词、补丁或原始会话 ID。可选的 `last_pack.txt` 包含交接正文，请按项目数据保护。
 - **客户端转交模型**：当 Hook 或 MCP 工具把交接卡或路径规则返回给客户端后，这些文本会进入当前客户端的对话上下文；是否以及如何发送给远端模型提供方，取决于你所使用的客户端，不属于本工具控制范围。
-- **可选向量后端**：
-  - `off`（推荐默认）：完全离线，零外部 API 请求。
-  - `zhipu`：仅在配置了 `ZHIPUAI_API_KEY` / `ZHIPU_API_KEY` / `BIGMODEL_API_KEY` 时向智谱发送待向量化文本；缺 Key 自动降级本地检索。
-  - `local`：需安装 `fastembed`（可选扩展 `[local-embed]`），本地推理。
+- **向量格式**：
+  - 默认使用 OpenAI 兼容 `/embeddings`。配置 `OPENAI_API_KEY` 与可选的 `OPENAI_BASE_URL` 后，待向量化文本会发往该接口；缺 Key 时自动降级为本地检索。
+  - `off`：完全离线，零外部 API 请求。
 
 ## 接入 DSH
 

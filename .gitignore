@@ -11,7 +11,6 @@ logs/*
 *.db
 *.db-wal
 *.db-shm
-*.zhipu_key
 交接卡.md
 
 # 编辑器 / 系统

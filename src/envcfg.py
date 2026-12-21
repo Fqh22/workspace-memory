@@ -26,8 +26,10 @@ SUFFIXES = (
     "SCAN_SECONDS",
     "LOG_DIR",
     "AUTO_INJECT",
-    "ZHIPU_MODEL",
-    "ZHIPU_DIM",
+    "EMBED_BASE_URL",
+    "EMBED_MODEL",
+    "EMBED_DIM",
+    "EMBED_API_KEY",
     "ROOT",
     "PYTHON",
 )

@@ -4,7 +4,7 @@
 
 需要 Git 与 Python 3.10+（核心测试零第三方依赖；面板静态测试需要 Node.js 18+，CI 使用 Node.js 20）。
 
-可选依赖见 `requirements.txt`，等价于 `pip install -e .[all]`。向量后端默认关闭。
+可选依赖见 `requirements.txt`，等价于 `pip install -e .[all]`。向量默认走 OpenAI 兼容接口；离线自测会把 `WORKSPACE_MEMORY_EMBED` 设为 `off`。
 
 ## 本地离线自测
 

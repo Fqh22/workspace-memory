@@ -6,7 +6,7 @@
 ## 当前状态
 
 - 安装入口：`uvx workspace-memory`。源码入口：`python src/cli.py` / `python src/server.py`。
-- 默认检索：本地 FTS5 + 路径匹配。向量后端默认关闭；需要时再设 `WORKSPACE_MEMORY_EMBED=zhipu` 或 `local`。
+- 默认检索：本地 FTS5 + 路径匹配。向量只使用 OpenAI 兼容 `/embeddings`；设 `WORKSPACE_MEMORY_EMBED=off` 可关闭。
 - `recall` 默认限定当前项目；跨项目必须显式 `all_projects=true` / `--all-projects`。
 - 新鲜度三态：🟢 最新 / 🔴 已过期 / ⚪ 无法比对。缺快照、worktree 分叉或 Git 超时不给假绿灯。
 - 环境变量新名是 `WORKSPACE_MEMORY_*`，旧名 `DSH_RAG_*` 继续可用。
