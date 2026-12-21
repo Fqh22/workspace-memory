@@ -7,11 +7,13 @@ import subprocess
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
+from transport_http import LocalThreadingHTTPServer  # noqa: E402
 PY = sys.executable
 
 
@@ -174,7 +176,7 @@ def main() -> int:
     )
 
     print("\n== OpenAI 兼容协议、Key 优先级与维度 ==")
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _EmbedHandler)
+    server = LocalThreadingHTTPServer(("127.0.0.1", 0), _EmbedHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

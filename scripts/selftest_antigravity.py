@@ -1,5 +1,6 @@
 """Exercise native Antigravity hooks against isolated stdio and local HTTP stores."""
 
+import http.client
 import json
 import os
 import socket
@@ -46,8 +47,8 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "HANDOFF.md").write_text("Next: Test retries.", encoding="utf8")
     env = dict(
         os.environ,
-        HOME=tmp,
-        USERPROFILE=tmp,
+        HOME=str(base),
+        USERPROFILE=str(base),
         CODEX_HOME=str(base / ".codex"),
         DSH_RAG_PROJECTS_ROOT=str(root.parent),
         DSH_RAG_DATA=str(base / "state"),
@@ -109,12 +110,20 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     try:
         env["DSH_RAG_DB"] = str(base / "local.db")
-        for _ in range(50):
+        ready = False
+        for _ in range(100):
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                conn.request("GET", "/healthz")
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                if resp.status == 200:
+                    ready = True
                     break
             except OSError:
                 time.sleep(0.1)
+        assert ready, "HTTP server failed to start"
         assert "Test retries" in hook("SessionStart", "b")["injectSteps"][0]["userMessage"]
         result = hook("PreToolUse", "b")
         assert (

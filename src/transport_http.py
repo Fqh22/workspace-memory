@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import socketserver
 import threading
 import time
 import traceback
@@ -174,6 +175,18 @@ def evaluate_request(
     return None
 
 
+class LocalThreadingHTTPServer(ThreadingHTTPServer):
+    """Loopback-friendly HTTP server avoiding blocking reverse-DNS in socket.getfqdn()."""
+
+    allow_reuse_address = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+
 def serve_http(
     host: str,
     port: int,
@@ -181,7 +194,7 @@ def serve_http(
     dispatch_fn: Callable[[dict[str, Any]], dict[str, Any] | None],
     health_fn: Callable[[], dict[str, Any]],
     log_fn: Callable[[str], None],
-    server_class: type[ThreadingHTTPServer] = ThreadingHTTPServer,
+    server_class: type[ThreadingHTTPServer] = LocalThreadingHTTPServer,
 ) -> None:
     """Streamable HTTP transport: POST /mcp (JSON or single-event SSE), DELETE /mcp, GET /healthz."""
     sessions: OrderedDict[str, float] = OrderedDict()
@@ -204,6 +217,9 @@ def serve_http(
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def address_string(self) -> str:
+            return self._client_host()
 
         def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D401
             log_fn("http " + (fmt % args))

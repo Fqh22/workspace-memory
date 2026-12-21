@@ -17,10 +17,11 @@ import sys
 import tempfile
 import threading
 import time
+import unittest.mock
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -209,7 +210,7 @@ def test_guard_matrix() -> None:
             os.environ["WORKSPACE_MEMORY_TOKEN"] = saved_current
 
 
-class _PeerServer(ThreadingHTTPServer):
+class _PeerServer(transport_http.LocalThreadingHTTPServer):
     allow_reuse_address = True
     peer = ("127.0.0.1", 1)
 
@@ -264,6 +265,15 @@ def test_handler_dispatch_guard() -> None:
     os.environ.pop("WORKSPACE_MEMORY_TOKEN", None)
     ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")
     try:
+        with unittest.mock.patch(
+            "socket.getfqdn", side_effect=AssertionError("must not call getfqdn")
+        ):
+            probe_srv = transport_http.LocalThreadingHTTPServer(
+                ("127.0.0.1", 0), BaseHTTPRequestHandler
+            )
+            probe_srv.server_close()
+        check("LocalThreadingHTTPServer 绑定不调用 socket.getfqdn", True)
+
         calls: list = []
 
         def dispatch(req):

@@ -34,6 +34,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `SERVER_VERSION` now reads package metadata dynamically via `importlib.metadata.version`.
 
 ### Fixed
+- Avoid blocking reverse-DNS lookups (`socket.getfqdn()`) on HTTP server startup (fixes 5s+ loopback bind stalls on macOS 15+).
 - Allow symlinked ancestor directories (common on macOS `/var -> /private/var` and Linux data mounts) in `wm_clients.py` and `wm_onboard.py` while still refusing symlinks inside the repository root.
 - Guard `store_search.py` against mixed-dimension vectors in the NumPy path.
 - Remove unused legacy `src/platform_info.py`.
