@@ -31,7 +31,7 @@ All 19 tool definitions ship with concise English descriptions and MCP `2025-06-
 ### Keyword + Path (`off`) vs. Hybrid Vector (`openai`)
 
 - **Default (`EMBED=off`)**: `recall` runs local SQLite FTS5 (CJK bigrams + ASCII tokens) plus deterministic path/ID matching—zero network calls, clean empty results on unrelated queries, and identical Hook behavior.
-- **Optional (`EMBED=openai`)**: Adds OpenAI-compatible `/embeddings` cosine search fused via `RRF` (`k=60`) with FTS5 and path scoring. Helps paraphrased `recall(query=...)` and `pages_search`, at the cost of endpoint RTT, data egress (unless using loopback Ollama/vLLM), and occasional weak top-1 matches on unrelated queries. Hooks and `path=`/`ids=` lookups never depend on vectors. See [design.md](design.md#retrieval-modes-local-keyword--path-off-vs-hybrid-vector-openai) for the full trade-off table.
+- **Optional (`EMBED=openai`)**: Adds OpenAI-compatible `/embeddings` cosine search fused via `RRF` (`k=60`) with FTS5 and path scoring. Helps paraphrased `recall(query=...)` and `pages_search`, at the cost of endpoint RTT, data egress (unless using loopback Ollama/vLLM), and occasional weak top-1 matches on unrelated queries. Hooks and `path=`/`ids=` lookups never depend on vectors. See [design.md](design.md#retrieval-modes-keyword-vs-vector) for the full trade-off table.
 
 ### Revision Checks & Publication Status
 

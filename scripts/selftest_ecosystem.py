@@ -638,11 +638,28 @@ def main() -> int:
             assert zh_titles.get("checkpoint:active") == "项目状态", zh_titles
             assert zh_titles.get("checkpoint:draft") == "项目状态草稿", zh_titles
 
-        # Keyword+Path vs Hybrid Vector retrieval comparison docs present
-        for doc_rel in ("docs/en/design.md", "docs/design.md"):
+        # Keyword+Path vs Hybrid Vector retrieval comparison docs & anchor consistency
+        for doc_rel, heading in (
+            ("docs/en/design.md", "## Retrieval Modes: Keyword vs. Vector"),
+            ("docs/design.md", "## 检索模式对比：纯关键词与混合向量"),
+        ):
             content = (ROOT / doc_rel).read_text(encoding="utf-8")
+            assert heading in content, (doc_rel, heading)
             assert "RRF" in content and "EMBED=off" in content and "EMBED=openai" in content, doc_rel
             assert "k=60" in content and "scripts/reembed.py" in content, doc_rel
+
+        for rel, anchor in (
+            ("README.md", "docs/en/design.md#retrieval-modes-keyword-vs-vector"),
+            ("docs/en/tools.md", "design.md#retrieval-modes-keyword-vs-vector"),
+            ("README_ZH.md", "docs/design.md#检索模式对比纯关键词与混合向量"),
+            ("docs/tools.md", "design.md#检索模式对比纯关键词与混合向量"),
+        ):
+            assert anchor in (ROOT / rel).read_text(encoding="utf-8"), (rel, anchor)
+
+        assert "| Verification |" in (ROOT / "docs/en/clients.md").read_text(encoding="utf-8")
+        assert "| 验证状态 |" in (ROOT / "docs/clients.md").read_text(encoding="utf-8")
+        assert "1 matching decision(s)" in (ROOT / "README.md").read_text(encoding="utf-8")
+        assert "1 matching decision(s)" in (ROOT / "README_ZH.md").read_text(encoding="utf-8")
 
     check("en defaults for embed/cleanup/pages/titles and keyword vs vector docs", t_en_defaults_and_retrieval_docs)
 

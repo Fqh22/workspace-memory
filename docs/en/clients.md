@@ -1,6 +1,6 @@
 # Client Compatibility & Ecosystem Guide
 
-Workspace Memory works with every standard MCP client over **stdio** or **Streamable HTTP** (`2025-06-18`). Clients with native lifecycle hooks get automatic handoff injection and file-scoped reminders; hookless clients get full handoff workflows through MCP **Tools**, **Prompts**, **Resources**, and the standard **Agent Skill**.
+Workspace Memory works with every standard MCP client over **stdio** or **Streamable HTTP** (`2025-06-18`). Clients with native lifecycle hooks can inject handoffs and file-scoped reminders automatically; hookless clients do not auto-inject on file edits, but the server exposes built-in MCP **Prompts**, **Resources**, and a standard **Agent Skill** for on-demand handoffs.
 
 ## One-Click Install
 
@@ -9,20 +9,22 @@ Workspace Memory works with every standard MCP client over **stdio** or **Stream
 
 ## Client Matrix
 
-| Client | Setup Command | Config File | Hooks | Prompts / Resources |
-| --- | --- | --- | --- | --- |
-| **Claude Code** | `uvx workspace-memory setup claude` | `.mcp.json`, `.claude/settings.local.json` | `SessionStart`, `PreToolUse` | Supported |
-| **Codex** | `uvx workspace-memory setup codex` | `.codex/config.toml`, `.codex/hooks.json` | `SessionStart`, `PreToolUse` | Supported |
-| **Antigravity** | `uvx workspace-memory setup antigravity` | `.agents/mcp_config.json`, `.agents/hooks.json` | `SessionStart`, `PreToolUse`, `PreInvocation`, `Stop` | Supported |
-| **Cursor** | `uvx workspace-memory setup cursor` | `.cursor/mcp.json` | — (use Skill / Prompt) | Supported |
-| **VS Code (Copilot)** | `uvx workspace-memory setup vscode` | `.vscode/mcp.json` | — (use Skill / Prompt) | Supported |
-| **Gemini CLI** | `uvx workspace-memory setup gemini` | `.gemini/settings.json` | — (use Skill / Prompt) | Supported |
-| **OpenCode** | `uvx workspace-memory setup opencode` | `opencode.json` | — (use Skill / Prompt) | Supported |
-| **Claude Desktop** | Manual JSON | `claude_desktop_config.json` | — (use Prompt / Resource) | Supported |
-| **Windsurf** | Manual JSON | `~/.codeium/windsurf/mcp_config.json` | — (use Skill / Prompt) | Supported |
-| **Cline / Roo Code** | Manual JSON | Client MCP settings JSON | — (use Skill / Prompt) | Supported |
-| **Zed** | Manual JSON | `settings.json` (`context_servers`) | — (use Prompt / Resource) | Supported |
-| **Shared HTTP** | `workspace-memory-server --http 127.0.0.1:8765` | `http://127.0.0.1:8765/mcp` | Optional external hook | Supported |
+| Client | Setup Command | Config File | Hooks | Prompts / Resources | Verification |
+| --- | --- | --- | --- | --- | --- |
+| **Antigravity** | `uvx workspace-memory setup antigravity` | `.agents/mcp_config.json`, `.agents/hooks.json` | `SessionStart`, `PreToolUse`, `PreInvocation`, `Stop` | Supported | Local real-client testing + offline self-tests |
+| **Codex** | `uvx workspace-memory setup codex` | `.codex/config.toml`, `.codex/hooks.json` | `SessionStart`, `PreToolUse` | Supported | Local real-client testing + offline self-tests (`PreToolUse` context support varies by version; check `doctor --plain`) |
+| **Claude Code** | `uvx workspace-memory setup claude` | `.mcp.json`, `.claude/settings.local.json` | `SessionStart`, `PreToolUse` | Supported | Official spec + offline self-tests & wheel tests (real-session reports welcome) |
+| **Cursor** | `uvx workspace-memory setup cursor` | `.cursor/mcp.json` | — (use Skill / Prompt) | Supported | Official spec + offline self-tests & wheel tests (real-session reports welcome) |
+| **VS Code (Copilot)** | `uvx workspace-memory setup vscode` | `.vscode/mcp.json` | — (use Skill / Prompt) | Supported | Official spec + offline self-tests & wheel tests (real-session reports welcome) |
+| **Gemini CLI** | `uvx workspace-memory setup gemini` | `.gemini/settings.json` | — (use Skill / Prompt) | Supported | Official spec + offline self-tests & wheel tests (real-session reports welcome) |
+| **OpenCode** | `uvx workspace-memory setup opencode` | `opencode.json` | — (use Skill / Prompt) | Supported | Official spec + offline self-tests & wheel tests (real-session reports welcome) |
+| **Claude Desktop** | Manual JSON | `claude_desktop_config.json` | — (use Prompt / Resource) | Supported | Standard MCP config template (community reports welcome) |
+| **Windsurf** | Manual JSON | `~/.codeium/windsurf/mcp_config.json` | — (use Skill / Prompt) | Supported | Standard MCP config template (community reports welcome) |
+| **Cline / Roo Code** | Manual JSON | Client MCP settings JSON | — (use Skill / Prompt) | Supported | Standard MCP config template (community reports welcome) |
+| **Zed** | Manual JSON | `settings.json` (`context_servers`) | — (use Prompt / Resource) | Supported | Standard MCP config template (community reports welcome) |
+| **Shared HTTP** | `workspace-memory-server --http 127.0.0.1:8765` | `http://127.0.0.1:8765/mcp` | Optional external hook | Supported | Offline self-tests & local loopback testing |
+
+Used Workspace Memory in a real session? Share what worked or broke via the [Client Compatibility & Adoption Report](https://github.com/Fqh22/workspace-memory/issues/new?template=client_report.yml).
 
 ## Copy-Paste Configurations
 

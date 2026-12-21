@@ -1,6 +1,6 @@
 # 客户端兼容与生态接入指南
 
-Workspace Memory 兼容所有支持 **stdio** 或 **Streamable HTTP**（`2025-06-18`）的标准 MCP 客户端。支持原生 Hook 的客户端可自动注入交接包与文件级防坑提醒；无 Hook 的客户端可通过内置的 MCP **Prompts**、**Resources** 与标准 **Agent Skill** 获得完整交接体验。
+Workspace Memory 兼容所有支持 **stdio** 或 **Streamable HTTP**（`2025-06-18`）的标准 MCP 客户端。支持原生 Hook 的客户端可自动注入交接包与文件级防坑提醒；无原生 Hook 的客户端不会在编辑文件时自动注入，但服务端内置暴露 MCP **Prompts**、**Resources** 与标准 **Agent Skill**，可供按需触发。
 
 ## 一键安装
 
@@ -9,20 +9,22 @@ Workspace Memory 兼容所有支持 **stdio** 或 **Streamable HTTP**（`2025-06
 
 ## 客户端支持矩阵
 
-| 客户端 | 一键命令 | 配置文件 | 原生 Hook | Prompts / Resources |
-| --- | --- | --- | --- | --- |
-| **Claude Code** | `uvx workspace-memory setup claude` | `.mcp.json`, `.claude/settings.local.json` | `SessionStart`, `PreToolUse` | 支持 |
-| **Codex** | `uvx workspace-memory setup codex` | `.codex/config.toml`, `.codex/hooks.json` | `SessionStart`, `PreToolUse` | 支持 |
-| **Antigravity** | `uvx workspace-memory setup antigravity` | `.agents/mcp_config.json`, `.agents/hooks.json` | `SessionStart`, `PreToolUse`, `PreInvocation`, `Stop` | 支持 |
-| **Cursor** | `uvx workspace-memory setup cursor` | `.cursor/mcp.json` | —（配合 Skill / Prompt） | 支持 |
-| **VS Code (Copilot)** | `uvx workspace-memory setup vscode` | `.vscode/mcp.json` | —（配合 Skill / Prompt） | 支持 |
-| **Gemini CLI** | `uvx workspace-memory setup gemini` | `.gemini/settings.json` | —（配合 Skill / Prompt） | 支持 |
-| **OpenCode** | `uvx workspace-memory setup opencode` | `opencode.json` | —（配合 Skill / Prompt） | 支持 |
-| **Claude Desktop** | 手动配置 JSON | `claude_desktop_config.json` | —（配合 Prompt / Resource） | 支持 |
-| **Windsurf** | 手动配置 JSON | `~/.codeium/windsurf/mcp_config.json` | —（配合 Skill / Prompt） | 支持 |
-| **Cline / Roo Code** | 手动配置 JSON | 插件 MCP 设置 JSON | —（配合 Skill / Prompt） | 支持 |
-| **Zed** | 手动配置 JSON | `settings.json` (`context_servers`) | —（配合 Prompt / Resource） | 支持 |
-| **共享 HTTP 服务** | `workspace-memory-server --http 127.0.0.1:8765` | `http://127.0.0.1:8765/mcp` | 可选外部 Hook | 支持 |
+| 客户端 | 一键命令 | 配置文件 | 原生 Hook | Prompts / Resources | 验证状态 |
+| --- | --- | --- | --- | --- | --- |
+| **Antigravity** | `uvx workspace-memory setup antigravity` | `.agents/mcp_config.json`, `.agents/hooks.json` | `SessionStart`, `PreToolUse`, `PreInvocation`, `Stop` | 支持 | 本地实跑 + 离线自测 |
+| **Codex** | `uvx workspace-memory setup codex` | `.codex/config.toml`, `.codex/hooks.json` | `SessionStart`, `PreToolUse` | 支持 | 本地实跑 + 离线自测（`PreToolUse` 上下文支持随版本有差异，建议用 `doctor --plain` 核对） |
+| **Claude Code** | `uvx workspace-memory setup claude` | `.mcp.json`, `.claude/settings.local.json` | `SessionStart`, `PreToolUse` | 支持 | 按官方规范实现 + 离线/发行包自测（欢迎提交真机反馈） |
+| **Cursor** | `uvx workspace-memory setup cursor` | `.cursor/mcp.json` | —（配合 Skill / Prompt） | 支持 | 按官方规范实现 + 离线/发行包自测（欢迎提交真机反馈） |
+| **VS Code (Copilot)** | `uvx workspace-memory setup vscode` | `.vscode/mcp.json` | —（配合 Skill / Prompt） | 支持 | 按官方规范实现 + 离线/发行包自测（欢迎提交真机反馈） |
+| **Gemini CLI** | `uvx workspace-memory setup gemini` | `.gemini/settings.json` | —（配合 Skill / Prompt） | 支持 | 按官方规范实现 + 离线/发行包自测（欢迎提交真机反馈） |
+| **OpenCode** | `uvx workspace-memory setup opencode` | `opencode.json` | —（配合 Skill / Prompt） | 支持 | 按官方规范实现 + 离线/发行包自测（欢迎提交真机反馈） |
+| **Claude Desktop** | 手动配置 JSON | `claude_desktop_config.json` | —（配合 Prompt / Resource） | 支持 | 标准 MCP 配置模板（欢迎社区反馈） |
+| **Windsurf** | 手动配置 JSON | `~/.codeium/windsurf/mcp_config.json` | —（配合 Skill / Prompt） | 支持 | 标准 MCP 配置模板（欢迎社区反馈） |
+| **Cline / Roo Code** | 手动配置 JSON | 插件 MCP 设置 JSON | —（配合 Skill / Prompt） | 支持 | 标准 MCP 配置模板（欢迎社区反馈） |
+| **Zed** | 手动配置 JSON | `settings.json` (`context_servers`) | —（配合 Prompt / Resource） | 支持 | 标准 MCP 配置模板（欢迎社区反馈） |
+| **共享 HTTP 服务** | `workspace-memory-server --http 127.0.0.1:8765` | `http://127.0.0.1:8765/mcp` | 可选外部 Hook | 支持 | 离线自测 + 本机回环实跑 |
+
+如果你在真实会话里用过以上客户端，欢迎通过 [Client Compatibility & Adoption Report](https://github.com/Fqh22/workspace-memory/issues/new?template=client_report.yml) 反馈实际效果。
 
 ## 可复制配置模板
 

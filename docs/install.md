@@ -4,9 +4,9 @@
 
 > 首次体验可直接运行 `uvx workspace-memory demo`（使用临时仓库和模拟客户端事件，不改本机任何项目）。裸命令 `uvx workspace-memory` 用于 MCP 客户端 stdio 启动，手动直接执行会等待 JSON-RPC 输入。
 
-## 1. 一键项目级接入（Claude Code / Codex / Antigravity）
+## 1. 一键项目级接入
 
-在可信项目根目录运行 `uvx workspace-memory setup`，默认按本机已安装的 CLI 或目录自动探测；也可显式指定 `claude`、`codex`、`antigravity` 或 `both`（Claude Code + Codex）。`setup`、`init` 和 `uninstall` 均支持 `--dry-run` 预览。
+在可信项目根目录运行 `uvx workspace-memory setup`，默认按本机已安装的 CLI 或目录自动探测；也可显式指定 `claude`、`codex`、`antigravity`、`cursor`、`vscode`、`gemini`、`opencode` 或 `both`（Claude Code + Codex）。`setup`、`init` 和 `uninstall` 均支持 `--dry-run` 预览。
 
 | 客户端 | MCP 配置与作用域 | 生命周期 Hook 配置 | 何时可见与路径提取 |
 |---|---|---|---|
@@ -34,7 +34,7 @@
   ```
   `init` 只提取根目录文档一级标题、构建文件名与近 5 条提交标题并过滤常见敏感模式，已有 `HANDOFF.md` 始终原样保留。
 - **Codex 禁用路由保护**：若在项目 `.codex/config.toml` 或全局 `CODEX_HOME/config.toml` 中将 `workspace-memory` 设为 `enabled = false`，Codex Hook 会直接跳过并返回空对象，绝不静默回退去读旧本地库；`doctor --plain` 会明确提示已禁用。
-- **非顶层项目与嵌套仓库**：在嵌套 Git 仓库或非顶层目录中使用时，可在 `data/project-registry.json` 显式登记路径映射，或调整 `DSH_RAG_PROJECTS_ROOT`。不同 worktree 默认独立存放，不自动互写。
+- **非顶层项目与嵌套仓库**：在嵌套 Git 仓库或非顶层目录中使用时，可在 `data/project-registry.json` 显式登记路径映射，或调整 `WORKSPACE_MEMORY_PROJECTS_ROOT`（兼容旧名 `DSH_RAG_PROJECTS_ROOT`）。不同 worktree 默认独立存放，不自动互写。
 
 ### 手动接入 Claude Code
 
@@ -116,7 +116,7 @@ python src/server.py --http 127.0.0.1:8765
 
 - **连接与健康检查**：MCP 端点 `http://127.0.0.1:8765/mcp`；健康检查 `GET http://127.0.0.1:8765/healthz` 返回版本、工具档位、数据库路径与稳定 `store_id`。
 - **多端同库与脑裂检查**：当全局 `~/.gemini/config/mcp_config.json` 与 `CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）均配置了无凭证本机回环 HTTP `/mcp` 时，`setup` 与 Hook 会自动复用该 HTTP 服务。运行 `uvx workspace-memory doctor --plain` 可同时核对 CLI 与各 HTTP 客户端的 `store_id`，若混用 HTTP/stdio、指向不同库或 HTTP 不可达都会显式告警。
-- **安全防护**：默认仅接受回环 `Host` 与回环对端，拒绝跨站写入（`Sec-Fetch-Site: cross-site` 或跨源 `Origin` 返回 403）且不返回 CORS 放行头。需要鉴权时设置 `DSH_RAG_TOKEN`，`/mcp` 与 `/healthz` 将要求 `Authorization: Bearer <token>`。
+- **安全防护**：默认仅接受回环 `Host` 与回环对端，拒绝跨站写入（`Sec-Fetch-Site: cross-site` 或跨源 `Origin` 返回 403）且不返回 CORS 放行头。需要鉴权时设置 `WORKSPACE_MEMORY_TOKEN`（兼容旧名 `DSH_RAG_TOKEN`），`/mcp` 与 `/healthz` 将要求 `Authorization: Bearer <token>`。
 - **轻量外部 Hook**：也可在任意客户端开场或 `.git/hooks/post-commit` 调用 `uvx workspace-memory status --worktree /path/to/repo --plain` 或 `python scripts/hooks/git-post-commit.py`（永不阻塞提交）。
 
 ## 环境变量与隐私边界
@@ -191,4 +191,4 @@ python src/server.py --http 127.0.0.1:8765
 | Windows | `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` | 追加 `-Uninstall` |
 | Linux / macOS | `bash scripts/install-autostart.sh` | 追加 `--uninstall` |
 
-也可直接运行 `python scripts/watch_archive.py`，或设 `DSH_RAG_STARTUP_ARCHIVE=1` 启动补扫。
+也可直接运行 `python scripts/watch_archive.py`，或设 `WORKSPACE_MEMORY_STARTUP_ARCHIVE=1`（兼容旧名 `DSH_RAG_STARTUP_ARCHIVE=1`）启动补扫。

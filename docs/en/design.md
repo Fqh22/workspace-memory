@@ -7,8 +7,8 @@ Core modules use only the Python 3.10+ standard library with zero circular impor
 | Module(s) | Responsibility |
 | --- | --- |
 | `src/envcfg.py` | Dual-prefix environment lookup (`WORKSPACE_MEMORY_*` with legacy `DSH_RAG_*` fallback) and `lang()` switch (`en` / `zh`) |
-| `src/server.py`, `src/mcp_schemas.py`, `src/mcp_tools.py`, `src/transport_http.py` | MCP JSON-RPC dispatch, English tool schemas with `annotations`, handlers, and stateless loopback HTTP transport |
-| `src/wm_onboard.py`, `src/wm_clients.py`, `src/wm_hooks.py`, `src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`, reversible client configs (Claude Code, Codex, Antigravity, Cursor, VS Code), symlink-safe checks, hook deduplication, and deferred queue |
+| `src/server.py`, `src/mcp_schemas.py`, `src/mcp_tools.py`, `src/transport_http.py` | MCP JSON-RPC dispatch, English tool schemas with `annotations`, Prompts/Resources, and Streamable HTTP (`2025-06-18`) transport via `LocalThreadingHTTPServer` |
+| `src/wm_onboard.py`, `src/wm_clients.py`, `src/wm_hooks.py`, `src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`, reversible client configs (Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, OpenCode), symlink-safe checks, hook deduplication, and deferred queue |
 | `src/cli.py`, `scripts/hooks/git-post-commit.py` | CLI entry point, offline publisher, `status` helper, and optional post-commit hook |
 | `src/store.py`, `src/store_search.py`, `src/store_handoff.py`, `src/store_collab.py`, `src/schema.py` | SQLite persistence, FTS5/path/ID/vector search, handoff publishing, work claims, and schema migrations |
 | `src/merge.py` | Field-level three-way merge engine (zero internal dependencies) |
@@ -43,7 +43,7 @@ Core modules use only the Python 3.10+ standard library with zero circular impor
 | `handoff_snapshots` | Published revision fingerprints (`project + revision`) |
 | `work_claims` | Multi-agent active work declarations with TTL |
 
-## Retrieval Modes: Local Keyword + Path (`off`) vs. Hybrid Vector (`openai`)
+## Retrieval Modes: Keyword vs. Vector
 
 Workspace Memory keeps vectors **off by default** (`WORKSPACE_MEMORY_EMBED=off`) and supports OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`) as the sole optional vector format.
 

@@ -34,7 +34,7 @@
 ### 纯关键词+路径（`off`）vs 混合向量（`openai`）
 
 - **默认（`EMBED=off`）**：`recall` 走本地 SQLite FTS5（中文 bigram + 英文/符号分词）+ 确定性路径/ID 匹配，零外部请求，无关查询干净返回空结果，Hook 行为完全一致。
-- **可选（`EMBED=openai`）**：叠加 OpenAI 兼容 `/embeddings` 余弦相似度，与 FTS5 经 `RRF`（`k=60`）融合后再叠加路径打分；适合换说法搜 `recall(query=...)` 与 `pages_search`，代价是网络延迟、数据外发（接本机 Ollama/vLLM 可免外发）以及无关问题可能硬凑弱相关 top-1。Hook 与纯 `path=`/`ids=` 检索不依赖向量。完整对比见 [设计与数据结构](design.md#检索模式对比纯关键词路径默认-offvs-混合向量可选-openai)。
+- **可选（`EMBED=openai`）**：叠加 OpenAI 兼容 `/embeddings` 余弦相似度，与 FTS5 经 `RRF`（`k=60`）融合后再叠加路径打分；适合换说法搜 `recall(query=...)` 与 `pages_search`，代价是网络延迟、数据外发（接本机 Ollama/vLLM 可免外发）以及无关问题可能硬凑弱相关 top-1。Hook 与纯 `path=`/`ids=` 检索不依赖向量。完整对比见 [设计与数据结构](design.md#检索模式对比纯关键词与混合向量)。
 
 ### 工具档位（`WORKSPACE_MEMORY_TOOL_PROFILE`）
 

@@ -6,8 +6,8 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `src/server.py`、`src/mcp_schemas.py`、`src/mcp_tools.py`、`src/transport_http.py` | MCP 协议分发、声明式工具清单、业务处理器与无状态回环 HTTP 传输 |
-| `src/wm_onboard.py`、`src/wm_clients.py`、`src/wm_hooks.py`、`src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`、多客户端配置托管（含 Cursor / VS Code 与祖先软链兼容）、原生 Hook 去重与延迟重验队列 |
+| `src/server.py`、`src/mcp_schemas.py`、`src/mcp_tools.py`、`src/transport_http.py` | MCP 协议分发、英文工具清单（含 `annotations`）、Prompts/Resources 与 Streamable HTTP（`2025-06-18`）传输（`LocalThreadingHTTPServer`） |
+| `src/wm_onboard.py`、`src/wm_clients.py`、`src/wm_hooks.py`、`src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`、多客户端配置托管（Claude Code / Codex / Antigravity / Cursor / VS Code / Gemini CLI / OpenCode 与祖先软链兼容）、原生 Hook 去重与延迟重验队列 |
 | `src/cli.py`、`scripts/hooks/git-post-commit.py` | 本地命令行、离线看板发布、`status` 轻量 Hook 与面板后端入口 |
 | `src/store.py`、`src/store_search.py`、`src/store_handoff.py`、`src/store_collab.py`、`src/schema.py` | SQLite 存储、FTS5/路径/ID 检索、交接发布、在途打卡与 Schema 迁移 |
 | `src/merge.py` | 字段级三路自动合并引擎（零内部依赖） |
@@ -18,7 +18,7 @@
 
 ## 读写与并发模型
 
-- **单一发布真相**：对存在项目目录的仓库，根目录 `HANDOFF.md` 是跨客户端已发布状态。`handoff_get` 与 `handoff_pack` 优先读取该文件，无项目目录时回退 SQLite 并导出副本至 `DSH_RAG_HANDOFFS_ROOT`。
+- **单一发布真相**：对存在项目目录的仓库，根目录 `HANDOFF.md` 是跨客户端已发布状态。`handoff_get` 与 `handoff_pack` 优先读取该文件，无项目目录时回退 SQLite 并导出副本至 `WORKSPACE_MEMORY_HANDOFFS_ROOT`（兼容旧名 `DSH_RAG_HANDOFFS_ROOT`）。
 - **原子写入与锁**：`checkpoint_put`、`checkpoint_promote` 与 `Stop` 本地草稿共用按项目路径派生的 `handoff_lock` 与进程内 `_lock`：
   - 托管看板写入先验 SHA-256，并发改非重叠字段时基于历史快照自动三路合并；
   - 人工维护的无托管标记 `HANDOFF.md` 始终原样保留；
@@ -43,7 +43,7 @@
 | `handoff_snapshots` | 已发布版本（`project + revision`）对应的 Git/文件现场指纹快照 |
 | `work_claims` | 多 Agent 在途模块声明与 TTL |
 
-## 检索模式对比：纯关键词+路径（默认 `off`）vs 混合向量（可选 `openai`）
+## 检索模式对比：纯关键词与混合向量
 
 Workspace Memory 默认关闭向量（`WORKSPACE_MEMORY_EMBED=off`），可选语义向量仅支持 OpenAI 兼容 `/embeddings`（`WORKSPACE_MEMORY_EMBED=openai`）。
 

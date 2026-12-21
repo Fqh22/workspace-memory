@@ -9,17 +9,46 @@
 
 **换个 Agent，接着上次的决定往下做。**
 
-昨天在 Codex 查清了重复扣款的原因。今天打开 Antigravity，就能看到下一步要补的测试。改到支付代码时，还能收到一条提醒，同一笔支付重试必须复用幂等键。
+支持 Codex、Antigravity、Claude Code、Cursor、VS Code、Gemini CLI、OpenCode 及任意 stdio / Streamable HTTP MCP 客户端。在一个会话留下已验证交接，在另一个客户端直接接手下一步，只在改到对应路径时弹出文件级防坑规则。
 
-装好 [uv](https://docs.astral.sh/uv/) 后，在任意目录试一次完整交接。
+装好 [uv](https://docs.astral.sh/uv/) 后，在任意目录试跑一次 20 秒的 Codex → Antigravity 交接演示（运行真实 MCP 服务与 Hook，无需 API 密钥，不改当前仓库）：
 
 ```sh
 uvx workspace-memory demo
 ```
 
-演示在临时仓库中模拟客户端事件，运行真实的 MCP 服务和 Hook，无需模型密钥，不改当前项目。给 MCP 客户端配置的启动命令是 `uvx workspace-memory`，手动执行时会等待标准输入里的 JSON-RPC 请求。
+给 MCP 客户端配置的启动命令是 `uvx workspace-memory`（手动直接执行时会等待标准输入里的 JSON-RPC 请求）。
 
 ![20 秒演示，Codex 交接给 Antigravity，重复编辑保持安静，代码变化后提醒复核](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
+
+<details>
+<summary>查看真实 <code>uvx workspace-memory resume --path src/pay.py</code> 输出</summary>
+
+```text
+shop
+交接新鲜度：🟢 最新（master@2d18e0f）
+
+### 当前目标
+避免重复扣款
+
+### 下一步
+- 补支付超时重试测试
+
+### 近期提交（仅供参考）
+- Git 2d18e0f  Initial shop
+
+### 现场文件
+- `README.md` —— Shop
+
+### 未决问题
+- 超时阈值由谁确认？
+
+src/pay.py · 1 matching decision(s) · local preview
+- 支付重试: 同一笔支付重试必须复用幂等键。
+  src/pay*.py
+```
+
+</details>
 
 ## 三种做法怎么选
 
@@ -39,21 +68,21 @@ uvx workspace-memory demo
 
 | 客户端 | 命令 | 什么时候看到提醒 |
 |---|---|---|
-| Antigravity | `uvx workspace-memory setup antigravity` | `SessionStart` 带入交接，编辑命中后排队，在**下一次模型调用**（`PreInvocation`）提醒 |
-| Codex | `uvx workspace-memory setup codex` | 开场带入交接，`apply_patch` 前提醒 |
+| Antigravity | `uvx workspace-memory setup antigravity` | `SessionStart` 带入交接，编辑命中后排队，在**下一次模型调用**（`PreInvocation`）提醒；作用域与重复注册说明见[接入指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md#antigravity) |
+| Codex | `uvx workspace-memory setup codex` | 开场带入交接，`apply_patch` 前提醒（`PreToolUse` 上下文支持随版本有差异） |
 | Claude Code | `uvx workspace-memory setup claude` | 开场带入交接，`Edit`、`Write`、`MultiEdit` 前提醒 |
-| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`）与内置 Prompts / Resources，可配合 [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
-| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `setup opencode` | MCP 工具（`.gemini/settings.json` 或 `opencode.json`）与内置 Prompts / Resources |
+| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`）与按需触发的 Prompts / Resources，可配合 [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
+| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `setup opencode` | MCP 工具（`.gemini/settings.json` 或 `opencode.json`）与按需触发的 Prompts / Resources |
 | 其他 MCP 客户端 | `uvx workspace-memory` 通过 stdio 启动 | Claude Desktop、Windsurf、Cline/Roo Code、Zed 等，详见[客户端兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md) |
 
-无 Hook 客户端会自动暴露内置 MCP **Prompts**（`resume`、`handoff`、`remember-rule`）和 **Resources**（`workspace-memory://projects/{project}/handoff`、`.../pack`、`.../decisions`）。可通过 `npx skills add Fqh22/workspace-memory` 安装标准 Agent Skill。
+无原生 Hook 的客户端（Cursor、VS Code、Gemini CLI、OpenCode 等）不会在编辑文件时自动注入，但服务端会内置暴露标准 MCP **Prompts**（`resume`、`handoff`、`remember-rule`）与 **Resources**（`workspace-memory://projects/{project}/handoff`、`.../pack`、`.../decisions`），可按需触发；建议配合标准 Agent Skill（`npx skills add Fqh22/workspace-memory`）。各客户端验证状态见[客户端兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md)。
 
 **日常三步闭环**
 1. **开场**：有 Hook 客户端在 `SessionStart` 自动注入交接包；无 Hook 客户端调用 Prompt `resume`（或挂载 `workspace-memory://projects/{project}/pack`）。
 2. **改动**：编辑命中路径规则时自动弹出最多 3 条去重提醒（也可手动调 `recall(path=...)` 或用 `remember` 沉淀新防坑）。
 3. **交接 / 收尾**：用 `checkpoint_put`（或 Prompt `handoff`）带 `expected_revision` 发布已验证进度，保留他人成果。
 
-同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 19 工具（含 DSH 工具）可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。DeepSeek Harness 用户可查看[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)和[可选面板](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md)。
+同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 19 工具可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。
 
 ### 在自己的仓库建第一张卡
 
@@ -78,26 +107,21 @@ uvx workspace-memory remember --project shop --kind decision --title "支付重�
 uvx workspace-memory resume --path src/pay.py
 ```
 
-预览应该显示“支付重试”，不会把这条规则标为已读。切到第二个客户端，问“上次留下的下一步和未决问题是什么？”，再在同一会话里改两次 `src/pay.py`。同一条规则应只提醒一次。Antigravity 在下一轮返回提醒。仓库后来有了新变化，接手时会提示复核。
+预览会显示“支付重试”且不消耗去重状态。在已接入原生 Hook 的客户端（Claude Code、Codex 或 Antigravity）中，打开新会话询问下一步，再连续两次编辑 `src/pay.py`：同一条规则只提醒一次（Antigravity 在下一轮模型调用返回），重复编辑保持安静；无 Hook 客户端可通过 `resume` Prompt 或 `recall(path="src/pay.py")` 触发。仓库后续有新改动时，接手会自动提示复核。
 
 收尾时可以直接把这段话交给 Agent。
 
 > 读取当前工作树的 `handoff_pack`，核对项目名。用刚读到的 `expected_revision` 调用 `checkpoint_put`，保留已有成果，追加实际验证结果，留下一条具体的下一步。告诉我 `HANDOFF.md` 是否已同步，遇到冲突请说明原因。
 
-## Antigravity 接入与排障
-
-`setup antigravity` 会写入项目 Hook。没有全局 MCP 注册时，它还会写入项目 MCP 配置。实测 `agy 1.5.25` 的 `agy mcp list` 可能漏掉仅在项目中注册的条目，请在工作区内确认工具是否已加载。可选的全局配置见[接入指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md#antigravity)。
-
-项目和全局若注册了相同的托管 stdio 命令，Hook 仍可用。先运行 `setup antigravity --dry-run` 预览，正式执行时只移除有安装记录且未经改写的冗余项目项。两处配置指向不同目标时，体检会告警，Hook 返回空结果。
-
 ## 常见问题与隐私
 
 - **清缓存后离线 Hook 报错**。执行 `uvx --refresh workspace-memory --help`，重启客户端，再运行 `uvx workspace-memory doctor --plain`。
-- **多端共用本机服务**。在项目根目录运行 `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`，让客户端连接 `http://127.0.0.1:8765/mcp`。用 `doctor --plain` 核对各端的数据库标识。已禁用或无法连接时，Hook 跳过注入，编辑可以继续。
-- **从 1.2 升级**。stdio 下 `recall` 默认检索当前项目。HTTP 需指定项目，跨项目检索要显式设置 `all_projects=true`。单个 `*` 只匹配一级路径，跨目录请用 `**`，详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)。
+- **多端共用本机服务**。在项目根目录运行 `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`，让客户端连接 `http://127.0.0.1:8765/mcp`。用 `doctor --plain` 核对各端的数据库标识。若客户端配置中禁用了该服务，或本机 HTTP 服务不可达，Hook 会跳过注入，编辑照常进行。
+- **从 1.3（或 1.2）升级**。`1.4` 起默认输出改为英文（设 `WORKSPACE_MEMORY_LANG=zh` 恢复中文），stdio 默认启用 13 工具 `core` 档，向量默认 `off` 且仅保留 OpenAI 兼容 `/embeddings` 可选格式，托管 MCP 配置去掉 `--offline`（兼容旧配置）。若从 `1.2` 升级：`recall` 默认限定当前 stdio 项目（HTTP 需传 `project` 或 `all_projects=true`），单个 `*` 只匹配一级路径，跨目录请用 `**`（详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)）。
 - **仅在本地保留 `HANDOFF.md` / 切换中文输出**。执行 `uvx workspace-memory init --git-exclude` 可将 `HANDOFF.md` 幂等写入 `.git/info/exclude`，不污染 `.gitignore`。看板与新鲜度默认英文输出，设 `WORKSPACE_MEMORY_LANG=zh` 切换中文（兼容旧版 `<!-- dsh-rag: ... -->` 中文看板）。
-- **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/` 下。交接卡和项目配置留在仓库里，分享前请审阅。默认关闭向量，零外部向量请求；如需可选语义检索，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai` 开启，详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)）。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。
-- **纯关键词+路径 vs 混合向量怎么选**。默认 `EMBED=off` 走本地 SQLite FTS5 + 确定性路径匹配（纯离线、精确命中、无关查询干净返回空）。可选 `EMBED=openai` 会把 OpenAI 兼容向量与 FTS5 经 `RRF`（`k=60`）融合，适合自然语言换说法搜 `recall` / `pages_search`，Hook 与纯 `path=`/`ids=` 召回两端完全一致。完整对比见[设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md#检索模式对比纯关键词路径默认-offvs-混合向量可选-openai)。
+- **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/<hash>/`（按仓库父目录哈希隔离，linked Git worktree 自动共享主仓库数据目录）。交接卡和项目配置留在仓库里，分享前请审阅。默认关闭向量，零外部向量请求；如需可选语义检索，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai` 开启，详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)）。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。
+- **纯关键词+路径 vs 混合向量怎么选**。默认 `EMBED=off` 走本地 SQLite FTS5 + 确定性路径匹配（纯离线、精确命中、无关查询干净返回空）。可选 `EMBED=openai` 会把 OpenAI 兼容向量与 FTS5 经 `RRF`（`k=60`）融合，适合自然语言换说法搜 `recall` / `pages_search`，Hook 与纯 `path=`/`ids=` 召回两端完全一致。完整对比见[设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md#检索模式对比纯关键词与混合向量)。
+- **DeepSeek Harness（DSH）用户**。设置 `WORKSPACE_MEMORY_TOOL_PROFILE=full` 可启用 DSH 专属工具；详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)与[可选面板](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md)。
 - **撤销项目接入**。先执行 `uvx workspace-memory uninstall --dry-run`，确认后运行 `uvx workspace-memory uninstall`。这会保留交接卡和历史记忆。一个数据目录可能包含多个项目，删除数据前请阅读[备份与清理指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md)。
 
 ## 文档导航

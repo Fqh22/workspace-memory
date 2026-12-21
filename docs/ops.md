@@ -63,7 +63,7 @@ python src/cli.py ingest --dry-run
 
 ## 备份与恢复
 
-- **数据文件清单**：`memory.db`（主 SQLite 库）、`*.hooks.sqlite3`（Hook 去重与计数状态）、可选的 `last_pack.txt`（库旁的交接包全文，由 `DSH_RAG_SAVE_LAST_PACK` 控制，安装版默认关闭，源码默认开启）、`integrations/`（安装收据）、`handoffs/`（无项目根时的导出目录），以及各项目根的 `HANDOFF.md`。
+- **数据文件清单**：`memory.db`（主 SQLite 库）、`*.hooks.sqlite3`（Hook 去重与计数状态）、可选的 `last_pack.txt`（库旁的交接包全文，由 `WORKSPACE_MEMORY_SAVE_LAST_PACK` 控制，兼容旧名 `DSH_RAG_SAVE_LAST_PACK`，安装版默认关闭，源码默认开启）、`integrations/`（安装收据）、`handoffs/`（无项目根时的导出目录），以及各项目根的 `HANDOFF.md`。
 - **WAL 一致性**：服务启用 SQLite WAL 模式，建议在停写后复制文件，或使用 SQLite 在线备份 API 取一致快照。
 - **恢复校验**：恢复前先保留旧库副本；替换后运行 `uvx workspace-memory doctor --plain` 与 `uvx workspace-memory resume` 核对可读性。
 
