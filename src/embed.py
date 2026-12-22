@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -86,6 +87,7 @@ else:
         else f"openai/{OPENAI_MODEL}"
     )
 
+_CACHE_LOCK = threading.Lock()
 _error: str | None = _config_error
 _cache: OrderedDict[str, list[float]] = OrderedDict()
 _KEY: str | None = None
@@ -103,7 +105,8 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def error() -> str | None:
-    return _error
+    with _CACHE_LOCK:
+        return _error
 
 
 def embeddings_url() -> str:
@@ -115,22 +118,23 @@ def embeddings_url() -> str:
 def get_key() -> str | None:
     """Read the OpenAI-compatible API key; dedicated env names win over OPENAI_API_KEY."""
     global _KEY, _error
-    if _KEY:
-        return _KEY
-    for name in _KEY_NAMES:
-        raw = os.environ.get(name)
-        if raw and raw.strip():
-            _KEY = raw.strip()
+    with _CACHE_LOCK:
+        if _KEY:
             return _KEY
-    if _is_loopback_url(OPENAI_BASE_URL):
+        for name in _KEY_NAMES:
+            raw = os.environ.get(name)
+            if raw and raw.strip():
+                _KEY = raw.strip()
+                return _KEY
+        if _is_loopback_url(OPENAI_BASE_URL):
+            return None
+        _error = _t(
+            "Missing OpenAI-compatible API key "
+            "(checked: WORKSPACE_MEMORY_EMBED_API_KEY, DSH_RAG_EMBED_API_KEY, OPENAI_API_KEY).",
+            "找不到 OpenAI 兼容 API key"
+            "（找过：WORKSPACE_MEMORY_EMBED_API_KEY、DSH_RAG_EMBED_API_KEY、OPENAI_API_KEY）",
+        )
         return None
-    _error = _t(
-        "Missing OpenAI-compatible API key "
-        "(checked: WORKSPACE_MEMORY_EMBED_API_KEY, DSH_RAG_EMBED_API_KEY, OPENAI_API_KEY).",
-        "找不到 OpenAI 兼容 API key"
-        "（找过：WORKSPACE_MEMORY_EMBED_API_KEY、DSH_RAG_EMBED_API_KEY、OPENAI_API_KEY）",
-    )
-    return None
 
 
 def _openai_embed(batch: list[str]) -> list[list[float]]:
@@ -187,14 +191,16 @@ def embed(texts: list[str]) -> list[list[float]] | None:
     if BACKEND == "off":
         return None
     if _config_error:
-        _error = _config_error
+        with _CACHE_LOCK:
+            _error = _config_error
         return None
 
     todo: list[tuple[str, str]] = []
-    for t in texts:
-        k = _key(t)
-        if k not in _cache:
-            todo.append((k, t))
+    with _CACHE_LOCK:
+        for t in texts:
+            k = _key(t)
+            if k not in _cache:
+                todo.append((k, t))
 
     if todo:
         try:
@@ -204,24 +210,27 @@ def embed(texts: list[str]) -> list[list[float]] | None:
                 vecs.extend(_openai_embed(payload[i : i + OPENAI_BATCH]))
             if len(vecs) != len(payload):
                 raise RuntimeError(_t("Embedding count mismatch", "向量条数不匹配"))
-            for (k, _), v in zip(todo, vecs):
-                _cache[k] = v
-                _cache.move_to_end(k)
-            while len(_cache) > CACHE_MAX:
-                _cache.popitem(last=False)
-            _error = None
+            with _CACHE_LOCK:
+                for (k, _), v in zip(todo, vecs):
+                    _cache[k] = v
+                    _cache.move_to_end(k)
+                while len(_cache) > CACHE_MAX:
+                    _cache.popitem(last=False)
+                _error = None
         except Exception as exc:  # noqa: BLE001
-            _error = f"{type(exc).__name__}: {exc}"
+            with _CACHE_LOCK:
+                _error = f"{type(exc).__name__}: {exc}"
             return None
 
     out: list[list[float]] = []
-    for t in texts:
-        k = _key(t)
-        v = _cache.get(k)
-        if v is None:
-            return None
-        _cache.move_to_end(k)
-        out.append(v)
+    with _CACHE_LOCK:
+        for t in texts:
+            k = _key(t)
+            v = _cache.get(k)
+            if v is None:
+                return None
+            _cache.move_to_end(k)
+            out.append(v)
     return out
 
 

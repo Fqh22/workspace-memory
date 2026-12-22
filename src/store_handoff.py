@@ -17,10 +17,27 @@ import schema
 
 # 进 pack 的「长期事实」类型；handoff/checkpoint/session 由各自通道处理
 FACT_KINDS = ("decision", "pitfall", "fact", "todo")
+MAX_SUPERSEDED_HANDOFFS = 15
 
 
 class HandoffMixin:
     """结构化状态（checkpoint）、草稿（draft）与交接看板发布。"""
+
+    def _prune_superseded_handoffs(self, project: str, keep: int = MAX_SUPERSEDED_HANDOFFS) -> int:
+        """保留最近 N 条失效 handoff，超出部分连带 FTS 与向量一并清理（须持有 self._lock）。"""
+        rows = self._conn.execute(
+            "SELECT id FROM memories WHERE project=? AND kind='handoff' AND status='superseded' "
+            "ORDER BY id DESC LIMIT -1 OFFSET ?",
+            (project, max(0, int(keep))),
+        ).fetchall()
+        old_ids = [int(r["id"]) for r in rows]
+        if not old_ids:
+            return 0
+        ph = ",".join("?" * len(old_ids))
+        self._conn.execute(f"DELETE FROM memories_fts WHERE rowid IN ({ph})", old_ids)
+        self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", old_ids)
+        self._conn.execute(f"DELETE FROM memories WHERE id IN ({ph})", old_ids)
+        return len(old_ids)
 
     def put_handoff(
         self,
@@ -32,42 +49,61 @@ class HandoffMixin:
         *,
         expected_revision: str | None = None,
         publication: dict[str, str] | None = None,
+        _write_file: bool = True,
+        _baseline_override: str | None = None,
     ) -> int:
-        """写入项目交接卡：同项目旧的 active handoff 自动失效，并同步落一份 markdown。"""
+        """写入项目交接卡：先发布 HANDOFF.md 成功后再落 SQLite，避免写盘失败导致双源分叉。"""
         project = self.normalize_project(project)
+        from_checkpoint = source.startswith("checkpoint")
+        md_content = content
+        if from_checkpoint:
+            base = _baseline_override
+            if base is None:
+                try:
+                    cp = self.get_checkpoint(project)
+                    base = str((cp.meta or {}).get("baseline") or "").strip() if cp else ""
+                except Exception:  # noqa: BLE001
+                    base = ""
+            if base:
+                md_content = (
+                    projects_mod.checkpoint_baseline_header() + base
+                    + projects_mod.CHECKPOINT_CARD_SEPARATOR + content
+                )
+        if _write_file:
+            status, detail = projects_mod.write_handoff_md(
+                project, md_content, schema.now_iso(),
+                expected_revision=expected_revision,
+                file_only=expected_revision is not None and not from_checkpoint,
+                checkpoint=from_checkpoint,
+            )
+            if publication is not None:
+                publication.update(status=status, detail=detail)
+            if status in ("conflict", "failed"):
+                return 0
         with self._lock:
             handoff_title = "项目交接卡" if envcfg.lang() == "zh" else "Project Handoff"
             mid, _ = self.remember(
                 project, "handoff", handoff_title, content,
                 session_id=session_id, source=source, meta=meta, revive=True,
             )
-            self._conn.execute(
-                "UPDATE memories SET superseded_by=?, status='superseded', updated_at=? "
-                "WHERE project=? AND kind='handoff' AND status='active' AND id != ?",
-                (mid, schema.now_iso(), project, mid),
-            )
+            old_active = [
+                int(r["id"])
+                for r in self._conn.execute(
+                    "SELECT id FROM memories WHERE project=? AND kind='handoff' AND status='active' AND id != ?",
+                    (project, mid),
+                ).fetchall()
+            ]
+            if old_active:
+                ph = ",".join("?" * len(old_active))
+                self._conn.execute(
+                    f"UPDATE memories SET superseded_by=?, status='superseded', updated_at=? WHERE id IN ({ph})",
+                    (mid, schema.now_iso(), *old_active),
+                )
+                self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", old_active)
+            self._prune_superseded_handoffs(project)
             self._conn.commit()
-        md_content = content
-        from_checkpoint = source.startswith("checkpoint")
-        if from_checkpoint:
-            try:
-                cp = self.get_checkpoint(project)
-                base = str((cp.meta or {}).get("baseline") or "").strip() if cp else ""
-                if base:
-                    md_content = (
-                        projects_mod.checkpoint_baseline_header() + base
-                        + projects_mod.CHECKPOINT_CARD_SEPARATOR + content
-                    )
-            except Exception:  # noqa: BLE001
-                pass
-        status, detail = projects_mod.write_handoff_md(
-            project, md_content, schema.now_iso(),
-            expected_revision=expected_revision,
-            file_only=expected_revision is not None and not from_checkpoint,
-            checkpoint=from_checkpoint,
-        )
-        if publication is not None:
-            publication.update(status=status, detail=detail)
+            if old_active:
+                self._invalidate_vec_cache()
         return mid
 
     @staticmethod
@@ -170,6 +206,25 @@ class HandoffMixin:
         title = "项目状态" if envcfg.lang() == "zh" else "Project Checkpoint"
         card_text = card_mod.render_card(project, meta)
         meta_json = json.dumps(meta, ensure_ascii=False, sort_keys=True)
+        outcome = publication if publication is not None else {}
+        base_text = str(meta.get("baseline") or "").strip()
+
+        if render_handoff:
+            md_content = (
+                projects_mod.checkpoint_baseline_header() + base_text
+                + projects_mod.CHECKPOINT_CARD_SEPARATOR + card_text
+                if base_text
+                else card_text
+            )
+            status, detail = projects_mod.write_handoff_md(
+                project, md_content, ts,
+                expected_revision=expected_revision,
+                file_only=False,
+                checkpoint=True,
+            )
+            outcome.update(status=status, detail=detail)
+            if status in ("conflict", "failed"):
+                return (prev.id if prev else 0), False, card_text
 
         with self._lock:
             created = prev is None
@@ -204,25 +259,34 @@ class HandoffMixin:
                         self._fts_put(mid, title, card_text)
                 self._touch_project(project, ts)
 
-            self._conn.execute(
-                "UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
-                "WHERE project=? AND kind='checkpoint' AND status='active' AND id != ?",
-                (mid, ts, project, mid),
-            )
+            old_cp = [
+                int(r["id"])
+                for r in self._conn.execute(
+                    "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active' AND id != ?",
+                    (project, mid),
+                ).fetchall()
+            ]
+            if old_cp:
+                ph = ",".join("?" * len(old_cp))
+                self._conn.execute(
+                    f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? WHERE id IN ({ph})",
+                    (mid, ts, *old_cp),
+                )
+                self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", old_cp)
             self._conn.commit()
-            if body_changed:
+            if body_changed or old_cp:
                 self._invalidate_vec_cache()
 
         if reembed:
             self._reembed(mid, title, card_text)
-        outcome = publication if publication is not None else {}
         if render_handoff:
             self.put_handoff(
                 project, card_text, session_id=session_id,
                 source=f"checkpoint#{mid}", meta={"checkpoint_id": mid},
                 expected_revision=expected_revision, publication=outcome,
+                _write_file=False, _baseline_override=base_text,
             )
-        if draft and (not render_handoff or outcome["status"] in ("synced", "manual")):
+        if draft and (not render_handoff or outcome.get("status") in ("synced", "manual")):
             draft_meta = json.dumps(draft.meta, ensure_ascii=False, sort_keys=True)
             with self._lock:
                 self._conn.execute(
@@ -232,6 +296,54 @@ class HandoffMixin:
                 )
                 self._conn.commit()
         return mid, created, card_text
+
+    def save_publish_snapshot(
+        self,
+        project: str,
+        *,
+        worktree: str | None = None,
+        actor: str = "",
+        include_checkpoint_meta: bool = True,
+    ) -> bool:
+        """在文件锁内采集并保存当前已发布 HANDOFF.md 版本对应的现场快照。"""
+        from pathlib import Path as _Path
+
+        import freshness as freshness_mod
+
+        project = self.normalize_project(project)
+        _, new_rev = self.published_handoff(project)
+        if not new_rev or new_rev == projects_mod.MISSING_REVISION:
+            return False
+        target_dir = None
+        if worktree and isinstance(worktree, str) and worktree.strip():
+            p = _Path(worktree.strip())
+            if p.is_absolute() and p.is_dir():
+                try:
+                    target_dir = p.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    target_dir = None
+        if target_dir is None:
+            target_dir = projects_mod.project_dir(project)
+        cp_meta: dict[str, Any] = {}
+        tracked: list[str] = []
+        if include_checkpoint_meta:
+            cp_obj = self.get_checkpoint(project)
+            cp_meta = dict(cp_obj.meta) if cp_obj else {}
+            for item in (cp_meta.get("files") or []):
+                if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
+                    tracked.append(item["path"].strip())
+                elif isinstance(item, str) and item.strip():
+                    tracked.append(item.strip())
+        if target_dir is not None:
+            snap = freshness_mod.capture_snapshot(target_dir, tracked_files=tracked, actor=actor)
+        elif include_checkpoint_meta:
+            snap = {"kind": "meta", "actor": actor}
+        else:
+            return False
+        if include_checkpoint_meta:
+            snap["checkpoint_meta"] = cp_meta
+        self.save_snapshot(project, new_rev, snap)
+        return True
 
     def get_baseline(self, project: str) -> str:
         cp = self.get_checkpoint(project)
@@ -319,19 +431,29 @@ class HandoffMixin:
     def promote_draft(
         self, project: str, session_id: str | None = None, *,
         expected_revision: str | None = None, publication: dict[str, str] | None = None,
+        worktree: str | None = None, actor: str = "",
     ) -> tuple[int, bool, str] | None:
-        """把草稿并入生效状态（草稿字段优先），然后作废草稿。"""
+        """把草稿并入生效状态（草稿字段优先），作废草稿并在锁内记录现场快照。"""
         project = self.normalize_project(project)
         if not self.get_draft(project):
             return None
+        outcome = publication if publication is not None else {}
         with self.handoff_update(project, expected_revision) as (revision, file_only):
             draft = self.get_draft(project)
             if not draft:
                 return None
-            return self.checkpoint_put(
+            res = self.checkpoint_put(
                 project, draft.meta, session_id=session_id or draft.session_id, source="draft-promote",
-                expected_revision=revision, publication=publication, reset_fields=file_only,
+                expected_revision=revision, publication=outcome, reset_fields=file_only,
             )
+            if outcome.get("status") in ("synced", "manual"):
+                try:
+                    self.save_publish_snapshot(
+                        project, worktree=worktree, actor=actor, include_checkpoint_meta=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return res
 
     def project_authority(self) -> bool:
         """`project` 键是否可信到能拿来决定注入 facts 段（默认关闭）。"""
@@ -438,10 +560,12 @@ class HandoffMixin:
         publication: dict[str, str] | None = None,
         trim_report: list[str] | None = None,
         append: bool = False,
+        worktree: str | None = None,
+        actor: str = "",
     ) -> tuple[int, bool, str, list[str]]:
         """在文件锁内尝试基于 expected_revision 祖先快照做字段级三路自动合并。
 
-        若无祖先快照、目标为手工看板或存在真实字段冲突，仍抛出 HandoffConflict。
+        若无祖先快照、目标为手工看板或存在真实字段冲突，仍抛出 HandoffConflict（冲突时附带字段 diff）。
         """
         zh = envcfg.lang() == "zh"
         project = self.normalize_project(project)
@@ -464,11 +588,16 @@ class HandoffMixin:
         path = projects_mod.handoff_path(project)
         with projects_mod.handoff_lock(path):
             text, cur_rev = projects_mod.read_handoff_md(path)
-            if text is None or projects_mod.is_file_only_handoff(text):
+            first_line = text.split("\n", 1)[0].strip() if text is not None else ""
+            if (
+                text is None
+                or first_line not in projects_mod.HANDOFF_MARKERS
+                or projects_mod.is_file_only_handoff(text)
+            ):
                 raise projects_mod.HandoffConflict(
-                    "交接看板已由外部更新且无托管结构。请先读取当前 HANDOFF.md，再提交 expected_revision。"
+                    "交接看板已由外部/手工更新且无托管结构。请先读取当前 HANDOFF.md，再提交 expected_revision。"
                     if zh else
-                    "HANDOFF.md was updated externally without managed structure. Re-read HANDOFF.md and pass expected_revision."
+                    "HANDOFF.md was updated externally/manually without managed structure. Re-read HANDOFF.md and pass expected_revision."
                 )
             cur_cp = self.get_checkpoint(project)
             cur_meta = dict(cur_cp.meta) if cur_cp else {}
@@ -476,23 +605,34 @@ class HandoffMixin:
                 base_meta, cur_meta, patch, append=append,
             )
             if conflicts:
+                diffs = merge_mod.conflict_diffs(base_meta, cur_meta, patch, conflicts)
                 raise projects_mod.HandoffConflict(
                     f"交接版本已变更，以下字段存在并发冲突：{', '.join(conflicts)}。"
                     "请先读取当前 HANDOFF.md 并手动合并后再提交。"
                     if zh else
                     f"Handoff revision changed with conflicting edits in: {', '.join(conflicts)}. "
-                    "Re-read HANDOFF.md, merge manually, and retry."
+                    "Re-read HANDOFF.md, merge manually, and retry.",
+                    conflicts=conflicts,
+                    diffs=diffs,
                 )
+            outcome = publication if publication is not None else {}
             mid, created, card_text = self.checkpoint_put(
                 project,
                 merged_patch,
                 session_id=session_id,
                 expected_revision=cur_rev,
-                publication=publication,
+                publication=outcome,
                 reset_fields=False,
                 trim_report=trim_report,
                 append=False,
             )
+            if outcome.get("status") == "synced":
+                try:
+                    self.save_publish_snapshot(
+                        project, worktree=worktree, actor=actor, include_checkpoint_meta=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return mid, created, card_text, auto_merged
 
     def _resume_hint(self, project: str, sess: dict[str, Any] | None) -> dict[str, Any]:

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import socketserver
+import sys
 import threading
 import time
 import traceback
@@ -36,6 +38,56 @@ TOKEN_ENV = "DSH_RAG_TOKEN"
 TOKEN_SUFFIX = "TOKEN"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 MAX_SESSIONS = 1024
+MAX_BODY_BYTES = 4 * 1024 * 1024
+CONN_TIMEOUT_SEC = 60.0
+
+
+class _BodyTooLarge(ValueError):
+    pass
+
+
+def _read_chunked(rfile: Any, max_bytes: int) -> bytes:
+    """Read HTTP/1.1 Transfer-Encoding: chunked body with an upper byte bound."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        size_line = rfile.readline(1024)
+        if not size_line:
+            raise ValueError("Unexpected EOF in chunked body")
+        raw_size = size_line.split(b";", 1)[0].strip()
+        try:
+            chunk_len = int(raw_size, 16)
+        except ValueError as exc:
+            raise ValueError("Invalid chunk size") from exc
+        if chunk_len < 0:
+            raise ValueError("Negative chunk size")
+        if chunk_len == 0:
+            while True:
+                trailer = rfile.readline(1024)
+                if trailer in (b"\r\n", b"\n", b""):
+                    break
+            break
+        total += chunk_len
+        if total > max_bytes:
+            raise _BodyTooLarge("Request body exceeds maximum size")
+        data = rfile.read(chunk_len)
+        if len(data) != chunk_len:
+            raise ValueError("Truncated chunk data")
+        crlf = rfile.readline(4)
+        if crlf not in (b"\r\n", b"\n"):
+            raise ValueError("Missing chunk terminator")
+        chunks.append(data)
+    return b"".join(chunks)
+
+
+def _is_quiet_probe(msg: str) -> bool:
+    if os.environ.get("WORKSPACE_MEMORY_HTTP_DEBUG") == "1":
+        return False
+    if '"GET /.well-known/' in msg and " 404 " in msg:
+        return True
+    if ('"GET /mcp ' in msg or '"GET /mcp?' in msg) and " 405 " in msg:
+        return True
+    return False
 
 
 def _wants_sse_only(accept_header: str | None) -> bool:
@@ -179,12 +231,19 @@ class LocalThreadingHTTPServer(ThreadingHTTPServer):
     """Loopback-friendly HTTP server avoiding blocking reverse-DNS in socket.getfqdn()."""
 
     allow_reuse_address = True
+    daemon_threads = True
 
     def server_bind(self) -> None:
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = port
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def serve_http(
@@ -209,20 +268,38 @@ def serve_http(
                 sessions.popitem(last=False)
         return sid
 
-    def _drop_session(sid: str | None) -> None:
-        if not sid:
-            return
+    def _touch_session(sid: str) -> bool:
         with sessions_lock:
-            sessions.pop(sid, None)
+            if sid not in sessions:
+                return False
+            sessions[sid] = time.time()
+            sessions.move_to_end(sid)
+            return True
+
+    def _drop_session(sid: str | None) -> bool:
+        if not sid:
+            return True
+        with sessions_lock:
+            return sessions.pop(sid, None) is not None
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.settimeout(CONN_TIMEOUT_SEC)
+            except OSError:
+                pass
 
         def address_string(self) -> str:
             return self._client_host()
 
         def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D401
-            log_fn("http " + (fmt % args))
+            line = fmt % args
+            if _is_quiet_probe(line):
+                return
+            log_fn("http " + line)
 
         def _protocol_headers(self, resp: Any = None) -> dict[str, str]:
             ver = (self.headers.get("MCP-Protocol-Version") or "").strip()
@@ -324,16 +401,20 @@ def serve_http(
             if bare not in ("/mcp", ""):
                 self._json(404, {"ok": False, "error": "not found"})
                 return
-            _drop_session((self.headers.get("Mcp-Session-Id") or "").strip())
+            req_sid = (self.headers.get("Mcp-Session-Id") or "").strip()
+            if req_sid and not _drop_session(req_sid):
+                self._json(404, {"ok": False, "error": "session not found"}, extra=self._protocol_headers())
+                return
             self._json(200, {"ok": True}, extra=self._protocol_headers())
 
         def do_GET(self) -> None:  # noqa: N802
             if self._forbidden():
                 return
-            if self.path.rstrip("/") == "/healthz":
+            bare = self.path.split("?", 1)[0].rstrip("/")
+            if bare == "/healthz":
                 self._json(200, health_fn())
                 return
-            if self.path.rstrip("/") == "/mcp":
+            if bare == "/mcp":
                 self.send_response(405)
                 self.send_header("Allow", "POST, DELETE, OPTIONS")
                 self.send_header("MCP-Protocol-Version", self._protocol_headers()["MCP-Protocol-Version"])
@@ -345,14 +426,37 @@ def serve_http(
         def do_POST(self) -> None:  # noqa: N802
             if self._forbidden():
                 return
-            if self.path.rstrip("/") not in ("/mcp", ""):
+            bare = self.path.split("?", 1)[0].rstrip("/")
+            if bare not in ("/mcp", ""):
                 self._json(404, {"ok": False, "error": "not found"})
                 return
+            transfer_enc = (self.headers.get("Transfer-Encoding") or "").lower()
             try:
-                n = int(self.headers.get("Content-Length") or 0)
+                if "chunked" in transfer_enc:
+                    raw = _read_chunked(self.rfile, MAX_BODY_BYTES)
+                else:
+                    cl_header = self.headers.get("Content-Length")
+                    if cl_header is None or not cl_header.strip():
+                        n = 0
+                    else:
+                        n = int(cl_header.strip())
+                    if n < 0:
+                        self._json(400, {"jsonrpc": "2.0", "id": None,
+                                         "error": {"code": -32600, "message": "Invalid Content-Length"}}, close=True)
+                        return
+                    if n > MAX_BODY_BYTES:
+                        self._json(413, {"jsonrpc": "2.0", "id": None,
+                                         "error": {"code": -32600, "message": "Request body too large"}}, close=True)
+                        return
+                    raw = self.rfile.read(n) if n else b""
+            except _BodyTooLarge:
+                self._json(413, {"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32600, "message": "Request body too large"}}, close=True)
+                return
             except ValueError:
-                n = 0
-            raw = self.rfile.read(n) if n else b""
+                self._json(400, {"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32600, "message": "Invalid Content-Length or chunked body"}}, close=True)
+                return
             try:
                 req = json.loads(raw or b"null")
             except json.JSONDecodeError:
@@ -369,6 +473,20 @@ def serve_http(
                 return
             try:
                 req_sid = (self.headers.get("Mcp-Session-Id") or "").strip()
+                has_init = (
+                    any(x.get("method") == "initialize" for x in req)
+                    if isinstance(req, list)
+                    else req.get("method") == "initialize"
+                )
+                if req_sid and not has_init and not _touch_session(req_sid):
+                    err_id = req.get("id") if isinstance(req, dict) else None
+                    self._json(
+                        404,
+                        {"jsonrpc": "2.0", "id": err_id,
+                         "error": {"code": -32001, "message": "Session not found"}},
+                        extra=self._protocol_headers(),
+                    )
+                    return
                 use_sse = _wants_sse_only(self.headers.get("Accept"))
                 if isinstance(req, list):
                     out = [r for r in (dispatch_fn(x) for x in req) if r is not None]

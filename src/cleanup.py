@@ -275,6 +275,7 @@ def apply(store, result: dict[str, Any], drop_vectors: bool = True) -> dict[str,
             )
             if drop_vectors:
                 conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", normal_ids)
+            conn.execute(f"DELETE FROM memories_fts WHERE rowid IN ({ph})", normal_ids)
         if draft_ids:
             ph = ",".join("?" * len(draft_ids))
             conn.execute(

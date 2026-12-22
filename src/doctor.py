@@ -229,7 +229,7 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
     with store._lock:
         missing_fts = conn.execute(
             "SELECT COUNT(*) c FROM memories m LEFT JOIN memories_fts f ON f.rowid=m.id "
-            "WHERE f.rowid IS NULL"
+            "WHERE f.rowid IS NULL AND m.status IN ('active', 'draft')"
         ).fetchone()["c"]
         stray_fts = conn.execute(
             "SELECT COUNT(*) c FROM memories_fts f LEFT JOIN memories m ON m.id=f.rowid "

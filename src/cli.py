@@ -226,6 +226,16 @@ def main() -> int:
     p_ing.add_argument("--all-entries", action="store_true")
     p_ing.add_argument("--dry-run", action="store_true")
 
+    # 项目注册与合并
+    p_proj = sub.add_parser("project", help="Register subdirectory projects or merge renamed projects")
+    p_proj_sub = p_proj.add_subparsers(dest="project_cmd", required=True)
+    p_proj_merge = p_proj_sub.add_parser("merge", help="Merge old project records into target project (with backup)")
+    p_proj_merge.add_argument("old", help="Source project name")
+    p_proj_merge.add_argument("new", help="Target project name")
+    p_proj_reg = p_proj_sub.add_parser("register", help="Register a subdirectory inside PROJECTS_ROOT")
+    p_proj_reg.add_argument("name", help="Project name")
+    p_proj_reg.add_argument("path", help="Directory path relative to PROJECTS_ROOT (or absolute inside it)")
+
     args = ap.parse_args()
     if args.cmd in wm_onboard.COMMANDS:
         return wm_onboard.run(args)
@@ -357,6 +367,11 @@ def main() -> int:
         try:
             with s.handoff_update(args.project, args.expected_revision) as (revision, _):
                 mid = s.put_handoff(args.project, args.content, expected_revision=revision, publication=publication)
+                if publication.get("status") in ("synced", "manual"):
+                    try:
+                        s.save_publish_snapshot(args.project, include_checkpoint_meta=False)
+                    except Exception:  # noqa: BLE001
+                        pass
         except projects_mod.HandoffConflict as exc:
             emit({"ok": False, "error": str(exc), "publication": {"status": "conflict"}})
             return 1
@@ -425,6 +440,11 @@ def main() -> int:
                         args.project, patch, session_id=args.session_id, expected_revision=revision,
                         publication=publication, reset_fields=file_only,
                     )
+                    if publication.get("status") in ("synced", "manual"):
+                        try:
+                            s.save_publish_snapshot(args.project, include_checkpoint_meta=True)
+                        except Exception:  # noqa: BLE001
+                            pass
             except projects_mod.HandoffConflict as exc:
                 emit({"ok": False, "error": str(exc), "publication": {"status": "conflict"}})
                 return 1
@@ -610,6 +630,23 @@ def main() -> int:
             "lines": lines,
             **stats,
         })
+
+    elif args.cmd == "project":
+        if args.project_cmd == "merge":
+            try:
+                res = s.merge_project(args.old, args.new)
+            except (OSError, ValueError) as exc:
+                emit({"ok": False, "error": str(exc)})
+                return 1
+            emit({"ok": True, **res})
+        elif args.project_cmd == "register":
+            try:
+                resolved = projects_mod.register_project(args.name, args.path)
+            except (OSError, ValueError) as exc:
+                emit({"ok": False, "error": str(exc)})
+                return 1
+            s.sync_projects()
+            emit({"ok": True, "project": args.name, "path": str(resolved)})
 
     return 0
 

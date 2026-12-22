@@ -1,9 +1,11 @@
 # HANDOFF · Workspace Memory
 
-> Current release: `v1.4.0` (2026-12-21)
+> Current release: `v1.4.1` (2026-12-22)
 > Purpose: **Switch agents. Keep the decisions behind your code.** Active cross-client handoffs live in `HANDOFF.md`; file-specific constraints surface deterministically by path.
 
 ## Current State
+
+- **`v1.4.1` hardening**: Manual `HANDOFF.md` claim release/snapshots, sliding-window 3-way merge + conflict diffs, derived `checkpoint#*` vector exclusion, subproject-scoped freshness (up to 500 stat-tracked dirty files), `work_claim` renewal/overlap/`expired` persistence, `checkpoint_put` `pin_decisions`, `project merge`/`register` CLI commands, log rotation + probe suppression + compact tool summary logs, WAL checkpoints, session/chunked/body-limit HTTP hardening, cross-process `_vec_cache` invalidation, and `pyproject.toml`-first `SERVER_VERSION`.
 
 - **Entry points**: `uvx workspace-memory` (installed CLI / stdio MCP), `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`, or `python src/cli.py` / `python src/server.py` from source.
 - **Defaults**:

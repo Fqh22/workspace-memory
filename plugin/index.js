@@ -416,13 +416,13 @@ export function apply(ctx) {
     route('/dsh-rag/api/handoff', async (req, res) => {
       if (req.method === 'POST') {
         const body = await readBody(req)
-        const { project, content } = body || {}
+        const { project, content, expected_revision } = body || {}
         if (!project || !content) {
           return sendJson(res, 400, { ok: false, error: 'project / content 必填' })
         }
-        return sendJson(res, 200, await runCli([
-          'handoff_put', '--project', String(project), '--content', String(content),
-        ]))
+        const args = ['handoff_put', '--project', String(project), '--content', String(content)]
+        if (expected_revision) args.push('--expected-revision', String(expected_revision))
+        return sendJson(res, 200, await runCli(args))
       }
       const project = new URL(req.url || '/', 'http://x').searchParams.get('project') || ''
       if (!project) return sendJson(res, 400, { ok: false, error: '缺少 project' })

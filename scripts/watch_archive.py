@@ -32,10 +32,26 @@ INGEST_DAY = paths.DATA_ROOT / "ingest-day.json"
 LOCK = paths.DATA_ROOT / "watch.lock"
 LOG = ROOT / "logs" / "archive.log"
 INTERVAL = int(envcfg.get("SCAN_SECONDS", "300"))
+LOG_MAX_BYTES = 1024 * 1024
+LOG_BACKUPS = 2
+
+
+def _rotate_log() -> None:
+    try:
+        if not LOG.is_file() or LOG.stat().st_size < LOG_MAX_BYTES:
+            return
+        for i in range(LOG_BACKUPS, 0, -1):
+            src = LOG if i == 1 else LOG.with_name(f"{LOG.name}.{i - 1}")
+            dst = LOG.with_name(f"{LOG.name}.{i}")
+            if src.is_file():
+                os.replace(src, dst)
+    except OSError:
+        return
 
 
 def log(msg: str) -> None:
     LOG.parent.mkdir(parents=True, exist_ok=True)
+    _rotate_log()
     ts = datetime.now().astimezone().isoformat(timespec="seconds")
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(f"{ts}  {msg}\n")
@@ -126,7 +142,7 @@ def main() -> None:
     while True:
         try:
             msg = scan_once(s)
-            if msg:
+            if msg and not msg.startswith("没有需要归档的会话"):
                 log(msg)
         except Exception:  # noqa: BLE001
             log("ERROR " + traceback.format_exc().replace("\n", " | "))

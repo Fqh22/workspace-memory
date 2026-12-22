@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-22
+
+### Added
+- Optional `pin_decisions` parameter on `checkpoint_put` to persist path-scoped decisions/pitfalls alongside handoff updates in one call.
+- Offline `project merge <old> <new>` and `project register <name> <path>` CLI commands, plus unregistered subproject `HANDOFF.md` hints.
+- Regression suite `scripts/selftest_v141.py` covering `v1.4.1` reliability, 3-way merge, freshness, storage, and HTTP fixes.
+
+### Changed
+- Freshness checks now scope to subproject subdirectories inside parent Git repositories, extend stat-fingerprinted tracking up to 500 dirty files, and cap stored `dirty_files` lists to prevent snapshot bloat.
+- `mcp.log` and `watch_archive.py` now rotate automatically, silence noisy `GET /mcp` 405 and `GET /.well-known/*` 404 probes (enable with `WORKSPACE_MEMORY_HTTP_DEBUG=1`), and log compact body-free `call tool=... project=... status=... ms=...` summaries.
+- HTTP server now runs periodic passive WAL checkpoints, prunes old `superseded` handoffs per project, validates `Mcp-Session-Id`, supports `Transfer-Encoding: chunked`, enforces a 4 MB request body limit with 60s socket timeout, and suppresses harmless client disconnect tracebacks.
+- `work_claim` now renews existing active claims for the same `(project, actor, worktree)`, reports overlapping path claims, and persists expired claims as `expired`.
+
+### Fixed
+- Release `claim_id`, capture freshness snapshots, and report explicit status when `checkpoint_put` targets a manual `HANDOFF.md` instead of silently skipping cleanup.
+- Recognize sliding-window head eviction in 3-way auto-merge (`_is_pure_append`), prevent concurrent deletions from being silently resurrected, guard manual boards from auto-merge, and attach per-field conflict diffs to `HandoffConflict`.
+- Exclude derived `checkpoint#*` mirror `handoff` rows from `missing_vectors()`, `stats()`, and `scripts/reembed.py`.
+- Resolve real registered subdirectory paths in `sync_projects()` via `project_dir()` and ignore temporary directory prefixes.
+- Avoid mid-word/mid-path truncation in `_shrink_card()` and point the `authority=off` hint to `recall(project=...)` instead of `HANDOFF.md`.
+- Write `HANDOFF.md` before committing SQLite in `put_handoff()` / `checkpoint_put()` so disk write failures cannot leave SQLite diverged; save publish snapshots inside the handoff lock in `promote_draft()` and CLI publish paths.
+- Guard `embed.py` cache with a lock, invalidate cross-process `_vec_cache` via SQLite `PRAGMA data_version`, keep FTS symmetric on `cleanup` / `restore_memory` / `revive`, clean up snapshots/claims/projects in `delete_project()` even with 0 memories, fix `resources/read(decisions)` filtering with `recent_by_kinds()`, forward `expected_revision` in `plugin/index.js`, and prefer checkout `pyproject.toml` in `SERVER_VERSION` so stale `*.egg-info` cannot shadow source versions.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

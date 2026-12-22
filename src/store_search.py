@@ -28,6 +28,7 @@ _SEG = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
 # 日志型记忆：又长、又什么都沾一点，RRF 下容易挤掉精炼的决策/事实。
 # 值 = (权重, 单次最多占几条)。见 SearchMixin._rerank。
 LOG_KINDS = {"changelog": (0.78, 2), "session": (0.88, 2)}
+DERIVED_HANDOFF_EXCLUDE_SQL = "NOT (m.kind = 'handoff' AND m.source LIKE 'checkpoint#%')"
 
 
 def tokenize_zh(text: str) -> str:
@@ -155,11 +156,8 @@ class SearchMixin:
         self._vec_cache = None
 
     def _vectors(self, model: str | None = None) -> tuple[list[int], Any]:
-        """只取指定模型的向量。换后端后旧向量维度不同，混算会出错，必须按 model 隔离。"""
+        """只取指定模型的向量，并借 PRAGMA data_version 感知其他进程的提交。"""
         cache_key = model or ""
-        if self._vec_cache is not None and self._vec_cache[0] == cache_key:
-            return self._vec_cache[2], self._vec_cache[1]
-
         sql = "SELECT memory_id, dim, vec FROM vectors"
         params: tuple = ()
         if model:
@@ -168,35 +166,45 @@ class SearchMixin:
         sql += " ORDER BY memory_id"
 
         with self._lock:
+            dv_row = self._conn.execute("PRAGMA data_version").fetchone()
+            data_ver = int(dv_row[0]) if dv_row else 0
+            if (
+                self._vec_cache is not None
+                and len(self._vec_cache) == 4
+                and self._vec_cache[0] == cache_key
+                and self._vec_cache[1] == data_ver
+            ):
+                return self._vec_cache[3], self._vec_cache[2]
             rows = self._conn.execute(sql, params).fetchall()
-        if not rows:
-            return [], []
-        ids: list[int] = []
-        np = _numpy()
-        if np is not None:
-            vecs: list[Any] = []
-            dims: set[int] = set()
-            for r in rows:
-                ids.append(int(r["memory_id"]))
-                arr = np.frombuffer(r["vec"], dtype=np.float32)
-                dims.add(int(arr.shape[0]))
-                vecs.append(arr)
-            if not vecs:
-                mat: Any = np.zeros((0, 1), dtype=np.float32)
-            elif len(dims) == 1:
-                mat = np.vstack(vecs)
+            if not rows:
+                self._vec_cache = (cache_key, data_ver, [], [])
+                return [], []
+            ids: list[int] = []
+            np = _numpy()
+            if np is not None:
+                vecs: list[Any] = []
+                dims: set[int] = set()
+                for r in rows:
+                    ids.append(int(r["memory_id"]))
+                    arr = np.frombuffer(r["vec"], dtype=np.float32)
+                    dims.add(int(arr.shape[0]))
+                    vecs.append(arr)
+                if not vecs:
+                    mat: Any = np.zeros((0, 1), dtype=np.float32)
+                elif len(dims) == 1:
+                    mat = np.vstack(vecs)
+                else:
+                    mat = vecs
             else:
-                mat = vecs
-        else:
-            py_vecs: list[array.array] = []
-            for r in rows:
-                ids.append(int(r["memory_id"]))
-                a = array.array("f")
-                a.frombytes(r["vec"])
-                py_vecs.append(a)
-            mat = py_vecs
-        self._vec_cache = (cache_key, mat, ids)
-        return ids, mat
+                py_vecs: list[array.array] = []
+                for r in rows:
+                    ids.append(int(r["memory_id"]))
+                    a = array.array("f")
+                    a.frombytes(r["vec"])
+                    py_vecs.append(a)
+                mat = py_vecs
+            self._vec_cache = (cache_key, data_ver, mat, ids)
+            return ids, mat
 
     def _keyword_search(self, query: str, limit: int, scope="", params=()) -> list[tuple[int, float]]:
         q = _fts_query(query)
@@ -373,7 +381,7 @@ class SearchMixin:
                 pass
 
     def missing_vectors(self, model: str | None = None) -> list[dict[str, Any]]:
-        """没有可用向量的记忆（按 model 隔离）。"""
+        """没有可用向量的记忆（按 model 隔离，排除 checkpoint 派生的 handoff 镜像）。"""
         sql = (
             "SELECT m.id, m.project, m.kind, m.title, m.content, m.updated_at "
             "FROM memories m "
@@ -383,7 +391,7 @@ class SearchMixin:
         if model:
             sql += " AND v.model = ?"
             params = (model,)
-        sql += " WHERE v.memory_id IS NULL AND m.status = 'active' ORDER BY m.id"
+        sql += f" WHERE v.memory_id IS NULL AND m.status = 'active' AND {DERIVED_HANDOFF_EXCLUDE_SQL} ORDER BY m.id"
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]

@@ -1,16 +1,39 @@
 """Declarative MCP tool definitions, annotations and profiles (imports only envcfg)."""
 from __future__ import annotations
 
+import re
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
+from pathlib import Path
 from typing import Any
 
 import envcfg
 
 SERVER_NAME = "workspace-memory"
-try:
-    SERVER_VERSION = _pkg_version("workspace-memory")
-except PackageNotFoundError:
-    SERVER_VERSION = "1.4.0"
+
+
+def _resolve_server_version() -> str:
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            in_project = False
+            for line in pyproject.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    in_project = stripped == "[project]"
+                    continue
+                if in_project:
+                    m = re.match(r'^version\s*=\s*"([^"]+)"', stripped)
+                    if m:
+                        return m.group(1)
+        except OSError:
+            pass
+    try:
+        return _pkg_version("workspace-memory")
+    except PackageNotFoundError:
+        return "1.4.1"
+
+
+SERVER_VERSION = _resolve_server_version()
 DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
@@ -316,7 +339,26 @@ TOOLS: list[dict[str, Any]] = [
                 "session_id": {"type": "string", "description": "Optional source session ID."},
                 "worktree": {"type": "string", "description": "Optional absolute working tree path for project lookup and snapshot anchoring."},
                 "actor": {"type": "string", "description": "Optional writer identifier (e.g. codex, claude, antigravity)."},
-                "claim_id": {"type": "string", "description": "Optional active claim ID to auto-release when publication succeeds."},
+                "claim_id": {"type": "string", "description": "Optional active claim ID to auto-release when publication succeeds or preserves manual HANDOFF.md."},
+                "pin_decisions": {
+                    "type": "array",
+                    "description": "Optional durable decisions/pitfalls to save via remember in the same handoff call (max 8).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"type": "string", "description": "decision (default), pitfall, fact, or todo."},
+                            "title": {"type": "string", "description": "Concise title."},
+                            "content": {"type": "string", "description": "Context, rule, and impact."},
+                            "paths": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Optional relative file paths or globs.",
+                            },
+                            "supersedes_id": {"type": "integer", "description": "Optional older memory ID to supersede."},
+                        },
+                        "required": ["title", "content"],
+                    },
+                },
                 "append": {
                     "type": "boolean",
                     "description": "When true, append and deduplicate list fields instead of replacing existing entries.",

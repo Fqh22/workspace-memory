@@ -43,6 +43,7 @@ PYTHON_SCRIPTS = (
     "scripts/selftest_v121.py",
     "scripts/selftest_scenarios.py",
     "scripts/selftest_experience.py",
+    "scripts/selftest_v141.py",
     "scripts/selftest_mcp.py",
     "scripts/selftest_http.py",
 )

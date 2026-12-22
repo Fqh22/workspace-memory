@@ -19,6 +19,8 @@ import envcfg
 GIT_TIMEOUT_SEC = 2.0
 MAX_ITEMS = 5
 MAX_HASH_FILES = 25
+MAX_STAT_FILES = 500
+MAX_STORED_DIRTY_FILES = 40
 MAX_HASH_BYTES = 512 * 1024
 FS_SCAN_LIMIT = 200
 _IGNORE_NAMES = {".git", "__pycache__", "node_modules", ".venv"}
@@ -79,9 +81,28 @@ def _file_short_hash(path: Path) -> str:
         return "err"
 
 
-def _git_dirty_entries(repo_root: Path, handoff_rel: str) -> tuple[list[tuple[str, str]], bool]:
-    """返回 ([(status_code, rel_path), ...], ok)。排除 HANDOFF.md 自身。"""
-    rc, out = _git(repo_root, "status", "--porcelain=v1", "-z", "-uall", strip=False)
+def _file_stat_sig(path: Path) -> str:
+    try:
+        if path.is_symlink():
+            return "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()[:12]
+        st = path.stat()
+        if not path.is_file():
+            return "missing"
+        return f"st:{st.st_size}:{int(st.st_mtime_ns)}"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "err"
+
+
+def _git_dirty_entries(
+    repo_root: Path, handoff_rel: str, scope_prefix: str = "",
+) -> tuple[list[tuple[str, str]], bool]:
+    """返回 ([(status_code, rel_path), ...], ok)。排除 HANDOFF.md 自身并可选限域到子目录。"""
+    args = ["status", "--porcelain=v1", "-z", "-uall"]
+    if scope_prefix:
+        args.extend(["--", scope_prefix])
+    rc, out = _git(repo_root, *args, strip=False)
     if rc != 0 or "\ufffd" in out:
         return [], False
     entries: list[tuple[str, str]] = []
@@ -106,9 +127,11 @@ def _git_dirty_entries(repo_root: Path, handoff_rel: str) -> tuple[list[tuple[st
     return entries, True
 
 
-def _dirty_digest(repo_root: Path, entries: list[tuple[str, str]], tracked_files: list[str] | None) -> tuple[str, dict[str, str]]:
+def _dirty_digest(
+    repo_root: Path, entries: list[tuple[str, str]], tracked_files: list[str] | None,
+) -> tuple[str, dict[str, str], bool]:
     if not entries:
-        return "", {}
+        return "", {}, False
     tracked_set = {f.replace("\\", "/").removeprefix("./") for f in (tracked_files or []) if f}
     h = hashlib.sha256()
     file_hashes: dict[str, str] = {}
@@ -116,10 +139,13 @@ def _dirty_digest(repo_root: Path, entries: list[tuple[str, str]], tracked_files
     ordered = sorted(entries, key=lambda x: (0 if x[1] in tracked_set else 1, x[1]))
     for _, rel in ordered[:MAX_HASH_FILES]:
         file_hashes[rel] = _file_short_hash(repo_root / rel)
+    for _, rel in ordered[MAX_HASH_FILES:MAX_STAT_FILES]:
+        file_hashes[rel] = _file_stat_sig(repo_root / rel)
     for code, rel in sorted(entries, key=lambda x: (x[1], x[0])):
         fhash = file_hashes.get(rel, "")
         h.update(f"{code}|{rel}|{fhash}\n".encode("utf-8"))
-    return h.hexdigest()[:16], file_hashes
+    partial = len(entries) > MAX_STAT_FILES or "err" in file_hashes.values()
+    return h.hexdigest()[:16], file_hashes, partial
 
 
 def _fs_fingerprint(target_dir: Path, handoff_rel: str) -> tuple[str, list[tuple[str, int]]]:
@@ -179,20 +205,34 @@ def capture_snapshot(
     rc_top, top = _git(resolved, "rev-parse", "--show-toplevel")
     if rc_top == 0 and top:
         repo_root = Path(top).resolve()
+        try:
+            sub_prefix = resolved.relative_to(repo_root).as_posix()
+        except ValueError:
+            sub_prefix = ""
+        if sub_prefix == ".":
+            sub_prefix = ""
+        eff_handoff_rel = f"{sub_prefix}/{handoff_rel}" if (sub_prefix and handoff_rel == "HANDOFF.md") else handoff_rel
         rc_head, head = _git(repo_root, "rev-parse", "HEAD")
         _, branch = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
-        entries, ok_status = _git_dirty_entries(repo_root, handoff_rel)
+        entries, ok_status = _git_dirty_entries(repo_root, eff_handoff_rel, scope_prefix=sub_prefix)
         if rc_head == 0 and head and ok_status:
-            digest, file_hashes = _dirty_digest(repo_root, entries, tracked_files)
+            digest, file_hashes, partial = _dirty_digest(repo_root, entries, tracked_files)
+            tracked_set = {f.replace("\\", "/").removeprefix("./") for f in (tracked_files or []) if f}
+            prioritized = sorted(entries, key=lambda x: (0 if x[1] in tracked_set else 1, x[1]))
+            stored_dirty = [rel for _, rel in prioritized[:MAX_STORED_DIRTY_FILES]]
+            stored_set = set(stored_dirty) | tracked_set
+            stored_hashes = {k: v for k, v in file_hashes.items() if k in stored_set}
             return {
                 "kind": "git",
                 "worktree": str(repo_root),
+                "scope": sub_prefix,
                 "branch": branch or "HEAD",
                 "head_commit": head,
                 "dirty_digest": digest,
-                "dirty_files": [rel for _, rel in entries],
-                "file_hashes": file_hashes,
-                "partial": len(entries) > MAX_HASH_FILES or "err" in file_hashes.values(),
+                "dirty_files": stored_dirty,
+                "dirty_files_total": len(entries),
+                "file_hashes": stored_hashes,
+                "partial": partial,
                 "actor": actor,
                 "captured_at": ts,
             }
@@ -293,8 +333,8 @@ def evaluate_freshness(
             if saved_dirty == cur_dirty:
                 if cur.get("partial") or saved.get("partial"):
                     base["reason"] = _msg(
-                        f"cannot verify all dirty files (checked up to {MAX_HASH_FILES}); inspect git diff",
-                        f"无法完整核对未提交文件（最多校验 {MAX_HASH_FILES} 个文件），请检查 git diff",
+                        f"cannot verify all dirty files (checked up to {MAX_STAT_FILES}); inspect git diff",
+                        f"无法完整核对未提交文件（最多校验 {MAX_STAT_FILES} 个文件），请检查 git diff",
                     )
                     return base
                 base["state"] = "fresh"
@@ -311,7 +351,9 @@ def evaluate_freshness(
             else:
                 base["reason"] = _msg("working tree changed after handoff", "交接后工作区存在新改动")
             base["changed_files"] = changed[:MAX_ITEMS]
-            base["changed_total"] = len(changed)
+            base["changed_total"] = len(changed) or max(
+                1, abs(int(cur.get("dirty_files_total") or 0) - int(saved.get("dirty_files_total") or 0))
+            )
             return base
         if not saved_dirty and not cur_dirty:
             base["state"] = "fresh"
@@ -326,9 +368,29 @@ def evaluate_freshness(
 
     rc_anc, _ = _git(repo_root, "merge-base", "--is-ancestor", saved_head, cur_head)
     if rc_anc == 0:
-        rc_cnt, cnt_s = _git(repo_root, "rev-list", "--count", f"{saved_head}..{cur_head}")
+        cur_scope = str(cur.get("scope") or "")
+        saved_scope = str(saved.get("scope") or "")
+        scope_args = ["--", cur_scope] if (cur_scope and cur_scope == saved_scope) else []
+        rc_cnt, cnt_s = _git(repo_root, "rev-list", "--count", f"{saved_head}..{cur_head}", *scope_args)
         commits_behind = int(cnt_s) if rc_cnt == 0 and cnt_s.isdigit() else 1
-        rc_log, log_out = _git(repo_root, "log", "--format=%s", f"-n{MAX_ITEMS}", f"{saved_head}..{cur_head}")
+        if commits_behind == 0 and scope_args:
+            if same_wt and saved_dirty == cur_dirty:
+                if cur.get("partial") or saved.get("partial"):
+                    base["reason"] = _msg(
+                        f"cannot verify all dirty files (checked up to {MAX_STAT_FILES}); inspect git diff",
+                        f"无法完整核对未提交文件（最多校验 {MAX_STAT_FILES} 个文件），请检查 git diff",
+                    )
+                    return base
+                base["state"] = "fresh"
+                base["reason"] = _msg("matches handoff snapshot within subdirectory", "子目录与交接快照一致")
+                return base
+            changed = _diff_dirty_files() if same_wt else list(cur.get("dirty_files") or [])
+            base["state"] = "stale"
+            base["reason"] = _msg("working tree changed after handoff", "交接后工作区存在新改动")
+            base["changed_files"] = changed[:MAX_ITEMS]
+            base["changed_total"] = len(changed) or 1
+            return base
+        rc_log, log_out = _git(repo_root, "log", "--format=%s", f"-n{MAX_ITEMS}", f"{saved_head}..{cur_head}", *scope_args)
         subjects = [line.strip() for line in log_out.splitlines() if line.strip()] if rc_log == 0 else []
         changed = _diff_dirty_files() if same_wt else list(cur.get("dirty_files") or [])
         base["state"] = "stale"

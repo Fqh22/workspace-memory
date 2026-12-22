@@ -134,7 +134,6 @@ def main() -> int:
     clients = [
         ("Antigravity (agy)", check_json_mcp(home / ".gemini" / "config" / "mcp_config.json", "Antigravity")),
         ("Codex (GPT)", check_toml_mcp(home / ".codex" / "config.toml", "Codex")),
-        ("Grok Build", check_toml_mcp(home / ".grok" / "config.toml", "Grok")),
         ("DSH", check_dsh(home)),
         ("WorkBuddy", check_workbuddy(paths.PROJECTS_ROOT)),
     ]

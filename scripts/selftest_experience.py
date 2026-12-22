@@ -358,7 +358,7 @@ def test_freshness_consistency_unicode_and_sampling(base: Path) -> None:
     assert "🟢" not in resume_u and "Pay once" in resume_u
     assert "支付.py" in resume_u
 
-    # 3. Partial sampling (> 25 untracked files) never falsely reports fresh
+    # 3. 26 untracked files stay fresh via stat signatures; edits are caught; > MAX_STAT_FILES falls back to unknown
     h3 = Harness(base, "fresh-sampling")
     for i in range(26):
         (h3.work / f"f{i:02d}.py").write_text("a", encoding="utf-8")
@@ -368,10 +368,21 @@ def test_freshness_consistency_unicode_and_sampling(base: Path) -> None:
         ("handoff_pack", p3),
     )
     assert saved3.get("structuredContent", {}).get("publication", {}).get("status") == "synced"
+    assert "🟢" in str(read3)
     (h3.work / "f25.py").write_text("updated", encoding="utf-8")
     resume_s = h3.cli("resume")
     assert "🟢" not in resume_s and "Pay once" in resume_s
-    assert "🟢" not in str(read3)
+
+    h4 = Harness(base, "fresh-overflow")
+    for i in range(501):
+        (h4.work / f"g{i:03d}.py").write_text("a", encoding="utf-8")
+    p4 = {"project": "shop", "worktree": str(h4.work)}
+    saved4, read4 = h4.mcp(
+        ("checkpoint_put", {**p4, "goal": "Pay once"}),
+        ("handoff_pack", p4),
+    )
+    assert saved4.get("structuredContent", {}).get("publication", {}).get("status") == "synced"
+    assert "🟢" not in str(read4)
 
 
 def test_antigravity_duplicate_and_conflict(base: Path) -> None:

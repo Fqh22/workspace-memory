@@ -92,7 +92,7 @@ def publish_result(message: str, publication: dict[str, str]) -> dict[str, Any]:
     if envcfg.lang() == "zh":
         summary = {
             "synced": "看板已同步",
-            "manual": "看板由人工维护，文件同步已跳过",
+            "manual": "SQLite 状态已更新，但手工 HANDOFF.md 未改写；下次 handoff_pack 仍优先读手工文件",
             "conflict": "看板版本已变更，请重新读取后再提交",
             "failed": "看板同步失败",
         }[status]
@@ -100,7 +100,7 @@ def publish_result(message: str, publication: dict[str, str]) -> dict[str, Any]:
     else:
         summary = {
             "synced": "HANDOFF.md synced",
-            "manual": "Manual HANDOFF.md preserved; file sync skipped",
+            "manual": "SQLite updated, but manual HANDOFF.md was not modified; handoff_pack still prioritizes manual HANDOFF.md",
             "conflict": "Handoff revision changed; re-read before retrying",
             "failed": "HANDOFF.md sync failed",
         }[status]
@@ -306,7 +306,7 @@ def make_handlers(
 
     def tool_handoff_put(args: dict[str, Any]) -> dict[str, Any]:
         store = get_store()
-        project = (args.get("project") or "").strip()
+        project = resolve_project_arg(args)
         content = (args.get("content") or "").strip()
         if not project or not content:
             return err(_t("Both project and content are required.", "project 与 content 都不能为空"))
@@ -315,25 +315,25 @@ def make_handlers(
             mid = store.put_handoff(
                 project, content, args.get("session_id"), expected_revision=revision, publication=publication,
             )
-        if publication.get("status") == "synced":
+            if publication.get("status") in ("synced", "manual"):
+                try:
+                    store.save_publish_snapshot(
+                        project,
+                        worktree=args.get("worktree"),
+                        actor=str(args.get("actor") or ""),
+                        include_checkpoint_meta=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    log_fn("handoff_put snapshot capture failed:\n" + traceback.format_exc())
+        if mid and publication.get("status") in ("synced", "manual"):
             try:
-                import freshness as freshness_mod
+                import embed as embed_mod
 
-                _, new_rev = store.published_handoff(project)
-                target_dir = resolve_worktree_dir(project, args.get("worktree"))
-                if target_dir is not None and new_rev and new_rev != projects_mod.MISSING_REVISION:
-                    snap = freshness_mod.capture_snapshot(target_dir, actor=str(args.get("actor") or ""))
-                    store.save_snapshot(project, new_rev, snap)
+                vecs = embed_mod.embed([f"Handoff {project}\n{content}"])
+                if vecs:
+                    store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
             except Exception:  # noqa: BLE001
-                log_fn("handoff_put snapshot capture failed:\n" + traceback.format_exc())
-        try:
-            import embed as embed_mod
-
-            vecs = embed_mod.embed([f"Handoff {project}\n{content}"])
-            if vecs:
-                store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
-        except Exception:  # noqa: BLE001
-            pass
+                pass
         return publish_result(
             _t(
                 f"Updated handoff record for project '{project}' (id={mid}).",
@@ -465,9 +465,11 @@ def make_handlers(
         ]
         if not pack.get("projectAuthority", True):
             tail.append(
-                "（project 归属未校验：facts 段已被闸门拦下，不是没有记忆；要查请直接读仓库根的 HANDOFF.md）"
+                f"（project 归属未校验：facts 段已被闸门拦下，不是没有记忆；"
+                f"历史决策/踩坑不在 HANDOFF.md 里，要查请调用 recall(project=\"{project}\", query=...)）"
                 if zh
-                else "(project authority off: long-term facts are withheld from pack; read HANDOFF.md at repo root)"
+                else f"(project authority off: long-term decisions/pitfalls are withheld from pack; "
+                f"use recall(project=\"{project}\", query=...) to query them)"
             )
         if pack.get("resume", {}).get("advice"):
             advice = pack["resume"]["advice"]
@@ -539,6 +541,16 @@ def make_handlers(
                     publication=publication, reset_fields=file_only, trim_report=trim_report,
                     append=bool(args.get("append")),
                 )
+                if publication.get("status") in ("synced", "manual"):
+                    try:
+                        store.save_publish_snapshot(
+                            project,
+                            worktree=args.get("worktree"),
+                            actor=str(args.get("actor") or ""),
+                            include_checkpoint_meta=True,
+                        )
+                    except Exception:  # noqa: BLE001
+                        log_fn("checkpoint_put snapshot capture failed:\n" + traceback.format_exc())
         except projects_mod.HandoffConflict:
             mid, created, card_text, auto_merged_fields = store.try_auto_merge_checkpoint(
                 project,
@@ -548,31 +560,59 @@ def make_handlers(
                 publication=publication,
                 trim_report=trim_report,
                 append=bool(args.get("append")),
+                worktree=args.get("worktree"),
+                actor=str(args.get("actor") or ""),
             )
         released = 0
-        if publication.get("status") == "synced":
-            try:
-                import freshness as freshness_mod
-
-                _, new_rev = store.published_handoff(project)
-                target_dir = resolve_worktree_dir(project, args.get("worktree"))
-                if new_rev and new_rev != projects_mod.MISSING_REVISION:
-                    cp_obj = store.get_checkpoint(project)
-                    cp_meta = dict(cp_obj.meta) if cp_obj else {}
-                    if target_dir is not None:
-                        tracked = tracked_files_from_cp(cp_meta)
-                        snap = freshness_mod.capture_snapshot(
-                            target_dir, tracked_files=tracked, actor=str(args.get("actor") or ""),
-                        )
-                    else:
-                        snap = {"kind": "meta", "actor": str(args.get("actor") or "")}
-                    snap["checkpoint_meta"] = cp_meta
-                    store.save_snapshot(project, new_rev, snap)
-            except Exception:  # noqa: BLE001
-                log_fn("checkpoint_put snapshot capture failed:\n" + traceback.format_exc())
+        pinned_ids: list[int] = []
+        if publication.get("status") in ("synced", "manual"):
             claim_id = str(args.get("claim_id") or "").strip()
             if claim_id:
                 released = store.release_work(claim_id=claim_id)
+            raw_pins = args.get("pin_decisions")
+            if isinstance(raw_pins, list):
+                import embed as embed_mod
+
+                for item in raw_pins[:8]:
+                    if not isinstance(item, dict):
+                        continue
+                    ptitle = str(item.get("title") or "").strip()
+                    pcontent = str(item.get("content") or "").strip()
+                    if not ptitle or not pcontent:
+                        continue
+                    pkind = str(item.get("kind") or "decision").strip() or "decision"
+                    raw_ppaths = item.get("paths")
+                    ppaths = (
+                        [str(x).strip() for x in raw_ppaths if str(x).strip()][:12]
+                        if isinstance(raw_ppaths, list) else []
+                    )
+                    pmeta = {"paths": ppaths} if ppaths else None
+                    raw_sup = item.get("supersedes_id")
+                    psup = (
+                        int(raw_sup)
+                        if (isinstance(raw_sup, int) and not isinstance(raw_sup, bool))
+                        or (isinstance(raw_sup, str) and raw_sup.isdigit())
+                        else None
+                    )
+                    try:
+                        pmid, pcreated = store.remember(
+                            project=project,
+                            kind=pkind,
+                            title=ptitle,
+                            content=pcontent,
+                            meta=pmeta,
+                            supersedes_id=psup,
+                        )
+                        pinned_ids.append(pmid)
+                        if pcreated:
+                            try:
+                                vecs = embed_mod.embed([f"{ptitle}\n{pcontent}"])
+                                if vecs:
+                                    store.add_vector(pmid, vecs[0], embed_mod.MODEL_NAME)
+                            except Exception:  # noqa: BLE001
+                                pass
+                    except Exception:  # noqa: BLE001
+                        log_fn("checkpoint_put pin_decisions failed:\n" + traceback.format_exc())
 
         zh = envcfg.lang() == "zh"
         extras: list[str] = []
@@ -591,6 +631,12 @@ def make_handlers(
                 f"已自动释放打卡 {args.get('claim_id')}"
                 if zh else f"released claim {args.get('claim_id')}"
             )
+        if pinned_ids:
+            id_s = ", ".join(str(x) for x in pinned_ids)
+            extras.append(
+                f"已沉淀长期决策/踩坑 {len(pinned_ids)} 条（id={id_s}）"
+                if zh else f"pinned {len(pinned_ids)} decision(s) (id={id_s})"
+            )
         extra_s = (f"（{'；'.join(extras)}）" if zh else f" ({'; '.join(extras)})") if extras else ""
         hint = orphan_project_hint(project)
         msg = (
@@ -604,6 +650,8 @@ def make_handlers(
         if auto_merged_fields:
             res["structuredContent"]["auto_merged"] = True
             res["structuredContent"]["merged_fields"] = auto_merged_fields
+        if pinned_ids:
+            res["structuredContent"]["pinned_decisions"] = pinned_ids
         return res
 
     def tool_work_claim(args: dict[str, Any]) -> dict[str, Any]:
@@ -623,22 +671,45 @@ def make_handlers(
         claim = get_store().claim_work(
             project, actor, focus, files=files, worktree=args.get("worktree"), ttl_minutes=ttl,
         )
-        return {
-            **ok(_t(
+        if claim.get("renewed"):
+            msg = _t(
+                f"Renewed active claim {claim['claim_id']}: [{claim['actor']}] {claim['focus']} "
+                f"(project {claim['project']}, expires {claim['expires_at']}).",
+                f"已续期在途声明 {claim['claim_id']}：[{claim['actor']}] {claim['focus']} "
+                f"（项目 {claim['project']}，有效期至 {claim['expires_at']}）",
+            )
+        else:
+            msg = _t(
                 f"Registered active claim {claim['claim_id']}: [{claim['actor']}] {claim['focus']} "
                 f"(project {claim['project']}, expires {claim['expires_at']}).",
                 f"已登记在途声明 {claim['claim_id']}：[{claim['actor']}] {claim['focus']} "
                 f"（项目 {claim['project']}，有效期至 {claim['expires_at']}）",
-            )),
+            )
+        overlaps = claim.get("overlaps") or []
+        if overlaps:
+            ov_s = "; ".join(
+                f"[{o['actor']}] {o['focus']} ({', '.join(o['files'][:3])})"
+                for o in overlaps[:3]
+            )
+            msg += _t(
+                f"\nWarning: overlapping active claim(s): {ov_s}",
+                f"\n注意：与以下在途声明存在文件重叠：{ov_s}",
+            )
+        return {
+            **ok(msg),
             "structuredContent": {"claim": claim},
         }
 
     def tool_work_release(args: dict[str, Any]) -> dict[str, Any]:
-        n = get_store().release_work(
-            claim_id=args.get("claim_id"),
-            project=args.get("project"),
-            actor=args.get("actor"),
-        )
+        cid = (args.get("claim_id") or "").strip() or None
+        proj = (args.get("project") or "").strip() or None
+        actor = (args.get("actor") or "").strip() or None
+        if not cid and not proj and not actor:
+            return err(_t(
+                "Provide at least one of claim_id, project, or actor.",
+                "claim_id、project、actor 至少要提供一个。",
+            ))
+        n = get_store().release_work(claim_id=cid, project=proj, actor=actor)
         return {
             **ok(_t(f"Released {n} active claim(s).", f"已释放 {n} 条在途声明。")),
             "structuredContent": {"released": n},
@@ -754,12 +825,16 @@ def make_handlers(
         ))
 
     def tool_checkpoint_promote(args: dict[str, Any]) -> dict[str, Any]:
-        project = (args.get("project") or "").strip()
+        project = resolve_project_arg(args)
         if not project:
             return err(_t("Missing project.", "缺少 project"))
         publication: dict[str, str] = {}
         res = get_store().promote_draft(
-            project, expected_revision=args.get("expected_revision"), publication=publication,
+            project,
+            expected_revision=args.get("expected_revision"),
+            publication=publication,
+            worktree=args.get("worktree"),
+            actor=str(args.get("actor") or ""),
         )
         if res is None:
             return ok(_t(
@@ -1064,10 +1139,7 @@ def make_protocol_handlers(
             res = handlers["handoff_pack"]({"project": project})
             text = _text_of(res)
         else:
-            records = [
-                m for m in store.recent(project, limit=100)
-                if m.status == "active" and m.kind in ("decision", "pitfall")
-            ][:50]
+            records = store.recent_by_kinds(project, ("decision", "pitfall"), limit=50)
             if not records:
                 text = _t(
                     f"# {project} Decisions & Pitfalls\n\nNo active decisions or pitfalls recorded yet.",

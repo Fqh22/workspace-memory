@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,8 +16,61 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _norm_wt(worktree: str | None) -> str:
+    s = str(worktree or "").strip().replace("\\", "/").rstrip("/")
+    return s.lower() if os.name == "nt" else s
+
+
+def _norm_claim_path(p: str) -> str:
+    s = str(p or "").strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.rstrip("/").lower()
+
+
+def _paths_overlap(a_files: list[str], b_files: list[str]) -> list[str]:
+    norm_a = [(raw, _norm_claim_path(raw)) for raw in a_files if _norm_claim_path(raw)]
+    norm_b = [_norm_claim_path(raw) for raw in b_files if _norm_claim_path(raw)]
+    if not norm_a or not norm_b:
+        return []
+    hits: list[str] = []
+    for raw_a, na in norm_a:
+        if any(na == nb or na.startswith(nb + "/") or nb.startswith(na + "/") for nb in norm_b):
+            hits.append(raw_a)
+    return hits
+
+
 class CollabMixin:
     """现场指纹快照与多 Agent 在途声明。"""
+
+    def _expire_stale_claims(self, project: str | None = None, *, now_dt: datetime | None = None) -> int:
+        """将已过期但仍标记 active 的声明落库为 expired（调用方须持有 self._lock）。"""
+        ref = now_dt or datetime.now(timezone.utc).astimezone()
+        if project:
+            rows = self._conn.execute(
+                "SELECT claim_id, expires_at FROM work_claims WHERE project=? AND status='active'",
+                (project,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT claim_id, expires_at FROM work_claims WHERE status='active'"
+            ).fetchall()
+        expired_ids: list[str] = []
+        for r in rows:
+            try:
+                if datetime.fromisoformat(r["expires_at"]) <= ref:
+                    expired_ids.append(r["claim_id"])
+            except ValueError:
+                expired_ids.append(r["claim_id"])
+        if not expired_ids:
+            return 0
+        ts = ref.isoformat(timespec="seconds")
+        ph = ",".join("?" * len(expired_ids))
+        self._conn.execute(
+            f"UPDATE work_claims SET status='expired', updated_at=? WHERE claim_id IN ({ph})",
+            (ts, *expired_ids),
+        )
+        return len(expired_ids)
 
     def save_snapshot(self, project: str, revision: str, snapshot: dict[str, Any]) -> None:
         """将已发布交接版本 (project, revision) 对应的现场指纹写入数据库（每个项目仅留最近 20 条）。"""
@@ -106,7 +160,7 @@ class CollabMixin:
         worktree: str | None = None,
         ttl_minutes: int = 120,
     ) -> dict[str, Any]:
-        """登记一条多 Agent 在途工作声明（打卡牌），TTL 到期后自动失效。"""
+        """登记或续期多 Agent 在途工作声明（打卡牌），TTL 到期后自动标为 expired。"""
         project = self.normalize_project(project)
         actor_clean = re.sub(r"\s+", " ", str(actor or "").strip()) or "agent"
         focus_clean = re.sub(r"\s+", " ", str(focus or "").strip())
@@ -118,22 +172,71 @@ class CollabMixin:
         exp_dt = now_dt + timedelta(minutes=ttl)
         now_s = now_dt.isoformat(timespec="seconds")
         exp_s = exp_dt.isoformat(timespec="seconds")
-        claim_id = f"clm_{uuid.uuid4().hex[:10]}"
         wt = str(worktree or "").strip()
+        wt_norm = _norm_wt(wt)
+        renewed = False
+
         with self._lock:
-            self._conn.execute(
-                """INSERT INTO work_claims
-                     (claim_id, project, actor, worktree, focus, files_json, status,
-                      created_at, updated_at, expires_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    claim_id, project, actor_clean, wt, focus_clean,
-                    json.dumps(clean_files, ensure_ascii=False), "active",
-                    now_s, now_s, exp_s,
-                ),
-            )
+            self._expire_stale_claims(project, now_dt=now_dt)
+            existing_rows = self._conn.execute(
+                "SELECT * FROM work_claims WHERE project=? AND status='active' ORDER BY updated_at DESC",
+                (project,),
+            ).fetchall()
+            matched = None
+            if ttl > 0:
+                for r in existing_rows:
+                    if r["actor"].lower() == actor_clean.lower() and _norm_wt(r["worktree"]) == wt_norm:
+                        matched = r
+                        break
+            if matched is not None:
+                claim_id = matched["claim_id"]
+                created_s = matched["created_at"]
+                self._conn.execute(
+                    """UPDATE work_claims
+                       SET actor=?, worktree=?, focus=?, files_json=?, updated_at=?, expires_at=?
+                       WHERE claim_id=?""",
+                    (
+                        actor_clean, wt, focus_clean,
+                        json.dumps(clean_files, ensure_ascii=False),
+                        now_s, exp_s, claim_id,
+                    ),
+                )
+                renewed = True
+            else:
+                claim_id = f"clm_{uuid.uuid4().hex[:10]}"
+                created_s = now_s
+                self._conn.execute(
+                    """INSERT INTO work_claims
+                         (claim_id, project, actor, worktree, focus, files_json, status,
+                          created_at, updated_at, expires_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        claim_id, project, actor_clean, wt, focus_clean,
+                        json.dumps(clean_files, ensure_ascii=False), "active",
+                        now_s, now_s, exp_s,
+                    ),
+                )
+            overlaps: list[dict[str, Any]] = []
+            if clean_files:
+                for r in existing_rows:
+                    if r["claim_id"] == claim_id:
+                        continue
+                    try:
+                        other_files = json.loads(r["files_json"] or "[]")
+                        if not isinstance(other_files, list):
+                            other_files = []
+                    except ValueError:
+                        other_files = []
+                    hit_files = _paths_overlap(clean_files, other_files)
+                    if hit_files:
+                        overlaps.append({
+                            "claim_id": r["claim_id"],
+                            "actor": r["actor"],
+                            "focus": r["focus"],
+                            "files": hit_files,
+                        })
             self._conn.commit()
-        return {
+        out: dict[str, Any] = {
             "claim_id": claim_id,
             "project": project,
             "actor": actor_clean,
@@ -141,9 +244,13 @@ class CollabMixin:
             "focus": focus_clean,
             "files": clean_files,
             "status": "active",
-            "created_at": now_s,
+            "created_at": created_s,
             "expires_at": exp_s,
+            "renewed": renewed,
         }
+        if overlaps:
+            out["overlaps"] = overlaps
+        return out
 
     def release_work(
         self,
@@ -155,6 +262,7 @@ class CollabMixin:
         """主动释放一条或多条在途声明。返回实际释放的条数。"""
         ts = _now_iso()
         with self._lock:
+            self._expire_stale_claims(self.normalize_project(project) if project else None)
             if claim_id:
                 cur = self._conn.execute(
                     "UPDATE work_claims SET status='released', updated_at=? "
@@ -176,6 +284,7 @@ class CollabMixin:
                     (ts, proj),
                 )
             else:
+                self._conn.commit()
                 return 0
             self._conn.commit()
             return int(cur.rowcount or 0)
@@ -185,10 +294,13 @@ class CollabMixin:
         project = self.normalize_project(project)
         now_dt = datetime.now(timezone.utc).astimezone()
         with self._lock:
+            expired = self._expire_stale_claims(project, now_dt=now_dt)
+            if expired:
+                self._conn.commit()
             rows = self._conn.execute(
                 "SELECT * FROM work_claims WHERE project=? AND status='active' "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (project, max(1, int(limit) * 3)),
+                "ORDER BY updated_at DESC",
+                (project,),
             ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:

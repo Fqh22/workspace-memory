@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -111,17 +112,35 @@ if hasattr(sys.stderr, "reconfigure"):
 store: Store | None = None
 
 _LOG_FILE = (paths.DATA_ROOT / "logs" if envcfg.get("DATA") else paths.REPO_ROOT / "logs") / "mcp.log"
+_LOG_LOCK = threading.Lock()
+_LOG_MAX_BYTES = 2 * 1024 * 1024
+_LOG_BACKUPS = 3
+
+
+def _rotate_log_locked(path: Path, max_bytes: int, backups: int) -> None:
+    try:
+        if not path.is_file() or path.stat().st_size < max_bytes:
+            return
+        for i in range(backups, 0, -1):
+            src = path if i == 1 else path.with_name(f"{path.name}.{i - 1}")
+            dst = path.with_name(f"{path.name}.{i}")
+            if src.is_file():
+                os.replace(src, dst)
+    except OSError:
+        return
 
 
 def log(msg: str) -> None:
     print(f"[workspace-memory] {msg}", file=sys.stderr, flush=True)
-    try:
-        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().astimezone().isoformat(timespec="seconds")
-        with open(_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(f"{ts}  {msg}\n")
-    except (OSError, UnicodeError):
-        return  # The message has already reached stderr.
+    with _LOG_LOCK:
+        try:
+            _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            _rotate_log_locked(_LOG_FILE, _LOG_MAX_BYTES, _LOG_BACKUPS)
+            ts = datetime.now().astimezone().isoformat(timespec="seconds")
+            with open(_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(f"{ts}  {msg}\n")
+        except (OSError, UnicodeError):
+            return  # The message has already reached stderr.
 
 
 def _runtime_info() -> dict[str, Any]:
@@ -256,6 +275,7 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         if handler is None:
             msg = f"未知工具: {name}" if zh else f"Unknown tool: {name}"
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": msg}}
+        t0 = time.monotonic()
         try:
             result = handler(args)
         except projects_mod.HandoffConflict as exc:
@@ -266,19 +286,33 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
                     _, cur_rev = store.published_handoff(proj)
                 except Exception:  # noqa: BLE001
                     cur_rev = ""
+            diffs = getattr(exc, "diffs", None) or {}
+            conflicts = getattr(exc, "conflicts", None) or ["validation", "done", "next", "files"]
+            diff_lines = ""
+            if diffs:
+                parts = []
+                for field, entry in diffs.items():
+                    parts.append(
+                        f"  - {field}: current={json.dumps(entry.get('current'), ensure_ascii=False)} | "
+                        f"incoming={json.dumps(entry.get('incoming'), ensure_ascii=False)}"
+                    )
+                diff_lines = "\n" + ("\n".join(parts))
             hint = (
-                f"{exc}\n冲突合并提示：请先重读看板（当前 expected_revision={cur_rev or '请重读'}），"
+                f"{exc}{diff_lines}\n冲突合并提示：请先重读看板（当前 expected_revision={cur_rev or '请重读'}），"
                 "务必合并保留另一位 Agent 刚写入的 validation / done 条目，不要整段覆盖后重试。"
                 if zh else
-                f"{exc}\nMerge hint: re-read the handoff (current expected_revision={cur_rev or 're-read'}) "
+                f"{exc}{diff_lines}\nMerge hint: re-read the handoff (current expected_revision={cur_rev or 're-read'}) "
                 "and preserve the other agent's validation / done items before retrying."
             )
+            sc: dict[str, Any] = {
+                "publication": {"status": "conflict", "current_revision": cur_rev},
+                "merge_fields": conflicts,
+            }
+            if diffs:
+                sc["conflict_diffs"] = diffs
             result = {
                 **_err(hint),
-                "structuredContent": {
-                    "publication": {"status": "conflict", "current_revision": cur_rev},
-                    "merge_fields": ["validation", "done", "next", "files"],
-                },
+                "structuredContent": sc,
             }
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
@@ -286,7 +320,13 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
                 f"工具执行失败: {type(exc).__name__}: {exc}"
                 if zh else f"Tool execution failed: {type(exc).__name__}: {exc}"
             )
-        if name in ("checkpoint_put", "handoff_put") and store is not None:
+        ms = int((time.monotonic() - t0) * 1000)
+        sc_data = result.get("structuredContent") if isinstance(result, dict) else None
+        pub_status = (sc_data or {}).get("publication", {}).get("status") if isinstance(sc_data, dict) else None
+        status_lbl = pub_status or ("error" if (isinstance(result, dict) and result.get("isError")) else "ok")
+        proj_lbl = _resolve_project_arg(args) or "-"
+        log(f"call tool={name} project={proj_lbl} status={status_lbl} ms={ms}")
+        if name in ("checkpoint_put", "handoff_put", "checkpoint_promote") and store is not None:
             try:
                 from wm_hooks import record_publication
 
@@ -312,7 +352,22 @@ def handle(req: dict[str, Any]) -> None:
         send(resp)
 
 
+def _start_wal_maintainer() -> None:
+    def loop() -> None:
+        while True:
+            time.sleep(600)
+            if store is None:
+                continue
+            try:
+                store.wal_checkpoint("PASSIVE")
+            except Exception:  # noqa: BLE001
+                pass
+
+    threading.Thread(target=loop, name="wm-wal-checkpoint", daemon=True).start()
+
+
 def serve_http(host: str, port: int) -> None:
+    _start_wal_maintainer()
     transport_http.serve_http(
         host,
         port,

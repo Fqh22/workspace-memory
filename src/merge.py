@@ -34,14 +34,56 @@ def _norm_item_key(field: str, item: Any) -> Any:
     return ("str", str(item).strip())
 
 
-def _is_pure_append(field: str, base_list: list[Any], cur_list: list[Any]) -> bool:
-    """判断 cur_list 是否保留了 base_list 的全部既有条目（仅追加或更新末尾）。"""
-    cur_keys = {_norm_item_key(field, x) for x in cur_list}
-    for item in base_list:
+def _non_empty_keys(field: str, items: list[Any]) -> list[Any]:
+    out: list[Any] = []
+    for item in items:
         k = _norm_item_key(field, item)
-        if k[1] and k not in cur_keys:
-            return False
-    return True
+        if k[1]:
+            out.append(k)
+    return out
+
+
+def _is_pure_append(field: str, base_list: list[Any], cur_list: list[Any]) -> bool:
+    """判断 cur_list 是否保留了 base_list 的全部既有条目，或属于防膨胀滑窗前缀淘汰后的追加。"""
+    base_keys = _non_empty_keys(field, base_list)
+    cur_keys = _non_empty_keys(field, cur_list)
+    cur_set = set(cur_keys)
+    if all(k in cur_set for k in base_keys):
+        return True
+    # 识别 trim_checkpoint_meta 的滑窗头部淘汰：base 尾部子序列仍是 cur 前缀，且长度未缩水。
+    if base_keys and len(cur_keys) >= len(base_keys):
+        n_base = len(base_keys)
+        for k in range(1, n_base):
+            tail = base_keys[k:]
+            if cur_keys[: len(tail)] == tail:
+                return True
+    return False
+
+
+def _fmt_diff_value(val: Any) -> Any:
+    if isinstance(val, list):
+        return [str(x)[:160] for x in val[:6]]
+    s = str(val or "").strip()
+    return s[:240]
+
+
+def conflict_diffs(
+    base_meta: dict[str, Any] | None,
+    current_meta: dict[str, Any] | None,
+    incoming_patch: dict[str, Any],
+    conflict_fields: list[str],
+) -> dict[str, dict[str, Any]]:
+    """为冲突字段生成紧凑的 base / current / incoming 三方对照摘要。"""
+    base = base_meta if isinstance(base_meta, dict) else {}
+    cur = current_meta if isinstance(current_meta, dict) else {}
+    diffs: dict[str, dict[str, Any]] = {}
+    for field in conflict_fields:
+        diffs[field] = {
+            "base": _fmt_diff_value(base.get(field, [] if field in LIST_FIELDS else "")),
+            "current": _fmt_diff_value(cur.get(field, [] if field in LIST_FIELDS else "")),
+            "incoming": _fmt_diff_value(incoming_patch.get(field, [] if field in LIST_FIELDS else "")),
+        }
+    return diffs
 
 
 def _union_lists(field: str, current: list[Any], incoming: list[Any]) -> list[Any]:
@@ -131,12 +173,23 @@ def three_way_merge(
             # 另一方未动此列表，直接采纳己方变更
             merged[key] = _union_lists(key, cur_list, inc_list) if append else inc_list
             auto_merged.append(key)
-        elif append or _is_pure_append(key, base_list, cur_list):
-            # 双方均为增量或当前版本保留了基线全部条目：保留对方成果并合并己方新增项
-            base_keys = {_norm_item_key(key, x) for x in base_list}
-            inc_added = [x for x in inc_list if _norm_item_key(key, x) not in base_keys] if not append else inc_list
-            merged[key] = _union_lists(key, cur_list, inc_added)
+        elif append:
+            # 显式增量追加模式：保留对方成果并合并己方新增项
+            merged[key] = _union_lists(key, cur_list, inc_list)
             auto_merged.append(key)
+        elif _is_pure_append(key, base_list, cur_list):
+            base_keys_list = _non_empty_keys(key, base_list)
+            base_set = set(base_keys_list)
+            inc_set = set(_non_empty_keys(key, inc_list))
+            cur_set = set(_non_empty_keys(key, cur_list))
+            # 若己方在非 append 模式下删除了仍在 current 中的既有条目，判定为并发增删冲突，避免静默复活。
+            removed_by_inc = (base_set - inc_set) & cur_set
+            if removed_by_inc:
+                conflicts.append(key)
+            else:
+                inc_added = [x for x in inc_list if _norm_item_key(key, x) not in base_set]
+                merged[key] = _union_lists(key, cur_list, inc_added)
+                auto_merged.append(key)
         else:
             conflicts.append(key)
 

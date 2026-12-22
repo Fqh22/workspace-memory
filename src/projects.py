@@ -33,6 +33,11 @@ REGISTRY_FILE = paths.DATA_ROOT / "project-registry.json"
 
 _CACHE: dict[str, Any] = {"at": 0.0, "dirs": []}
 _TTL = 60.0
+_TEMP_DIR_PREFIXES = ("dshrag-", "lint-layers-", "wm-demo-", "pytest-", "tmp-")
+
+
+def _is_temp_dir_name(name: str) -> bool:
+    return name.lower().startswith(_TEMP_DIR_PREFIXES)
 
 
 def registry() -> dict[str, Path]:
@@ -79,7 +84,7 @@ def scan_dirs(force: bool = False) -> list[str]:
             if not p.is_dir():
                 continue
             name = p.name
-            if name.startswith(("_", ".")):
+            if name.startswith(("_", ".")) or _is_temp_dir_name(name):
                 continue
             seen.add(name)
     except OSError:
@@ -209,6 +214,68 @@ def project_from_cwd(cwd: str | None) -> str | None:
     return None
 
 
+def register_project(name: str, directory: str | Path) -> Path:
+    """将 PROJECTS_ROOT 内的子目录登记到 project-registry.json，并刷新扫描缓存。"""
+    clean_name = re.sub(r"\s+", " ", str(name or "").strip())
+    if not clean_name or clean_name in RESERVED:
+        raise ValueError(f"无效的项目名：{name!r}")
+    root = PROJECTS_ROOT.resolve(strict=True)
+    raw_dir = Path(directory)
+    candidate = raw_dir if raw_dir.is_absolute() else (root / raw_dir)
+    resolved = candidate.resolve(strict=True)
+    try:
+        rel = resolved.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise ValueError(f"项目目录必须位于工作区根目录 {root} 内：{resolved}") from exc
+    if not resolved.is_dir() or not rel or rel == ".":
+        raise ValueError(f"项目目录必须是工作区内的真实子目录：{resolved}")
+    with handoff_lock(REGISTRY_FILE):
+        try:
+            data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        data[clean_name] = rel
+        REGISTRY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            dir=REGISTRY_FILE.parent, prefix=".registry-", suffix=".tmp",
+            mode="w", encoding="utf-8", newline="\n", delete=False,
+        ) as tmp:
+            staged = Path(tmp.name)
+            json.dump(data, tmp, ensure_ascii=False, indent=2)
+            tmp.write("\n")
+        staged.replace(REGISTRY_FILE)
+    _CACHE["at"] = 0.0
+    _CACHE["dirs"] = []
+    return resolved
+
+
+def unregistered_handoff_hint(cwd: str | Path | None) -> str | None:
+    """若当前目录含 HANDOFF.md 但尚未独立登记为项目，给出直接登记命令提示。"""
+    if not cwd:
+        return None
+    try:
+        d = Path(cwd).resolve(strict=True)
+        root = PROJECTS_ROOT.resolve(strict=True)
+        rel = d.relative_to(root).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not rel or rel == "." or not d.is_dir() or not (d / "HANDOFF.md").is_file():
+        return None
+    matched = project_from_cwd(str(d))
+    matched_dir = project_dir(matched) if matched else None
+    if matched_dir is not None and matched_dir.resolve() == d:
+        return None
+    return (
+        f"检测到未独立登记的子目录看板 {rel}/HANDOFF.md；"
+        f"可运行：workspace-memory project register {d.name} \"{rel}\""
+        if envcfg.lang() == "zh"
+        else f"Found unregistered handoff at {rel}/HANDOFF.md; "
+        f"register with: workspace-memory project register {d.name} \"{rel}\""
+    )
+
+
 HANDOFF_MARKER = "<!-- workspace-memory: shared-handoff -->"
 FILE_ONLY_MARKER = "<!-- workspace-memory: file-only -->"
 CHECKPOINT_MARKER = "<!-- workspace-memory: checkpoint -->"
@@ -235,6 +302,17 @@ def checkpoint_baseline_header() -> str:
 
 class HandoffConflict(ValueError):
     """The caller needs to read the current handoff before replacing it."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        conflicts: list[str] | None = None,
+        diffs: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.conflicts = list(conflicts) if conflicts else []
+        self.diffs = dict(diffs) if diffs else {}
 
 
 def read_handoff_md(path: Path) -> tuple[str | None, str]:

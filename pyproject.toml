@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workspace-memory"
-version = "1.4.0"
+version = "1.4.1"
 description = "Resume coding across agents with local handoffs, Git freshness checks and file-specific decisions."
 readme = "README.md"
 authors = [{ name = "Fqh22" }]

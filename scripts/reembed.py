@@ -42,7 +42,9 @@ def main() -> int:
 
     s = Store()
     rows = s._conn.execute(
-        "SELECT id, title, content FROM memories ORDER BY id"
+        "SELECT id, title, content FROM memories "
+        "WHERE status='active' AND NOT (kind='handoff' AND source LIKE 'checkpoint#%') "
+        "ORDER BY id"
     ).fetchall()
     print(f"待重建 {len(rows)} 条")
 

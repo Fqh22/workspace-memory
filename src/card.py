@@ -218,6 +218,49 @@ def _shrink_facts(section: str, budget: int, labels: dict[str, Any] | None = Non
     return lbl["facts_trunc"] + "\n\n".join(reversed(kept)) + "\n\n"
 
 
+_SENTENCE_BOUNDARY = frozenset("。！？；、.!?; ")
+
+
+def _strip_dangling_heading(text: str) -> str:
+    lines = text.rstrip().splitlines()
+    while lines and re.fullmatch(r"#{1,6}\s+.*", lines[-1].strip()):
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
+def _trim_at_boundary(text: str, limit: int, *, strip_heading: bool = True) -> str:
+    """Trim text within limit preferring paragraph, line, then sentence/word boundaries."""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text.rstrip()
+    head = text[:limit]
+    para = head.rfind("\n\n")
+    if para >= int(limit * 0.5):
+        cand = head[:para].rstrip()
+        if strip_heading:
+            cand = _strip_dangling_heading(cand)
+        if cand:
+            return cand
+    nl = head.rfind("\n")
+    if nl >= int(limit * 0.35):
+        cand = head[:nl].rstrip()
+        if strip_heading:
+            cand = _strip_dangling_heading(cand)
+        if cand:
+            return cand
+    min_punct = int(limit * 0.5)
+    for idx in range(len(head) - 1, min_punct - 1, -1):
+        if head[idx] in _SENTENCE_BOUNDARY:
+            cand = head[: idx + 1].rstrip()
+            if strip_heading:
+                cand = _strip_dangling_heading(cand)
+            if cand:
+                return cand
+    cand = head.rstrip()
+    return (_strip_dangling_heading(cand) or cand) if strip_heading else cand
+
+
 def _shrink_card(section: str, budget: int, labels: dict[str, Any] | None = None) -> str:
     lbl = labels or _labels()
     card_hdr = lbl["card"]
@@ -239,7 +282,7 @@ def _shrink_card(section: str, budget: int, labels: dict[str, Any] | None = None
     priority = [(heading, prioritized[heading]) for heading in PRIORITY_HEADINGS if heading in prioritized]
     opening = "\n\n".join(f"{heading}\n{text}" for heading, text in priority)
     ordered = "\n\n".join([opening, *remainder]) if opening and remainder else opening or body
-    prefix = ordered[:keep].rstrip()
+    prefix = _trim_at_boundary(ordered, keep)
     if len(opening) > keep:
         while priority:
             overhead = sum(len(heading) + 1 for heading, _ in priority) + 2 * (len(priority) - 1)
@@ -250,7 +293,10 @@ def _shrink_card(section: str, budget: int, labels: dict[str, Any] | None = None
         if priority:
             blocks = []
             for index, (heading, text) in enumerate(priority):
-                excerpt = text[:room // (len(priority) - index)].rstrip()
+                alloc = room // (len(priority) - index)
+                excerpt = _trim_at_boundary(text, alloc, strip_heading=False)
+                if not excerpt and alloc > 0:
+                    excerpt = text[:alloc].rstrip()
                 blocks.append(f"{heading}\n{excerpt}")
                 room -= len(excerpt)
             prefix = "\n\n".join(blocks)
