@@ -216,14 +216,14 @@ def project_from_cwd(cwd: str | None) -> str | None:
 
 
 def _replace_with_retry(src: Path, dst: Path) -> None:
-    """Replace dst with src, retrying briefly on transient Windows reader locks."""
+    """Replace dst with src, retrying briefly on transient file/reader locks."""
     delays = (0.02, 0.05, 0.1)
     for attempt in range(len(delays) + 1):
         try:
             src.replace(dst)
             return
         except PermissionError:
-            if os.name != "nt" or attempt >= len(delays):
+            if attempt >= len(delays):
                 raise
             time.sleep(delays[attempt])
 
@@ -341,7 +341,7 @@ def read_handoff_md(path: Path) -> tuple[str | None, str]:
         except FileNotFoundError:
             return None, MISSING_REVISION
         except PermissionError:
-            if os.name != "nt" or attempt >= len(delays):
+            if attempt >= len(delays):
                 raise
             time.sleep(delays[attempt])
     raise PermissionError(str(path))
