@@ -17,7 +17,6 @@
 """
 from __future__ import annotations
 
-import shutil
 import sqlite3
 import time
 from datetime import datetime
@@ -141,6 +140,46 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         r for r in repo.scan(status="active")
         if r.kind not in PROTECTED_KINDS and r.use_count == 0 and r.created_at < cutoff
     ]
+    never.sort(key=lambda r: (-len(r.content or ""), int(r.id)))
+    never_items = [
+        {
+            "id": int(r.id),
+            "project": r.namespace,
+            "kind": r.kind,
+            "title": r.title,
+            "chars": len(r.content or ""),
+            "ageDays": round(_age_days(r.created_at) or 0, 1),
+            "created_at": r.created_at,
+        }
+        for r in never[:20]
+    ]
+
+    # 5b) 负向检索反馈（stale > helpful）：默认只提醒，传 include_stale_feedback=True 纳入候选
+    stale_feedback: list[dict[str, Any]] = []
+    include_stale_fb = bool(overrides.get("include_stale_feedback"))
+    for r in repo.scan(status="active"):
+        if r.kind in PROTECTED_KINDS:
+            continue
+        meta = getattr(r, "meta", None) or {}
+        fb = meta.get("feedback") if isinstance(meta, dict) else None
+        if not isinstance(fb, dict):
+            continue
+        helpful_n = int(fb.get("helpful") or 0)
+        stale_n = int(fb.get("stale") or 0)
+        if stale_n > helpful_n:
+            stale_feedback.append({
+                "id": int(r.id),
+                "project": r.namespace,
+                "kind": r.kind,
+                "title": r.title,
+                "helpful": helpful_n,
+                "stale": stale_n,
+            })
+            if include_stale_fb:
+                add(r, "stale-feedback", _t(
+                    f"negative retrieval feedback (stale={stale_n} > helpful={helpful_n})",
+                    f"检索反馈偏负（stale={stale_n} > helpful={helpful_n}）",
+                ))
 
     # 6) 路径已消失的绑定决策（默认只提醒；传 include_stale_paths=True 时纳入候选归档）
     import projects as projects_mod
@@ -217,9 +256,18 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         "neverUsedOld": {
             "count": len(never),
             "chars": sum(len(r.content or "") for r in never),
+            "items": never_items,
             "note": _t(
                 f"Active ordinary memories older than {policy['hard_days']} days with zero recall hits (notice only, not auto-archived)",
                 f"{policy['hard_days']} 天以上、一次没被检索命中过的普通记忆（只提醒，不自动归档）",
+            ),
+        },
+        "staleFeedback": {
+            "count": len(stale_feedback),
+            "items": stale_feedback[:20],
+            "note": _t(
+                "Active memories rated stale more often than helpful (pass --stale-feedback to include as archive candidates)",
+                "被标记为 stale 次数多于 helpful 的生效记忆（传 --stale-feedback 可纳入归档候选）",
             ),
         },
         "stalePaths": {
@@ -267,22 +315,31 @@ def apply(store, result: dict[str, Any], drop_vectors: bool = True) -> dict[str,
 
     with store._lock:
         conn = store._conn
-        if normal_ids:
-            ph = ",".join("?" * len(normal_ids))
-            conn.execute(
-                f"UPDATE memories SET status='archived', updated_at=? WHERE id IN ({ph})",
-                (_iso_now(), *normal_ids),
-            )
-            if drop_vectors:
-                conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", normal_ids)
-            conn.execute(f"DELETE FROM memories_fts WHERE rowid IN ({ph})", normal_ids)
-        if draft_ids:
-            ph = ",".join("?" * len(draft_ids))
-            conn.execute(
-                f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
-                (_iso_now(), *draft_ids),
-            )
-        conn.commit()
+        ts = _iso_now()
+        try:
+            if normal_ids:
+                for i in range(0, len(normal_ids), 400):
+                    chunk = normal_ids[i : i + 400]
+                    ph = ",".join("?" * len(chunk))
+                    conn.execute(
+                        f"UPDATE memories SET status='archived', updated_at=? WHERE id IN ({ph})",
+                        (ts, *chunk),
+                    )
+                    if drop_vectors:
+                        conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                store._fts_delete_many(normal_ids)
+            if draft_ids:
+                for i in range(0, len(draft_ids), 400):
+                    chunk = draft_ids[i : i + 400]
+                    ph = ",".join("?" * len(chunk))
+                    conn.execute(
+                        f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
+                        (ts, *chunk),
+                    )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     store._invalidate_vec_cache()
     return {"archived": len(normal_ids), "draftsDropped": len(draft_ids), "backup": path}
 
@@ -302,13 +359,19 @@ def purge(store, days: int | None = None) -> dict[str, Any]:
     path = backup(store)
     with store._lock:
         conn = store._conn
-        ph = ",".join("?" * len(ids))
-        conn.execute(f"DELETE FROM memories_fts WHERE rowid IN ({ph})", ids)
-        conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", ids)
-        # 会话台账里还指着这条记忆的话一并断掉，否则 memory_id 指向已删除的行
-        conn.execute(f"UPDATE sessions SET memory_id=NULL WHERE memory_id IN ({ph})", ids)
-        conn.execute(f"DELETE FROM memories WHERE id IN ({ph})", ids)
-        conn.commit()
+        try:
+            store._fts_delete_many(ids)
+            for i in range(0, len(ids), 400):
+                chunk = ids[i : i + 400]
+                ph = ",".join("?" * len(chunk))
+                conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                # 会话台账里还指着这条记忆的话一并断掉，否则 memory_id 指向已删除的行
+                conn.execute(f"UPDATE sessions SET memory_id=NULL WHERE memory_id IN ({ph})", chunk)
+                conn.execute(f"DELETE FROM memories WHERE id IN ({ph})", chunk)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     store._invalidate_vec_cache()
     return {"deleted": len(ids), "backup": path}
 
@@ -358,6 +421,24 @@ def format_plan(result: dict[str, Any]) -> str:
             f"提醒：{nu['note']} —— {nu['count']} 条 / {nu['chars'] / 1024:.1f} KB"
             if zh else f"Notice: {nu['note']} — {nu['count']} item(s) / {nu['chars'] / 1024:.1f} KB"
         )
+        for it in (nu.get("items") or [])[:5]:
+            if zh:
+                lines.append(f"  · #{it['id']} {it['project']} / {it['kind']} {it['title'][:32]}（{it['chars']} 字，{it['ageDays']} 天）")
+            else:
+                lines.append(f"  - #{it['id']} {it['project']} / {it['kind']} {it['title'][:32]} ({it['chars']} chars, {it['ageDays']}d)")
+    sf = result.get("staleFeedback") or {}
+    if sf.get("count"):
+        lines.append("")
+        lines.append(
+            f"提醒：{sf['note']} —— {sf['count']} 条"
+            if zh else f"Notice: {sf['note']} — {sf['count']} item(s)"
+        )
+        for it in (sf.get("items") or [])[:5]:
+            lines.append(
+                f"  · #{it['id']} {it['project']} / {it['kind']} {it['title'][:32]} (stale={it['stale']}, helpful={it['helpful']})"
+                if zh else
+                f"  - #{it['id']} {it['project']} / {it['kind']} {it['title'][:32]} (stale={it['stale']}, helpful={it['helpful']})"
+            )
     sp = result.get("stalePaths") or {}
     if sp.get("count"):
         lines.append("")

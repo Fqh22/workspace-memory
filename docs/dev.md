@@ -2,16 +2,19 @@
 
 ## 环境准备
 
-需要 Git 与 Python 3.10+（核心测试零第三方依赖；面板静态测试需要 Node.js 18+，CI 使用 Node.js 20）。
+需要 Git 与 Python 3.10+。运行时包含 5 个轻量依赖（`filelock`、`httpx`、`loguru`、`starlette`、`uvicorn`）；可选依赖见 `pyproject.toml`（`numpy`、`zstandard`）；开发依赖为 `pytest`、`pytest-cov`、`hypothesis`、`ruff`。面板静态测试需要 Node.js 18+（CI 使用 Node.js 20）。
 
-可选依赖见 `requirements.txt`，等价于 `pip install -e .[all]`。向量默认关闭（`off`）；如需启用，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai`）。离线自测也会显式将向量设为 `off`。
+向量默认关闭（`off`）；如需启用，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai`）。离线自测也会显式将向量设为 `off`。
 
 ## 本地离线自测
 
 所有自测均在临时目录中隔离运行，不触碰生产库与用户配置。统一入口：
 
 ```sh
+ruff check src
+python -B -m pytest tests/ -v
 python -B scripts/run_selftests.py --plugin
+python -B scripts/rehearse_prod_db.py
 ```
 
 最小检查：
@@ -35,7 +38,7 @@ python -B scripts/selftest_wheel.py dist/check
 
 ## 贡献约定
 
-- **零强制依赖**：核心存储、MCP 协议、HTTP 传输、Hook 与 CLI 禁止引入非标准库强依赖；Python 3.10 兼容路径（如无 `tomllib` 时的降级解析）必须有测试覆盖。
+- **轻量运行依赖**：运行时仅保留 `filelock`、`httpx`、`loguru`、`starlette`、`uvicorn`（禁引入重型外部服务或向量库）；模块边界由 `scripts/check_imports.py` 守护，Python 3.10 兼容路径必须有测试覆盖。
 - **环境隔离**：新增测试必须隔离 `HOME`、`USERPROFILE`、`CODEX_HOME`、`DSH_RAG_*` 与 `WORKSPACE_MEMORY_*`，并在 Windows 上显式关闭 SQLite 连接以防临时目录清理失败。
 - **安全与隐私**：Hook 默认 Fail-Open；`*.hooks.sqlite3` 禁止持久化原始决策正文、路径、提示词或明文会话 ID；凭证与运行数据绝不入库或提交 Git。
 

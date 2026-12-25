@@ -13,9 +13,10 @@ import sys
 import threading
 import time
 import traceback
-from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from loguru import logger
 
 import envcfg
 import mcp_schemas
@@ -111,36 +112,59 @@ if hasattr(sys.stderr, "reconfigure"):
 
 store: Store | None = None
 
-_LOG_FILE = (paths.DATA_ROOT / "logs" if envcfg.get("DATA") else paths.REPO_ROOT / "logs") / "mcp.log"
-_LOG_LOCK = threading.Lock()
-_LOG_MAX_BYTES = 2 * 1024 * 1024
-_LOG_BACKUPS = 3
+_LOG_DIR = paths.DATA_ROOT / "logs" if envcfg.get("DATA") else paths.REPO_ROOT / "logs"
+_LOG_FILE = _LOG_DIR / "mcp.log"
+_ERROR_LOG_FILE = _LOG_DIR / "errors.log"
 
 
-def _rotate_log_locked(path: Path, max_bytes: int, backups: int) -> None:
-    try:
-        if not path.is_file() or path.stat().st_size < max_bytes:
-            return
-        for i in range(backups, 0, -1):
-            src = path if i == 1 else path.with_name(f"{path.name}.{i - 1}")
-            dst = path.with_name(f"{path.name}.{i}")
-            if src.is_file():
-                os.replace(src, dst)
-    except OSError:
-        return
+def _configure_logging() -> None:
+    logger.remove()
+    logger.add(
+        sys.stderr,
+        format="[workspace-memory] {message}",
+        colorize=False,
+        enqueue=False,
+        backtrace=False,
+        diagnose=False,
+    )
+    for target, level in ((_LOG_FILE, "INFO"), (_ERROR_LOG_FILE, "WARNING")):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            logger.add(
+                str(target),
+                level=level,
+                format="{time:YYYY-MM-DDTHH:mm:ssZ}  {message}",
+                rotation="2 MB",
+                retention=3,
+                encoding="utf-8",
+                delay=True,
+                enqueue=False,
+                backtrace=False,
+                diagnose=False,
+            )
+        except (OSError, UnicodeError):
+            pass
+
+
+_configure_logging()
+
+
+def close_logging() -> None:
+    logger.remove()
 
 
 def log(msg: str) -> None:
-    print(f"[workspace-memory] {msg}", file=sys.stderr, flush=True)
-    with _LOG_LOCK:
-        try:
-            _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            _rotate_log_locked(_LOG_FILE, _LOG_MAX_BYTES, _LOG_BACKUPS)
-            ts = datetime.now().astimezone().isoformat(timespec="seconds")
-            with open(_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(f"{ts}  {msg}\n")
-        except (OSError, UnicodeError):
-            return  # The message has already reached stderr.
+    text = str(msg)
+    low = text.lower()
+    try:
+        if "Traceback" in text or "status=error" in text or low.startswith("error"):
+            logger.error("{}", text)
+        elif low.startswith("warning:") or "status=conflict" in text or "forbidden" in low:
+            logger.warning("{}", text)
+        else:
+            logger.info("{}", text)
+    except (OSError, UnicodeError):
+        print(f"[workspace-memory] {text}", file=sys.stderr, flush=True)
 
 
 def _runtime_info() -> dict[str, Any]:
@@ -279,6 +303,8 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         try:
             result = handler(args)
         except projects_mod.HandoffConflict as exc:
+            if store is not None:
+                store.rollback()
             cur_rev = ""
             proj = _resolve_project_arg(args)
             if proj and store is not None:
@@ -316,6 +342,8 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
             }
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
+            if store is not None:
+                store.rollback()
             result = _err(
                 f"工具执行失败: {type(exc).__name__}: {exc}"
                 if zh else f"Tool execution failed: {type(exc).__name__}: {exc}"

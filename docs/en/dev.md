@@ -2,16 +2,19 @@
 
 ## Prerequisites
 
-Git and Python 3.10+ (core runtime and tests have zero required third-party dependencies). Node.js 18+ is required for the optional DSH panel static test (`scripts/selftest_plugin.mjs`).
+Git and Python 3.10+. Runtime uses 5 lightweight packages (`filelock`, `httpx`, `loguru`, `starlette`, `uvicorn`); optional extras are `numpy` and `zstandard`; dev extras are `pytest`, `pytest-cov`, `hypothesis`, and `ruff`. Node.js 18+ is required for the optional DSH panel static test (`scripts/selftest_plugin.mjs`).
 
-Optional dependencies are listed in `requirements.txt` (`pip install -e .[all]`). Embeddings default to `off`; optional semantic recall supports only OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`).
+Embeddings default to `off`; optional semantic recall supports only OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`).
 
 ## Offline Self-Test Matrix
 
 All tests run in isolated temporary directories with embeddings disabled:
 
 ```sh
+ruff check src
+python -B -m pytest tests/ -v
 python -B scripts/run_selftests.py --plugin
+python -B scripts/rehearse_prod_db.py
 ```
 
 Targeted checks:
@@ -35,7 +38,7 @@ python -B scripts/selftest_wheel.py dist/check
 
 ## Conventions
 
-- **Zero mandatory runtime deps**: core storage, MCP, HTTP, hooks, and CLI use only the standard library.
+- **Lightweight runtime deps**: keep runtime dependencies limited to `filelock`, `httpx`, `loguru`, `starlette`, and `uvicorn` (no heavyweight external servers or vector databases).
 - **Import boundaries**: `scripts/check_imports.py` verifies no circular imports and keeps core modules depending only on `envcfg`.
 - **Environment isolation**: isolate `HOME`, `USERPROFILE`, `CODEX_HOME`, `WORKSPACE_MEMORY_*`, and `DSH_RAG_*` in every test, and close SQLite handles explicitly on Windows.
 - **Fail-open & privacy**: hooks never block edits on transient failures and never store raw decision text, paths, prompts, or plaintext session IDs in `*.hooks.sqlite3`.

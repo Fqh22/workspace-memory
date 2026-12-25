@@ -2,18 +2,20 @@
 
 ## 模块分层
 
-核心层保持纯 Python 3.10+ 标准库与零循环依赖（由 `scripts/check_imports.py` 在 CI 守护）：
+核心层保持零循环依赖与严格导入边界（由 `scripts/check_imports.py` 在 CI 守护，核心模块仅允许内部依赖 `envcfg`），运行时仅引入 5 个轻量依赖（`filelock`、`httpx`、`loguru`、`starlette`、`uvicorn`）：
 
 | 模块 | 职责 |
 | --- | --- |
-| `src/server.py`、`src/mcp_schemas.py`、`src/mcp_tools.py`、`src/transport_http.py` | MCP 协议分发、英文工具清单（含 `annotations`）、Prompts/Resources 与 Streamable HTTP（`2025-06-18`）传输（`LocalThreadingHTTPServer`） |
+| `src/server.py`、`src/mcp_schemas.py`、`src/mcp_tools.py`、`src/transport_http.py` | MCP 协议分发、英文工具清单（含 `annotations`）、Prompts/Resources、`loguru` 轮转日志（`mcp.log` + `WARNING+` `errors.log`）与 Streamable HTTP（`2025-06-18`）传输（`Starlette + uvicorn` ASGI，`LocalThreadingHTTPServer` 兼容回退） |
 | `src/wm_onboard.py`、`src/wm_clients.py`、`src/wm_hooks.py`、`src/wm_antigravity.py` | `demo`/`init`/`resume`/`setup`/`uninstall`、多客户端配置托管（Claude Code / Codex / Antigravity / Cursor / VS Code / Gemini CLI / OpenCode 与祖先软链兼容）、原生 Hook 去重与延迟重验队列 |
-| `src/cli.py`、`scripts/hooks/git-post-commit.py` | 本地命令行、离线看板发布、`status` 轻量 Hook 与面板后端入口 |
-| `src/store.py`、`src/store_search.py`、`src/store_handoff.py`、`src/store_collab.py`、`src/schema.py` | SQLite 存储、FTS5/路径/ID 检索、交接发布、在途打卡与 Schema 迁移 |
+| `src/cli.py`、`scripts/hooks/git-post-commit.py` | 本地命令行、离线看板发布、`export`/`import`/`feedback`、`status` 轻量 Hook 与面板后端入口 |
+| `src/store.py`、`src/store_search.py`、`src/store_handoff.py`、`src/store_collab.py`、`src/schema.py` | SQLite 存储、后台异步向量化队列（`WORKSPACE_MEMORY_ASYNC_EMBED=1`）、FTS5/路径/ID 检索、反馈重排、交接发布、在途打卡与 Schema v8 迁移 |
+| `src/bundle.py` | 可移植项目导出/导入包（`workspace-memory-bundle/v1` JSON，默认脱敏本机路径与密钥模式，幂等导入） |
 | `src/merge.py` | 字段级三路自动合并引擎（零内部依赖） |
-| `src/projects.py` | 项目名解析、非顶层路径注册表（`data/project-registry.json`）、版本检查与跨进程文件锁 |
+| `src/projects.py` | 项目名解析、非顶层路径注册表（`data/project-registry.json`）、版本检查、`filelock` 跨进程文件锁与 Windows 原子替换重试 |
 | `src/freshness.py` | 工作区现场指纹采集、三态新鲜度红绿灯（`fresh` / `stale` / `unknown`） |
 | `src/card.py` | 结构化交接渲染、写入防膨胀裁剪与分层上下文包 |
+| `src/embed.py` | 可选 OpenAI 兼容 `/embeddings` 客户端（`httpx` 连接池，默认 `off`） |
 | `src/archive.py`、`scripts/watch_archive.py`、`plugin/` | 可选 DSH 会话归档与桌面面板 |
 
 ## 读写与并发模型
@@ -29,7 +31,9 @@
 - **无正文诊断库（`*.hooks.sqlite3`）**：独立于主库存放，只存哈希后的 `session` 键、决策指纹（`seen`，7 天 TTL）、事件统计（`activity`）和 Antigravity 延迟注入的整数记忆 ID 引用（`pending_refs`，绑定 `store_key` 与 10 分钟 TTL），**不持久化原始决策正文、路径或提示词**。
 - **可靠重试与过期自检**：Antigravity `PreInvocation` 先读取 `pending_refs`、向当前数据源按 ID 精确重验 `status='active'` 并执行 `git diff --quiet <source_commit> -- <path>`，成功后才落 `seen` 并删除队列；瞬态断线时保留队列供下次重试。任何 Hook 故障默认 Fail-Open，不阻塞编辑。
 
-## SQLite 数据模型（Schema v7）
+## SQLite 数据模型（Schema v8）
+
+v8 在引擎层强制约束一致性：部分唯一索引 `uniq_mem_active_singleton`（同项目 `handoff`/`checkpoint` 至多一条 `active`）、触发器 `trg_memories_inactive_del_vec`（置 `superseded`/`archived` 自动删向量）与 `trg_memories_del_cleanup`（删除记忆自动清向量并置空会话外键）；连接默认开启 `PRAGMA temp_store=MEMORY` 与 `PRAGMA foreign_keys=ON`。
 
 | 表 / 索引 | 内容 |
 | --- | --- |
@@ -49,7 +53,7 @@ Workspace Memory 默认关闭向量（`WORKSPACE_MEMORY_EMBED=off`），可选�
 
 | 对比维度 | 纯关键词 + 路径（`EMBED=off`，默认） | 混合向量 + 关键词 + 路径（`EMBED=openai`，可选） |
 | --- | --- | --- |
-| **检索机制** | SQLite FTS5（`tokenize_zh`：中文 bigram + 英文/符号分词，BM25）+ 确定性精确/通配路径打分 | SQLite FTS5 + OpenAI 兼容 `/embeddings` 余弦相似度，经倒数排名融合（`RRF`，`k=60`）+ 确定性路径打分 + 类型降权（`changelog`/`session`） |
+| **检索机制** | SQLite FTS5（`tokenize_zh`：中文 bigram + 英文/符号分词，BM25）+ 确定性精确/通配路径打分 + 反馈权重（`helpful`/`stale` 乘子 `0.45x`–`1.30x`） | SQLite FTS5 + OpenAI 兼容 `/embeddings` 余弦相似度，经倒数排名融合（`RRF`，`k=60`）+ 确定性路径打分 + 类型降权（`changelog`/`session`）+ 反馈权重（`helpful`/`stale`） |
 | **Hook 与 `handoff_pack`** | 完全一致：只读 `HANDOFF.md` 与确定性路径/通配规则（精确文件 > 通配/目录） | 完全一致：Hook 与 `handoff_pack` 从不调用向量接口 |
 | **专有名词、函数名、文件名、错误码** | 毫秒级、精确、可复现 | 同样由 FTS5 分支保障命中 |
 | **改说法 / 同义词 `recall(query=...)` 与 `pages_search`** | 若查询词与原文无重叠 token（例如存储“重试必须复用幂等键”，检索“防止重复扣款”），可能漏召回 | 可跨同义词和不同表述召回语义相近记录 |

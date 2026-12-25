@@ -3,7 +3,7 @@
   "name": "io.github.Fqh22/workspace-memory",
   "title": "Workspace Memory",
   "description": "Resume coding across agents with local handoffs, Git freshness checks and path-scoped decisions.",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "repository": {
     "url": "https://github.com/Fqh22/workspace-memory",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "workspace-memory",
-      "version": "1.4.1",
+      "version": "1.5.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -48,6 +48,11 @@
         {
           "name": "WORKSPACE_MEMORY_EMBED_MODEL",
           "description": "Optional embedding model name (defaults to text-embedding-3-small).",
+          "isRequired": false
+        },
+        {
+          "name": "WORKSPACE_MEMORY_ASYNC_EMBED",
+          "description": "Queue embedding writes on a background worker when embeddings are enabled (default 1; set 0 for sync).",
           "isRequired": false
         }
       ]

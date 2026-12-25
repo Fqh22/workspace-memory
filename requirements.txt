@@ -1,5 +1,9 @@
-# Optional acceleration and DSH archive dependencies for workspace-memory.
-# Core handoffs, MCP (stdio + Streamable HTTP), hooks, CLI, and FTS5 recall require zero third-party packages.
-# These packages match `pip install -e .[all]` (numpy accelerates optional cosine scans; zstandard reads DSH zstd logs).
+# Runtime + optional acceleration and DSH archive dependencies for workspace-memory.
+# Matches `pip install -e .[all]`.
+filelock>=3.12
+httpx>=0.27
+loguru>=0.7
+starlette>=0.38
+uvicorn>=0.30
 numpy>=1.26
 zstandard>=0.22

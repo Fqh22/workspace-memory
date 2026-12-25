@@ -65,11 +65,13 @@ class CollabMixin:
         if not expired_ids:
             return 0
         ts = ref.isoformat(timespec="seconds")
-        ph = ",".join("?" * len(expired_ids))
-        self._conn.execute(
-            f"UPDATE work_claims SET status='expired', updated_at=? WHERE claim_id IN ({ph})",
-            (ts, *expired_ids),
-        )
+        for i in range(0, len(expired_ids), 400):
+            chunk = expired_ids[i : i + 400]
+            ph = ",".join("?" * len(chunk))
+            self._conn.execute(
+                f"UPDATE work_claims SET status='expired', updated_at=? WHERE claim_id IN ({ph})",
+                (ts, *chunk),
+            )
         return len(expired_ids)
 
     def save_snapshot(self, project: str, revision: str, snapshot: dict[str, Any]) -> None:
@@ -84,38 +86,42 @@ class CollabMixin:
             if k not in ("kind", "worktree", "branch", "head_commit", "dirty_digest", "actor", "captured_at")
         }
         with self._lock:
-            self._conn.execute(
-                """INSERT INTO handoff_snapshots
-                     (project, revision, kind, worktree, branch, head_commit, dirty_digest,
-                      detail_json, actor, captured_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(project, revision) DO UPDATE SET
-                     kind=excluded.kind, worktree=excluded.worktree, branch=excluded.branch,
-                     head_commit=excluded.head_commit, dirty_digest=excluded.dirty_digest,
-                     detail_json=excluded.detail_json, actor=excluded.actor,
-                     captured_at=excluded.captured_at""",
-                (
-                    project,
-                    rev,
-                    str(snapshot.get("kind") or "git"),
-                    str(snapshot.get("worktree") or ""),
-                    str(snapshot.get("branch") or ""),
-                    str(snapshot.get("head_commit") or ""),
-                    str(snapshot.get("dirty_digest") or ""),
-                    json.dumps(detail, ensure_ascii=False, sort_keys=True),
-                    str(snapshot.get("actor") or ""),
-                    ts,
-                ),
-            )
-            self._conn.execute(
-                """DELETE FROM handoff_snapshots
-                   WHERE project=? AND revision NOT IN (
-                     SELECT revision FROM handoff_snapshots
-                     WHERE project=? ORDER BY captured_at DESC LIMIT 20
-                   )""",
-                (project, project),
-            )
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    """INSERT INTO handoff_snapshots
+                         (project, revision, kind, worktree, branch, head_commit, dirty_digest,
+                          detail_json, actor, captured_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(project, revision) DO UPDATE SET
+                         kind=excluded.kind, worktree=excluded.worktree, branch=excluded.branch,
+                         head_commit=excluded.head_commit, dirty_digest=excluded.dirty_digest,
+                         detail_json=excluded.detail_json, actor=excluded.actor,
+                         captured_at=excluded.captured_at""",
+                    (
+                        project,
+                        rev,
+                        str(snapshot.get("kind") or "git"),
+                        str(snapshot.get("worktree") or ""),
+                        str(snapshot.get("branch") or ""),
+                        str(snapshot.get("head_commit") or ""),
+                        str(snapshot.get("dirty_digest") or ""),
+                        json.dumps(detail, ensure_ascii=False, sort_keys=True),
+                        str(snapshot.get("actor") or ""),
+                        ts,
+                    ),
+                )
+                self._conn.execute(
+                    """DELETE FROM handoff_snapshots
+                       WHERE project=? AND revision NOT IN (
+                         SELECT revision FROM handoff_snapshots
+                         WHERE project=? ORDER BY captured_at DESC LIMIT 20
+                       )""",
+                    (project, project),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def get_snapshot(self, project: str, revision: str) -> dict[str, Any] | None:
         """按已发布文件 SHA-256 精确查找对应的现场快照。"""
@@ -177,65 +183,69 @@ class CollabMixin:
         renewed = False
 
         with self._lock:
-            self._expire_stale_claims(project, now_dt=now_dt)
-            existing_rows = self._conn.execute(
-                "SELECT * FROM work_claims WHERE project=? AND status='active' ORDER BY updated_at DESC",
-                (project,),
-            ).fetchall()
-            matched = None
-            if ttl > 0:
-                for r in existing_rows:
-                    if r["actor"].lower() == actor_clean.lower() and _norm_wt(r["worktree"]) == wt_norm:
-                        matched = r
-                        break
-            if matched is not None:
-                claim_id = matched["claim_id"]
-                created_s = matched["created_at"]
-                self._conn.execute(
-                    """UPDATE work_claims
-                       SET actor=?, worktree=?, focus=?, files_json=?, updated_at=?, expires_at=?
-                       WHERE claim_id=?""",
-                    (
-                        actor_clean, wt, focus_clean,
-                        json.dumps(clean_files, ensure_ascii=False),
-                        now_s, exp_s, claim_id,
-                    ),
-                )
-                renewed = True
-            else:
-                claim_id = f"clm_{uuid.uuid4().hex[:10]}"
-                created_s = now_s
-                self._conn.execute(
-                    """INSERT INTO work_claims
-                         (claim_id, project, actor, worktree, focus, files_json, status,
-                          created_at, updated_at, expires_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        claim_id, project, actor_clean, wt, focus_clean,
-                        json.dumps(clean_files, ensure_ascii=False), "active",
-                        now_s, now_s, exp_s,
-                    ),
-                )
-            overlaps: list[dict[str, Any]] = []
-            if clean_files:
-                for r in existing_rows:
-                    if r["claim_id"] == claim_id:
-                        continue
-                    try:
-                        other_files = json.loads(r["files_json"] or "[]")
-                        if not isinstance(other_files, list):
+            try:
+                self._expire_stale_claims(project, now_dt=now_dt)
+                existing_rows = self._conn.execute(
+                    "SELECT * FROM work_claims WHERE project=? AND status='active' ORDER BY updated_at DESC",
+                    (project,),
+                ).fetchall()
+                matched = None
+                if ttl > 0:
+                    for r in existing_rows:
+                        if r["actor"].lower() == actor_clean.lower() and _norm_wt(r["worktree"]) == wt_norm:
+                            matched = r
+                            break
+                if matched is not None:
+                    claim_id = matched["claim_id"]
+                    created_s = matched["created_at"]
+                    self._conn.execute(
+                        """UPDATE work_claims
+                           SET actor=?, worktree=?, focus=?, files_json=?, updated_at=?, expires_at=?
+                           WHERE claim_id=?""",
+                        (
+                            actor_clean, wt, focus_clean,
+                            json.dumps(clean_files, ensure_ascii=False),
+                            now_s, exp_s, claim_id,
+                        ),
+                    )
+                    renewed = True
+                else:
+                    claim_id = f"clm_{uuid.uuid4().hex[:10]}"
+                    created_s = now_s
+                    self._conn.execute(
+                        """INSERT INTO work_claims
+                             (claim_id, project, actor, worktree, focus, files_json, status,
+                              created_at, updated_at, expires_at)
+                           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            claim_id, project, actor_clean, wt, focus_clean,
+                            json.dumps(clean_files, ensure_ascii=False), "active",
+                            now_s, now_s, exp_s,
+                        ),
+                    )
+                overlaps: list[dict[str, Any]] = []
+                if clean_files:
+                    for r in existing_rows:
+                        if r["claim_id"] == claim_id:
+                            continue
+                        try:
+                            other_files = json.loads(r["files_json"] or "[]")
+                            if not isinstance(other_files, list):
+                                other_files = []
+                        except ValueError:
                             other_files = []
-                    except ValueError:
-                        other_files = []
-                    hit_files = _paths_overlap(clean_files, other_files)
-                    if hit_files:
-                        overlaps.append({
-                            "claim_id": r["claim_id"],
-                            "actor": r["actor"],
-                            "focus": r["focus"],
-                            "files": hit_files,
-                        })
-            self._conn.commit()
+                        hit_files = _paths_overlap(clean_files, other_files)
+                        if hit_files:
+                            overlaps.append({
+                                "claim_id": r["claim_id"],
+                                "actor": r["actor"],
+                                "focus": r["focus"],
+                                "files": hit_files,
+                            })
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         out: dict[str, Any] = {
             "claim_id": claim_id,
             "project": project,
@@ -262,32 +272,36 @@ class CollabMixin:
         """主动释放一条或多条在途声明。返回实际释放的条数。"""
         ts = _now_iso()
         with self._lock:
-            self._expire_stale_claims(self.normalize_project(project) if project else None)
-            if claim_id:
-                cur = self._conn.execute(
-                    "UPDATE work_claims SET status='released', updated_at=? "
-                    "WHERE claim_id=? AND status='active'",
-                    (ts, str(claim_id).strip()),
-                )
-            elif project and actor:
-                proj = self.normalize_project(project)
-                cur = self._conn.execute(
-                    "UPDATE work_claims SET status='released', updated_at=? "
-                    "WHERE project=? AND lower(actor)=lower(?) AND status='active'",
-                    (ts, proj, str(actor).strip()),
-                )
-            elif project:
-                proj = self.normalize_project(project)
-                cur = self._conn.execute(
-                    "UPDATE work_claims SET status='released', updated_at=? "
-                    "WHERE project=? AND status='active'",
-                    (ts, proj),
-                )
-            else:
+            try:
+                self._expire_stale_claims(self.normalize_project(project) if project else None)
+                if claim_id:
+                    cur = self._conn.execute(
+                        "UPDATE work_claims SET status='released', updated_at=? "
+                        "WHERE claim_id=? AND status='active'",
+                        (ts, str(claim_id).strip()),
+                    )
+                elif project and actor:
+                    proj = self.normalize_project(project)
+                    cur = self._conn.execute(
+                        "UPDATE work_claims SET status='released', updated_at=? "
+                        "WHERE project=? AND lower(actor)=lower(?) AND status='active'",
+                        (ts, proj, str(actor).strip()),
+                    )
+                elif project:
+                    proj = self.normalize_project(project)
+                    cur = self._conn.execute(
+                        "UPDATE work_claims SET status='released', updated_at=? "
+                        "WHERE project=? AND status='active'",
+                        (ts, proj),
+                    )
+                else:
+                    self._conn.commit()
+                    return 0
                 self._conn.commit()
-                return 0
-            self._conn.commit()
-            return int(cur.rowcount or 0)
+                return int(cur.rowcount or 0)
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def active_claims(self, project: str, *, limit: int = 3) -> list[dict[str, Any]]:
         """列出项目当前未过期的在途声明（按最新优先，默认最多 3 条）。"""

@@ -20,7 +20,7 @@ scratch.mkdir(parents=True, exist_ok=True)
 base = Path(tempfile.mkdtemp(dir=scratch, prefix="release-"))
 with zipfile.ZipFile(w) as z:
     assert not z.testzip()
-    assert {"wm_clients.py", "wm_hooks.py", "wm_onboard.py"} <= set(z.namelist())
+    assert {"wm_clients.py", "wm_hooks.py", "wm_onboard.py", "bundle.py"} <= set(z.namelist())
 with tarfile.open(w.parent / f"workspace_memory-{version}.tar.gz") as tar:
     assert not any(
         s.endswith((".db", ".sqlite3", "HANDOFF.md", "AGENTS.md", ".env")) for s in tar.getnames()
@@ -31,7 +31,6 @@ env.update(
     USERPROFILE=str(base / "home"),
     CODEX_HOME=str(base / "home/.codex"),
     UV_NO_CONFIG="1",
-    UV_NO_INDEX="1",
     UV_PYTHON_DOWNLOADS="never",
     UV_PYTHON=sys.executable,
     UV_CACHE_DIR=str(base / "cache"),
@@ -65,6 +64,7 @@ def wm(*args):
 
 
 call("uv", "tool", "install", str(w))
+env["UV_NO_INDEX"] = "1"
 assert wm("--version").strip() == f"workspace-memory {version}"
 assert "stdio" in call("uvx", "--from", "workspace-memory", "workspace-memory-server", "--help")
 assert "duplicate suppressed" in wm("demo")

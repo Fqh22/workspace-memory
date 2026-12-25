@@ -25,6 +25,7 @@ from typing import Any
 
 import envcfg
 import paths
+from filelock import FileLock
 
 PROJECTS_ROOT = paths.PROJECTS_ROOT
 RESERVED = ("workspace", "uncategorized", "工作区", "未归类")
@@ -214,6 +215,19 @@ def project_from_cwd(cwd: str | None) -> str | None:
     return None
 
 
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Replace dst with src, retrying briefly on transient Windows reader locks."""
+    delays = (0.02, 0.05, 0.1)
+    for attempt in range(len(delays) + 1):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt >= len(delays):
+                raise
+            time.sleep(delays[attempt])
+
+
 def register_project(name: str, directory: str | Path) -> Path:
     """将 PROJECTS_ROOT 内的子目录登记到 project-registry.json，并刷新扫描缓存。"""
     clean_name = re.sub(r"\s+", " ", str(name or "").strip())
@@ -245,7 +259,7 @@ def register_project(name: str, directory: str | Path) -> Path:
             staged = Path(tmp.name)
             json.dump(data, tmp, ensure_ascii=False, indent=2)
             tmp.write("\n")
-        staged.replace(REGISTRY_FILE)
+        _replace_with_retry(staged, REGISTRY_FILE)
     _CACHE["at"] = 0.0
     _CACHE["dirs"] = []
     return resolved
@@ -319,11 +333,18 @@ def read_handoff_md(path: Path) -> tuple[str | None, str]:
     """Read the published file and derive a revision from the same snapshot."""
     if path.is_symlink():
         raise OSError(f"交接看板是符号链接：{path}")
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        return None, MISSING_REVISION
-    return data.decode("utf-8-sig"), hashlib.sha256(data).hexdigest()
+    delays = (0.02, 0.05, 0.1)
+    for attempt in range(len(delays) + 1):
+        try:
+            data = path.read_bytes()
+            return data.decode("utf-8-sig"), hashlib.sha256(data).hexdigest()
+        except FileNotFoundError:
+            return None, MISSING_REVISION
+        except PermissionError:
+            if os.name != "nt" or attempt >= len(delays):
+                raise
+            time.sleep(delays[attempt])
+    raise PermissionError(str(path))
 
 
 def handoff_write_status(
@@ -384,15 +405,8 @@ def handoff_lock(path: Path):
         return
     directory = paths.DATA_ROOT / "handoff-locks"
     directory.mkdir(parents=True, exist_ok=True)
-    with (directory / key).open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    lock = FileLock(str(directory / key), timeout=15)
+    with lock:
         held.add(key)
         try:
             yield
@@ -451,7 +465,7 @@ def write_handoff_md(
             ) as tmp:
                 staged = Path(tmp.name)
                 tmp.write(body)
-            staged.replace(path)
+            _replace_with_retry(staged, path)
         return "synced", str(path)
     except (OSError, UnicodeError, RuntimeError) as exc:
         return "failed", f"{path}: {exc}"

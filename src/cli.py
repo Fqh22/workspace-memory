@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import envcfg
 import projects as projects_mod
 from store import DB_PATH, Store
 
@@ -196,6 +197,23 @@ def main() -> int:
     p_cl.add_argument("--draft-days", type=int, default=None)
     p_cl.add_argument("--purge-days", type=int, default=None)
     p_cl.add_argument("--stale-paths", action="store_true", help="Include decisions whose bound paths no longer exist")
+    p_cl.add_argument("--stale-feedback", action="store_true", help="Include memories with net negative feedback (stale > helpful)")
+
+    p_fb = sub.add_parser("feedback", help="Record retrieval quality feedback for a memory")
+    p_fb.add_argument("--id", type=int, required=True)
+    p_fb.add_argument("--rating", choices=("helpful", "stale"), required=True)
+
+    p_exp = sub.add_parser("export", help="Export a portable project memory bundle (JSON)")
+    p_exp.add_argument("--project", required=True)
+    p_exp.add_argument("--output", type=Path, required=True)
+    p_exp.add_argument("--no-redact", action="store_true", help="Keep raw home paths and secret-like tokens")
+    p_exp.add_argument("--include-superseded", action="store_true", help="Include superseded memory records")
+
+    p_imp = sub.add_parser("import", help="Import a portable project memory bundle (JSON)")
+    p_imp.add_argument("--file", type=Path, required=True)
+    p_imp.add_argument("--project", default=None, help="Override target project name")
+    p_imp.add_argument("--write-handoff", action="store_true", help="Write/sync HANDOFF.md on import")
+    p_imp.add_argument("--dry-run", action="store_true", help="Preview import counts without writing")
 
     p_rs = sub.add_parser("restore")
     p_rs.add_argument("--id", type=int, required=True)
@@ -512,6 +530,7 @@ def main() -> int:
                 keep_superseded=args.keep_superseded,
                 draft_days=args.draft_days,
                 include_stale_paths=args.stale_paths,
+                include_stale_feedback=args.stale_feedback,
             )
             text = cleanup.format_plan(plan)
             if args.apply:
@@ -522,6 +541,46 @@ def main() -> int:
 
     elif args.cmd == "restore":
         emit({"ok": True, "restored": s.restore_memory(args.id), "id": args.id})
+
+    elif args.cmd == "feedback":
+        try:
+            res = s.record_feedback(args.id, args.rating)
+        except ValueError as exc:
+            emit({"ok": False, "error": str(exc)})
+            return 1
+        emit({"ok": True, **res})
+
+    elif args.cmd == "export":
+        import bundle as bundle_mod
+
+        try:
+            res = bundle_mod.export_project(
+                s,
+                args.project,
+                args.output,
+                redact=not args.no_redact,
+                include_superseded=args.include_superseded,
+            )
+        except (OSError, ValueError) as exc:
+            emit({"ok": False, "error": str(exc)})
+            return 1
+        emit(res)
+
+    elif args.cmd == "import":
+        import bundle as bundle_mod
+
+        try:
+            res = bundle_mod.import_project(
+                s,
+                args.file,
+                target_project=args.project,
+                write_handoff=args.write_handoff,
+                dry_run=args.dry_run,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            emit({"ok": False, "error": str(exc)})
+            return 1
+        emit(res)
 
     elif args.cmd == "draft":
         if args.promote:

@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import queue
 import sqlite3
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import PureWindowsPath
 from typing import Any
 
@@ -27,8 +28,8 @@ import paths
 import projects as projects_mod
 import schema
 from store_collab import CollabMixin
-from store_handoff import FACT_KINDS, HandoffMixin
-from store_search import LOG_KINDS, SearchMixin, _fts_query, tokenize_zh
+from store_handoff import HandoffMixin
+from store_search import SearchMixin, _pack_f32, tokenize_zh
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 # 数据目录可整体搬走（DSH_RAG_DATA），单库仍可用 DSH_RAG_DB 精确指定
@@ -46,6 +47,26 @@ _SUPERSEDEABLE_SQL = "('decision','pitfall','fact','todo','note')"
 
 def now_iso() -> str:
     return schema.now_iso()
+
+
+def _parse_expiry_date(raw: str) -> str:
+    """Validate YYYY-MM-DD or ISO-8601 date/timestamp and return canonical YYYY-MM-DD."""
+    s = (raw or "").strip()
+    if not s:
+        raise ValueError("expires_at cannot be empty")
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).date().isoformat()
+    except ValueError:
+        raise ValueError(f"Invalid date format for expires_at: {raw!r} (expected YYYY-MM-DD or ISO-8601)")
+
+
+def _chunks(items: list[Any], size: int = 400):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
 
 
 @dataclass
@@ -124,10 +145,20 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         # 至少三个进程会写这个库：MCP 服务、归档守护、运维脚本。默认 busy_timeout=0
         # 时后到的写入直接报 database is locked，不是数据问题，等一会儿就过去了。
         self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA temp_store=MEMORY")
         self.migration = schema.ensure(self._conn, self.db_path)
+        self._conn.execute("PRAGMA foreign_keys=ON")
         # 页面层（长文档）是可选的独立子系统：**不由 store 兜底建表**，
         # 由真正用到它的入口调用 pages.ensure(store)（P2 拆层）。
         self._vec_cache: tuple[str, Any, list[int]] | None = None
+        # 后台向量化队列（按需启动单工作线程，避免阻塞写入）
+        self._embed_queue: queue.Queue[tuple[int, str, str] | None] = queue.Queue(maxsize=256)
+        self._embed_thread: threading.Thread | None = None
+        self._embed_lock = threading.Lock()
+        self._embed_cond = threading.Condition(self._embed_lock)
+        self._embed_pending: dict[int, int] = {}
+        self._closing = False
+        self._closed = False
         # 最近一次危险操作（删项目）留下的备份路径，给 CLI / 面板回显用
         self.last_backup: str | None = None
         if self.migration.get("migrated"):
@@ -168,39 +199,43 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         ts = now_iso()
         dirs = projects_mod.scan_dirs(force=True)
         with self._lock:
-            rows = {
-                r["name"]: (r["dir_path"], r["archived_at"])
-                for r in self._conn.execute(
-                    "SELECT name, dir_path, archived_at FROM projects"
-                ).fetchall()
-            }
-            changed = False
-            for name in dirs:
-                d = projects_mod.project_dir(name)
-                want = str(d) if d is not None else str(projects_mod.PROJECTS_ROOT / name)
-                cur = rows.get(name)
-                if cur is None or cur[0] != want or cur[1]:
-                    self._conn.execute(
-                        """INSERT INTO projects(name, dir_path, first_seen, updated_at)
-                           VALUES (?,?,?,?)
-                           ON CONFLICT(name) DO UPDATE SET
-                             dir_path=excluded.dir_path,
-                             updated_at=excluded.updated_at,
-                             archived_at=NULL""",
-                        (name, want, ts, ts),
-                    )
-                    changed = True
-            for name, (dir_path, archived_at) in rows.items():
-                if name in dirs or name in projects_mod.RESERVED:
-                    continue
-                if dir_path and not archived_at:
-                    self._conn.execute(
-                        "UPDATE projects SET dir_path=NULL, archived_at=?, updated_at=? WHERE name=?",
-                        (ts, ts, name),
-                    )
-                    changed = True
-            if changed:
-                self._conn.commit()
+            try:
+                rows = {
+                    r["name"]: (r["dir_path"], r["archived_at"])
+                    for r in self._conn.execute(
+                        "SELECT name, dir_path, archived_at FROM projects"
+                    ).fetchall()
+                }
+                changed = False
+                for name in dirs:
+                    d = projects_mod.project_dir(name)
+                    want = str(d) if d is not None else str(projects_mod.PROJECTS_ROOT / name)
+                    cur = rows.get(name)
+                    if cur is None or cur[0] != want or cur[1]:
+                        self._conn.execute(
+                            """INSERT INTO projects(name, dir_path, first_seen, updated_at)
+                               VALUES (?,?,?,?)
+                               ON CONFLICT(name) DO UPDATE SET
+                                 dir_path=excluded.dir_path,
+                                 updated_at=excluded.updated_at,
+                                 archived_at=NULL""",
+                            (name, want, ts, ts),
+                        )
+                        changed = True
+                for name, (dir_path, archived_at) in rows.items():
+                    if name in dirs or name in projects_mod.RESERVED:
+                        continue
+                    if dir_path and not archived_at:
+                        self._conn.execute(
+                            "UPDATE projects SET dir_path=NULL, archived_at=?, updated_at=? WHERE name=?",
+                            (ts, ts, name),
+                        )
+                        changed = True
+                if changed:
+                    self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return len(dirs)
 
     def _touch_project(self, name: str, ts: str | None = None) -> None:
@@ -228,6 +263,11 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
             "INSERT INTO memories_fts(rowid, title_tok, content_tok) VALUES (?,?,?)",
             (int(mid), tokenize_zh(title), tokenize_zh(content)),
         )
+
+    def _fts_delete_many(self, ids: list[int]) -> None:
+        """逐条删除 FTS5 索引行，避免大批量 IN (...) 触发语句日志溢盘导致 SQLITE_CANTOPEN。"""
+        for mid in ids:
+            self._conn.execute("DELETE FROM memories_fts WHERE rowid = ?", (int(mid),))
 
     def store_id(self) -> str:
         """Stable unique identifier for this SQLite store (persisted in meta table)."""
@@ -330,85 +370,93 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         meta_json = json.dumps(meta_dict, ensure_ascii=False, sort_keys=True)
 
         with self._lock:
-            row = self._conn.execute(
-                "SELECT id, status, kind FROM memories WHERE content_hash = ?", (h,)
-            ).fetchone()
-            if row:
-                # 内容相同但状态不同时，只有显式 revive 或以 supersedes_id 恢复用户决策才重新激活。
-                changed = False
-                need_reembed = False
-                effective_status = row["status"]
-                want_reactivate = revive or (
-                    bool(supersedes_id)
-                    and status == "active"
-                    and kind in SUPERSEDEABLE_KINDS
-                    and row["kind"] in SUPERSEDEABLE_KINDS
-                )
-                if want_reactivate and row["status"] != status:
-                    was_archived = row["status"] == "archived" and status == "active"
-                    if was_archived:
-                        need_reembed = True
-                    if meta_dict:
-                        self._conn.execute(
-                            "UPDATE memories SET status=?, superseded_by=NULL, meta_json=?, updated_at=? WHERE id=?",
-                            (status, meta_json, now_iso(), int(row["id"])),
-                        )
-                    else:
-                        self._conn.execute(
-                            "UPDATE memories SET status=?, superseded_by=NULL, updated_at=? WHERE id=?",
-                            (status, now_iso(), int(row["id"])),
-                        )
-                    if was_archived:
-                        self._fts_put(int(row["id"]), title, content)
-                    effective_status = status
-                    changed = True
-                if (
-                    supersedes_id
-                    and effective_status == "active"
-                    and kind in SUPERSEDEABLE_KINDS
-                    and row["kind"] in SUPERSEDEABLE_KINDS
-                    and int(supersedes_id) != int(row["id"])
-                ):
-                    sup_cur = self._conn.execute(
-                        f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
-                        f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
-                        (int(row["id"]), now_iso(), int(supersedes_id), project),
+            try:
+                row = self._conn.execute(
+                    "SELECT id, status, kind FROM memories WHERE content_hash = ?", (h,)
+                ).fetchone()
+                if row:
+                    # 内容相同但状态不同时，只有显式 revive 或以 supersedes_id 恢复用户决策才重新激活。
+                    changed = False
+                    need_reembed = False
+                    effective_status = row["status"]
+                    want_reactivate = revive or (
+                        bool(supersedes_id)
+                        and status == "active"
+                        and kind in SUPERSEDEABLE_KINDS
+                        and row["kind"] in SUPERSEDEABLE_KINDS
                     )
-                    if sup_cur.rowcount:
-                        self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (int(supersedes_id),))
-                        self._invalidate_vec_cache()
-                    changed = True
-                if changed:
-                    self._conn.commit()
-                mid_existing = int(row["id"])
-            else:
-                mid_existing = None
+                    if want_reactivate and row["status"] != status:
+                        was_archived = row["status"] == "archived" and status == "active"
+                        if was_archived:
+                            need_reembed = True
+                        if meta_dict:
+                            self._conn.execute(
+                                "UPDATE memories SET status=?, superseded_by=NULL, meta_json=?, updated_at=? WHERE id=?",
+                                (status, meta_json, now_iso(), int(row["id"])),
+                            )
+                        else:
+                            self._conn.execute(
+                                "UPDATE memories SET status=?, superseded_by=NULL, updated_at=? WHERE id=?",
+                                (status, now_iso(), int(row["id"])),
+                            )
+                        if was_archived:
+                            self._fts_put(int(row["id"]), title, content)
+                        effective_status = status
+                        changed = True
+                    if (
+                        supersedes_id
+                        and effective_status == "active"
+                        and kind in SUPERSEDEABLE_KINDS
+                        and row["kind"] in SUPERSEDEABLE_KINDS
+                        and int(supersedes_id) != int(row["id"])
+                    ):
+                        sup_cur = self._conn.execute(
+                            f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
+                            f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
+                            (int(row["id"]), now_iso(), int(supersedes_id), project),
+                        )
+                        if sup_cur.rowcount:
+                            self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (int(supersedes_id),))
+                            self._invalidate_vec_cache()
+                        changed = True
+                    if changed:
+                        self._conn.commit()
+                    mid_existing = int(row["id"])
+                else:
+                    mid_existing = None
+            except Exception:
+                self._conn.rollback()
+                raise
         if mid_existing is not None:
             if need_reembed:
                 self._reembed(mid_existing, title, content)
             return mid_existing, False
 
         with self._lock:
-            self._touch_project(project, ts)
-            cur = self._conn.execute(
-                """INSERT INTO memories
-                   (project, kind, title, content, meta_json, status, session_id,
-                    source, created_at, updated_at, content_hash)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (project, kind, title, content, meta_json, status, session_id,
-                 source, ts, ts, h),
-            )
-            mid = int(cur.lastrowid)
-            if supersedes_id and status == "active" and kind in SUPERSEDEABLE_KINDS and int(supersedes_id) != mid:
-                sup_cur = self._conn.execute(
-                    f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
-                    f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
-                    (mid, now_iso(), int(supersedes_id), project),
+            try:
+                self._touch_project(project, ts)
+                cur = self._conn.execute(
+                    """INSERT INTO memories
+                       (project, kind, title, content, meta_json, status, session_id,
+                        source, created_at, updated_at, content_hash)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (project, kind, title, content, meta_json, status, session_id,
+                     source, ts, ts, h),
                 )
-                if sup_cur.rowcount:
-                    self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (int(supersedes_id),))
-            self._fts_put(mid, title, content)
-            self._conn.commit()
+                mid = int(cur.lastrowid)
+                if supersedes_id and status == "active" and kind in SUPERSEDEABLE_KINDS and int(supersedes_id) != mid:
+                    sup_cur = self._conn.execute(
+                        f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
+                        f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
+                        (mid, now_iso(), int(supersedes_id), project),
+                    )
+                    if sup_cur.rowcount:
+                        self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (int(supersedes_id),))
+                self._fts_put(mid, title, content)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             self._invalidate_vec_cache()
             return mid, True
 
@@ -448,71 +496,117 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
 
     # --------------------------------------------------------------- 归档/恢复
     def archive_memories(self, ids: list[int]) -> int:
-        """软删除：置为 archived。检索、pack、recent 都看不到，但记录还在，可 restore。"""
-        if not ids:
+        """软删除：置为 archived，同时清理向量与 FTS 索引。可 restore。"""
+        clean_ids = [int(i) for i in dict.fromkeys(ids)]
+        if not clean_ids:
             return 0
-        ph = ",".join("?" * len(ids))
+        ts = now_iso()
+        total = 0
         with self._lock:
-            cur = self._conn.execute(
-                f"UPDATE memories SET status='archived', updated_at=? WHERE id IN ({ph})",
-                (now_iso(), *ids),
-            )
-            self._conn.commit()
-            return int(cur.rowcount or 0)
+            try:
+                for chunk in _chunks(clean_ids):
+                    ph = ",".join("?" * len(chunk))
+                    cur = self._conn.execute(
+                        f"UPDATE memories SET status='archived', updated_at=? WHERE id IN ({ph})",
+                        (ts, *chunk),
+                    )
+                    total += int(cur.rowcount or 0)
+                    self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                self._fts_delete_many(clean_ids)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._invalidate_vec_cache()
+            return total
 
     def restore_memory(self, memory_id: int) -> bool:
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE memories SET status='active', updated_at=? WHERE id=? AND status='archived'",
-                (now_iso(), int(memory_id)),
-            )
-            ok = bool(cur.rowcount)
-            row = self._conn.execute(
-                "SELECT title, content FROM memories WHERE id=?", (int(memory_id),)
-            ).fetchone()
-            if ok and row:
-                self._fts_put(int(memory_id), row["title"], row["content"])
-            self._conn.commit()
+            try:
+                cur = self._conn.execute(
+                    "UPDATE memories SET status='active', updated_at=? WHERE id=? AND status='archived'",
+                    (now_iso(), int(memory_id)),
+                )
+                ok = bool(cur.rowcount)
+                row = self._conn.execute(
+                    "SELECT title, content FROM memories WHERE id=?", (int(memory_id),)
+                ).fetchone()
+                if ok and row:
+                    self._fts_put(int(memory_id), row["title"], row["content"])
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         if not ok:
             return False
         # 归档时 cleanup 删过向量。只把状态改回来会得到「关键词搜得到、语义搜不到」
         # 的半残记忆 —— 比不恢复更难发现，所以这里补一次。
         if row:
-            self._reembed(int(memory_id), row["title"], row["content"])
+            self.schedule_reembed(int(memory_id), row["title"], row["content"])
         return True
 
     # ----------------------------------------------------------------- 会话
     def supersede_session_memories(self, session_id: str) -> int:
-        """把一个会话的旧摘要置为失效（重归档前调用）。返回条数。
+        """把一个会话的旧摘要置为失效（重归档前调用），并清理对应向量。返回条数。
 
         重抽会得到新内容 → 新 hash → 新行。不作废旧行的话，同一个会话会有
         两条 active 摘要，接力度量和整库统计都会重复计数。
         """
+        ts = now_iso()
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE memories SET status='superseded', updated_at=? "
-                "WHERE kind='session' AND session_id=? AND status='active'",
-                (now_iso(), session_id),
-            )
-            self._conn.commit()
-            return int(cur.rowcount or 0)
+            try:
+                rows = self._conn.execute(
+                    "SELECT id FROM memories WHERE kind='session' AND session_id=? AND status='active'",
+                    (session_id,),
+                ).fetchall()
+                ids = [int(r["id"]) for r in rows]
+                if not ids:
+                    return 0
+                for chunk in _chunks(ids):
+                    ph = ",".join("?" * len(chunk))
+                    self._conn.execute(
+                        f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
+                        (ts, *chunk),
+                    )
+                    self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._invalidate_vec_cache()
+            return len(ids)
 
     def supersede_kind(self, project: str, kind: str, keep_id: int | None = None) -> int:
-        """把某项目下该 kind 的生效记录置为 superseded（keep_id 除外）。返回条数。
+        """把某项目下该 kind 的生效记录置为 superseded（keep_id 除外），并清理对应向量。返回条数。
 
         与 supersede_session_memories 的区别：那个按 session_id 专用于会话摘要，
         这个是通用语义，供 Repository 适配器使用（P2）。
         """
         project = self.normalize_project(project)
+        ts = now_iso()
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE memories SET status='superseded', updated_at=? "
-                "WHERE project=? AND kind=? AND status='active' "
-                "AND (? IS NULL OR id != ?)",
-                (now_iso(), project, kind, keep_id, keep_id),
-            )
-            self._conn.commit()
-            return int(cur.rowcount or 0)
+            try:
+                rows = self._conn.execute(
+                    "SELECT id FROM memories WHERE project=? AND kind=? AND status='active' "
+                    "AND (? IS NULL OR id != ?)",
+                    (project, kind, keep_id, keep_id),
+                ).fetchall()
+                ids = [int(r["id"]) for r in rows]
+                if not ids:
+                    return 0
+                for chunk in _chunks(ids):
+                    ph = ",".join("?" * len(chunk))
+                    self._conn.execute(
+                        f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
+                        (ts, *chunk),
+                    )
+                    self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._invalidate_vec_cache()
+            return len(ids)
 
     def upsert_session(
         self,
@@ -603,15 +697,33 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         content: str | None = None,
         reembed: bool = True,
         meta: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+        feedback: str | None = None,
     ) -> tuple[bool, str]:
-        """就地修改一条记忆。返回 (是否成功, 说明)。
+        """就地修改一条记忆（正文/元数据/复审到期日/检索反馈）。返回 (是否成功, 说明)。
 
         同步维护三样东西，漏一个就会出现「改完搜不到」或「改了还按旧内容召回」：
         1. memories 行 + content_hash（唯一约束，改了要查重）
         2. FTS 索引（rowid 对齐，先删后插）
-        3. 向量 —— 默认由本方法重算；语义检索依赖它，调用方很容易忘
+        3. 向量 —— 正文变化时默认由本方法异步入队重算
         """
         zh = envcfg.lang() == "zh"
+        if feedback is not None and feedback not in ("helpful", "stale"):
+            return False, (
+                "feedback 只能是 helpful 或 stale"
+                if zh else "feedback must be 'helpful' or 'stale'"
+            )
+        parsed_expiry: str | None = None
+        if expires_at is not None:
+            exp_raw = str(expires_at).strip()
+            if exp_raw == "":
+                parsed_expiry = ""
+            else:
+                try:
+                    parsed_expiry = _parse_expiry_date(exp_raw)
+                except ValueError as exc:
+                    return False, str(exc)
+
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM memories WHERE id = ?", (int(memory_id),)
@@ -630,36 +742,271 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
             new_content = (new_content or "").strip()
 
             new_hash = self._hash(row["project"], new_title, new_content)
+            text_changed = new_hash != row["content_hash"]
+
+            if meta is not None:
+                base_meta: dict[str, Any] = dict(meta) if isinstance(meta, dict) else {}
+            else:
+                try:
+                    loaded = json.loads(row["meta_json"] or "{}")
+                    base_meta = dict(loaded) if isinstance(loaded, dict) else {}
+                except ValueError:
+                    base_meta = {}
+
+            if parsed_expiry is not None:
+                if parsed_expiry == "":
+                    base_meta.pop("expires_at", None)
+                    base_meta.pop("review_by", None)
+                else:
+                    base_meta["expires_at"] = parsed_expiry
+                    base_meta.pop("review_by", None)
+
+            if feedback is not None:
+                prev_fb = base_meta.get("feedback")
+                fb = dict(prev_fb) if isinstance(prev_fb, dict) else {}
+                fb["helpful"] = int(fb.get("helpful") or 0)
+                fb["stale"] = int(fb.get("stale") or 0)
+                fb[feedback] += 1
+                fb["last_at"] = now_iso()
+                base_meta["feedback"] = fb
+
             new_meta = (
-                json.dumps(meta, ensure_ascii=False, sort_keys=True)
-                if meta is not None else row["meta_json"]
+                json.dumps(base_meta, ensure_ascii=False, sort_keys=True)
+                if (meta is not None or parsed_expiry is not None or feedback is not None)
+                else row["meta_json"]
             )
-            if new_hash == row["content_hash"] and new_meta == row["meta_json"]:
+            if not text_changed and new_meta == row["meta_json"]:
                 return True, "内容没有变化" if zh else "No changes"
 
-            dup = self._conn.execute(
-                "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
-                (new_hash, int(memory_id)),
-            ).fetchone()
-            if dup:
-                return False, (
-                    f"与 id={dup['id']} 内容重复，未修改"
-                    if zh else f"Duplicate of id={dup['id']}; unchanged"
+            if text_changed:
+                dup = self._conn.execute(
+                    "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
+                    (new_hash, int(memory_id)),
+                ).fetchone()
+                if dup:
+                    return False, (
+                        f"与 id={dup['id']} 内容重复，未修改"
+                        if zh else f"Duplicate of id={dup['id']}; unchanged"
+                    )
+
+            try:
+                self._conn.execute(
+                    "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, updated_at=? "
+                    "WHERE id=?",
+                    (new_title, new_content, new_hash, new_meta, now_iso(), int(memory_id)),
                 )
+                if text_changed:
+                    self._fts_put(int(memory_id), new_title, new_content)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            if text_changed:
+                self._invalidate_vec_cache()
 
-            self._conn.execute(
-                "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, updated_at=? "
-                "WHERE id=?",
-                (new_title, new_content, new_hash, new_meta, now_iso(), int(memory_id)),
-            )
-            self._fts_put(int(memory_id), new_title, new_content)
-            self._conn.commit()
-            self._invalidate_vec_cache()
-
-        if reembed:
-            self._reembed(int(memory_id), new_title, new_content)
+        if reembed and text_changed:
+            self.schedule_reembed(int(memory_id), new_title, new_content)
 
         return True, "已更新" if zh else "Updated"
+
+    def expiring_memories(self, project: str | None = None, *, within_days: int = 7) -> list[dict[str, Any]]:
+        """返回将在 within_days 天内到期或已过期的 active 记忆。"""
+        today = datetime.now().astimezone().date()
+        cutoff = today + timedelta(days=int(within_days))
+        sql = (
+            "SELECT id, project, kind, title, meta_json FROM memories "
+            "WHERE status='active' AND (meta_json LIKE '%\"expires_at\"%' OR meta_json LIKE '%\"review_by\"%')"
+        )
+        params: list[Any] = []
+        if project:
+            sql += " AND project = ?"
+            params.append(self.normalize_project(project))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                meta = json.loads(r["meta_json"] or "{}")
+            except ValueError:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            raw_exp = meta.get("expires_at") or meta.get("review_by")
+            if not raw_exp or not isinstance(raw_exp, str):
+                continue
+            try:
+                exp_iso = _parse_expiry_date(raw_exp)
+                exp_date = datetime.strptime(exp_iso, "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if exp_date <= cutoff:
+                days_left = (exp_date - today).days
+                out.append({
+                    "id": int(r["id"]),
+                    "project": r["project"],
+                    "kind": r["kind"],
+                    "title": r["title"],
+                    "expires_at": exp_iso,
+                    "days_left": days_left,
+                    "expired": days_left < 0,
+                })
+        out.sort(key=lambda item: (item["expires_at"], item["id"]))
+        return out
+
+    def record_feedback(self, memory_id: int, rating: str) -> dict[str, Any]:
+        """为指定记忆累加 retrieval feedback（helpful / stale）。"""
+        if rating not in ("helpful", "stale"):
+            raise ValueError("rating must be 'helpful' or 'stale'")
+        mid = int(memory_id)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, kind, status, meta_json FROM memories WHERE id = ?", (mid,)
+            ).fetchone()
+            if not row:
+                raise ValueError(f"id={mid} not found")
+            if row["kind"] in {"handoff", "checkpoint", "baseline"}:
+                raise ValueError("feedback is not supported on handoff, checkpoint, or baseline records")
+            try:
+                loaded = json.loads(row["meta_json"] or "{}")
+                meta = dict(loaded) if isinstance(loaded, dict) else {}
+            except ValueError:
+                meta = {}
+            prev_fb = meta.get("feedback")
+            fb = dict(prev_fb) if isinstance(prev_fb, dict) else {}
+            fb["helpful"] = int(fb.get("helpful") or 0)
+            fb["stale"] = int(fb.get("stale") or 0)
+            fb[rating] += 1
+            fb["last_at"] = now_iso()
+            meta["feedback"] = fb
+            try:
+                self._conn.execute(
+                    "UPDATE memories SET meta_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(meta, ensure_ascii=False, sort_keys=True), now_iso(), mid),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {"id": mid, "rating": rating, "feedback": fb}
+
+    def _embed_worker(self) -> None:
+        while True:
+            item = self._embed_queue.get()
+            if item is None:
+                self._embed_queue.task_done()
+                break
+            mid, title, content = item
+            try:
+                if not self._closing:
+                    with self._lock:
+                        row = self._conn.execute(
+                            "SELECT title, content, status FROM memories WHERE id = ?", (mid,)
+                        ).fetchone()
+                    if row and row["status"] == "active":
+                        import embed
+
+                        use_title = row["title"] or title
+                        use_content = row["content"] or content
+                        vecs = embed.embed([f"{use_title}\n{use_content}"])
+                        if vecs and not self._closing:
+                            dim, raw = _pack_f32(vecs[0])
+                            with self._lock:
+                                row2 = self._conn.execute(
+                                    "SELECT status FROM memories WHERE id = ?", (mid,)
+                                ).fetchone()
+                                if row2 and row2["status"] == "active":
+                                    try:
+                                        self._conn.execute(
+                                            """INSERT OR REPLACE INTO vectors(memory_id, model, dim, vec, updated_at)
+                                               VALUES (?,?,?,?,?)""",
+                                            (mid, embed.MODEL_NAME, dim, raw, schema.now_iso()),
+                                        )
+                                        self._conn.commit()
+                                    except Exception:
+                                        self._conn.rollback()
+                                        raise
+                                    self._invalidate_vec_cache()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                with self._embed_cond:
+                    left = self._embed_pending.get(mid, 1) - 1
+                    if left <= 0:
+                        self._embed_pending.pop(mid, None)
+                    else:
+                        self._embed_pending[mid] = left
+                    if not self._embed_pending:
+                        self._embed_cond.notify_all()
+                self._embed_queue.task_done()
+
+    def schedule_reembed(self, memory_id: int, title: str, content: str) -> bool:
+        """将向量重算投递到后台队列；ASYNC_EMBED 关闭时回退同步执行。"""
+        import embed
+
+        if embed.BACKEND == "off":
+            return False
+        async_flag = envcfg.get("ASYNC_EMBED", "1").strip().lower()
+        if async_flag in ("0", "false", "no", "off"):
+            self._reembed(int(memory_id), title, content)
+            return True
+        mid = int(memory_id)
+        with self._embed_cond:
+            if self._closing or self._closed:
+                return False
+            if self._embed_thread is None or not self._embed_thread.is_alive():
+                self._embed_thread = threading.Thread(
+                    target=self._embed_worker,
+                    name="wm-embed-worker",
+                    daemon=True,
+                )
+                self._embed_thread.start()
+            try:
+                self._embed_queue.put_nowait((mid, title, content))
+            except queue.Full:
+                return False
+            self._embed_pending[mid] = self._embed_pending.get(mid, 0) + 1
+        return True
+
+    def embed_queue_size(self) -> int:
+        with self._embed_cond:
+            return sum(self._embed_pending.values())
+
+    def flush_embed_queue(self, timeout: float = 5.0) -> bool:
+        import time as _time
+
+        deadline = _time.monotonic() + max(0.0, float(timeout))
+        with self._embed_cond:
+            while self._embed_pending:
+                remaining = deadline - _time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._embed_cond.wait(timeout=remaining)
+            return True
+
+    def close(self) -> None:
+        """停止后台向量线程并关闭 SQLite 连接（幂等）。"""
+        thread: threading.Thread | None = None
+        with self._embed_cond:
+            if self._closed:
+                return
+            self._closing = True
+            thread = self._embed_thread
+            if thread is not None and thread.is_alive():
+                try:
+                    self._embed_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        with self._embed_cond:
+            self._closed = True
+            self._embed_pending.clear()
+            self._embed_cond.notify_all()
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _reembed(self, memory_id: int, title: str, content: str) -> None:
         """重算一条记忆的向量。
@@ -694,12 +1041,23 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
                 pass
 
     def set_status(self, memory_id: int, status: str, superseded_by: int | None = None) -> None:
+        mid = int(memory_id)
         with self._lock:
-            self._conn.execute(
-                "UPDATE memories SET status=?, superseded_by=?, updated_at=? WHERE id=?",
-                (status, superseded_by, now_iso(), memory_id),
-            )
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    "UPDATE memories SET status=?, superseded_by=?, updated_at=? WHERE id=?",
+                    (status, superseded_by, now_iso(), mid),
+                )
+                if status in ("superseded", "archived"):
+                    self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
+                if status == "archived":
+                    self._conn.execute("DELETE FROM memories_fts WHERE rowid=?", (mid,))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        if status in ("superseded", "archived"):
+            self._invalidate_vec_cache()
 
     # ----------------------------------------------------------------- read
 
@@ -851,25 +1209,31 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
                     ).fetchall()
                 ]
                 if page_ids:
-                    pph = ",".join("?" * len(page_ids))
-                    self._conn.execute(
-                        f"DELETE FROM chunks WHERE page_id IN ({pph})", page_ids
-                    )
+                    for chunk in _chunks(page_ids):
+                        pph = ",".join("?" * len(chunk))
+                        self._conn.execute(
+                            f"DELETE FROM chunks WHERE page_id IN ({pph})", chunk
+                        )
                     self._conn.execute("DELETE FROM pages WHERE project = ?", (project,))
             except sqlite3.DatabaseError:
                 pass          # 老库可能还没有页面层
-            deleted = 0
-            if ids:
-                ph = ",".join("?" * len(ids))
-                self._conn.execute(f"DELETE FROM memories_fts WHERE rowid IN ({ph})", ids)
-                self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", ids)
-                cur = self._conn.execute("DELETE FROM memories WHERE project = ?", (project,))
-                deleted = int(cur.rowcount or len(ids))
-            self._conn.execute("DELETE FROM sessions WHERE project = ?", (project,))
-            self._conn.execute("DELETE FROM handoff_snapshots WHERE project = ?", (project,))
-            self._conn.execute("DELETE FROM work_claims WHERE project = ?", (project,))
-            self._conn.execute("DELETE FROM projects WHERE name = ?", (project,))
-            self._conn.commit()
+            try:
+                deleted = 0
+                if ids:
+                    self._fts_delete_many(ids)
+                    for chunk in _chunks(ids):
+                        ph = ",".join("?" * len(chunk))
+                        self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                    cur = self._conn.execute("DELETE FROM memories WHERE project = ?", (project,))
+                    deleted = int(cur.rowcount or len(ids))
+                self._conn.execute("DELETE FROM sessions WHERE project = ?", (project,))
+                self._conn.execute("DELETE FROM handoff_snapshots WHERE project = ?", (project,))
+                self._conn.execute("DELETE FROM work_claims WHERE project = ?", (project,))
+                self._conn.execute("DELETE FROM projects WHERE name = ?", (project,))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             self._invalidate_vec_cache()
             return deleted
 
@@ -885,83 +1249,87 @@ class Store(SearchMixin, HandoffMixin, CollabMixin):
         moved = 0
         deduped = 0
         with self._lock:
-            has_target_cp = bool(
-                self._conn.execute(
-                    "SELECT 1 FROM memories WHERE project=? AND kind='checkpoint' AND status='active' LIMIT 1",
-                    (new,),
-                ).fetchone()
-            )
-            has_target_ho = bool(
-                self._conn.execute(
-                    "SELECT 1 FROM memories WHERE project=? AND kind='handoff' AND status='active' LIMIT 1",
-                    (new,),
-                ).fetchone()
-            )
-            rows = self._conn.execute(
-                "SELECT id, kind, title, content, status FROM memories WHERE project=? ORDER BY id ASC",
-                (old,),
-            ).fetchall()
-            for r in rows:
-                mid = int(r["id"])
-                new_status = r["status"]
-                if new_status == "active" and r["kind"] == "checkpoint" and has_target_cp:
-                    new_status = "superseded"
-                elif new_status == "active" and r["kind"] == "handoff" and has_target_ho:
-                    new_status = "superseded"
-                new_hash = self._hash(new, r["title"], r["content"])
-                dup = self._conn.execute(
-                    "SELECT id FROM memories WHERE content_hash=? AND id != ?",
-                    (new_hash, mid),
-                ).fetchone()
-                if dup:
-                    dup_id = int(dup["id"])
-                    self._conn.execute("UPDATE sessions SET memory_id=? WHERE memory_id=?", (dup_id, mid))
-                    self._conn.execute("DELETE FROM memories_fts WHERE rowid=?", (mid,))
-                    self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
-                    self._conn.execute("DELETE FROM memories WHERE id=?", (mid,))
-                    deduped += 1
-                else:
-                    self._conn.execute(
-                        "UPDATE memories SET project=?, status=?, content_hash=?, updated_at=? WHERE id=?",
-                        (new, new_status, new_hash, ts, mid),
-                    )
-                    if new_status == "superseded" and r["status"] == "active":
-                        self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
-                    if new_status == "active" and r["kind"] == "checkpoint":
-                        has_target_cp = True
-                    if new_status == "active" and r["kind"] == "handoff":
-                        has_target_ho = True
-                    moved += 1
-            self._conn.execute("UPDATE sessions SET project=? WHERE project=?", (new, old))
-            self._conn.execute(
-                """INSERT OR IGNORE INTO handoff_snapshots
-                     (project, revision, kind, worktree, branch, head_commit, dirty_digest,
-                      detail_json, actor, captured_at)
-                   SELECT ?, revision, kind, worktree, branch, head_commit, dirty_digest,
-                          detail_json, actor, captured_at
-                   FROM handoff_snapshots WHERE project=?""",
-                (new, old),
-            )
-            self._conn.execute("DELETE FROM handoff_snapshots WHERE project=?", (old,))
-            self._conn.execute("UPDATE work_claims SET project=? WHERE project=?", (new, old))
             try:
-                old_pages = self._conn.execute(
-                    "SELECT id, path FROM pages WHERE project=?", (old,)
-                ).fetchall()
-                for pr in old_pages:
-                    exists = self._conn.execute(
-                        "SELECT 1 FROM pages WHERE project=? AND path=?", (new, pr["path"])
+                has_target_cp = bool(
+                    self._conn.execute(
+                        "SELECT 1 FROM memories WHERE project=? AND kind='checkpoint' AND status='active' LIMIT 1",
+                        (new,),
                     ).fetchone()
-                    if exists:
-                        self._conn.execute("DELETE FROM chunks WHERE page_id=?", (int(pr["id"]),))
-                        self._conn.execute("DELETE FROM pages WHERE id=?", (int(pr["id"]),))
+                )
+                has_target_ho = bool(
+                    self._conn.execute(
+                        "SELECT 1 FROM memories WHERE project=? AND kind='handoff' AND status='active' LIMIT 1",
+                        (new,),
+                    ).fetchone()
+                )
+                rows = self._conn.execute(
+                    "SELECT id, kind, title, content, status FROM memories WHERE project=? ORDER BY id ASC",
+                    (old,),
+                ).fetchall()
+                for r in rows:
+                    mid = int(r["id"])
+                    new_status = r["status"]
+                    if new_status == "active" and r["kind"] == "checkpoint" and has_target_cp:
+                        new_status = "superseded"
+                    elif new_status == "active" and r["kind"] == "handoff" and has_target_ho:
+                        new_status = "superseded"
+                    new_hash = self._hash(new, r["title"], r["content"])
+                    dup = self._conn.execute(
+                        "SELECT id FROM memories WHERE content_hash=? AND id != ?",
+                        (new_hash, mid),
+                    ).fetchone()
+                    if dup:
+                        dup_id = int(dup["id"])
+                        self._conn.execute("UPDATE sessions SET memory_id=? WHERE memory_id=?", (dup_id, mid))
+                        self._conn.execute("DELETE FROM memories_fts WHERE rowid=?", (mid,))
+                        self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
+                        self._conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+                        deduped += 1
                     else:
-                        self._conn.execute("UPDATE pages SET project=? WHERE id=?", (new, int(pr["id"])))
-            except sqlite3.DatabaseError:
-                pass
-            self._conn.execute("DELETE FROM projects WHERE name=?", (old,))
-            self._touch_project(new, ts)
-            self._conn.commit()
+                        self._conn.execute(
+                            "UPDATE memories SET project=?, status=?, content_hash=?, updated_at=? WHERE id=?",
+                            (new, new_status, new_hash, ts, mid),
+                        )
+                        if new_status == "superseded" and r["status"] == "active":
+                            self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
+                        if new_status == "active" and r["kind"] == "checkpoint":
+                            has_target_cp = True
+                        if new_status == "active" and r["kind"] == "handoff":
+                            has_target_ho = True
+                        moved += 1
+                self._conn.execute("UPDATE sessions SET project=? WHERE project=?", (new, old))
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO handoff_snapshots
+                         (project, revision, kind, worktree, branch, head_commit, dirty_digest,
+                          detail_json, actor, captured_at)
+                       SELECT ?, revision, kind, worktree, branch, head_commit, dirty_digest,
+                              detail_json, actor, captured_at
+                       FROM handoff_snapshots WHERE project=?""",
+                    (new, old),
+                )
+                self._conn.execute("DELETE FROM handoff_snapshots WHERE project=?", (old,))
+                self._conn.execute("UPDATE work_claims SET project=? WHERE project=?", (new, old))
+                try:
+                    old_pages = self._conn.execute(
+                        "SELECT id, path FROM pages WHERE project=?", (old,)
+                    ).fetchall()
+                    for pr in old_pages:
+                        exists = self._conn.execute(
+                            "SELECT 1 FROM pages WHERE project=? AND path=?", (new, pr["path"])
+                        ).fetchone()
+                        if exists:
+                            self._conn.execute("DELETE FROM chunks WHERE page_id=?", (int(pr["id"]),))
+                            self._conn.execute("DELETE FROM pages WHERE id=?", (int(pr["id"]),))
+                        else:
+                            self._conn.execute("UPDATE pages SET project=? WHERE id=?", (new, int(pr["id"])))
+                except sqlite3.DatabaseError:
+                    pass
+                self._conn.execute("DELETE FROM projects WHERE name=?", (old,))
+                self._touch_project(new, ts)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             self._invalidate_vec_cache()
         return {"from": old, "to": new, "moved": moved, "deduped": deduped, "backup": backup_path}
 

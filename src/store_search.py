@@ -333,11 +333,18 @@ class SearchMixin:
         return out
 
     def _rerank(self, items: list[Any], limit: int, diversify: bool = True) -> list[Any]:
-        """对 RRF 结果重排：给日志型记忆降权，并限制它们在结果里的占比。"""
+        """对 RRF 结果重排：给日志型记忆降权、应用 retrieval feedback 因子，并限制日志占比。"""
         for m in items:
             rule = LOG_KINDS.get(m.kind)
             if rule:
                 m.score *= rule[0]
+            fb = m.meta.get("feedback") if isinstance(getattr(m, "meta", None), dict) else None
+            if isinstance(fb, dict):
+                net = int(fb.get("helpful") or 0) - int(fb.get("stale") or 0)
+                if net > 0:
+                    m.score *= min(1.30, 1.0 + 0.08 * net)
+                elif net < 0:
+                    m.score *= max(0.45, 1.0 + 0.15 * net)
         items.sort(key=lambda m: (m.score, m.updated_at, m.id), reverse=True)
         if not diversify or len(items) <= limit:
             return items[:limit]

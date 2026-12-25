@@ -5,6 +5,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-25
+
+### Added
+- Background async embedding queue (`schedule_reembed`, `embed_queue_size`, `flush_embed_queue`, `close`, controlled by `WORKSPACE_MEMORY_ASYNC_EMBED=1`, default on) with active-status recheck before writing vectors to prevent archive races.
+- Review/expiration reminders (`expires_at` / `review_by`) on `remember`, `memory_update` (empty string clears), and `checkpoint_put.pin_decisions`, surfaced in `handoff_pack` and `doctor` (`Expiring memories`).
+- Retrieval feedback loop (`helpful` / `stale`) via `memory_update(feedback=...)` and `cli.py feedback --id <id> --rating helpful|stale`, applying a bounded ranking multiplier (`0.45x`–`1.30x`) in `_rerank`.
+- Low-frequency memory review (`neverUsedOld.items`, top 20 zero-hit records sorted by size) and `staleFeedback` candidate reporting (`cleanup --stale-feedback` / `include_stale_feedback=True`).
+- Portable project export/import bundles (`src/bundle.py`, format `workspace-memory-bundle/v1`) via `cli.py export` and `cli.py import`, with default home-path and secret-pattern redaction, atomic writes, `--dry-run`, `--project` renaming, `--write-handoff`, `--include-superseded`, and idempotent re-import.
+- New `doctor` consistency checks (`Active singletons`, `Stale vectors`, `Superseded handoffs`, `Snapshot coverage`, `Expiring memories`).
+- New `ruff`, `pytest`, `hypothesis`, 4-process concurrency, 8-thread HTTP concurrency, fault-injection, real-data snapshot rehearsal (`scripts/rehearse_prod_db.py`), and reliability test suites (`scripts/selftest_reliability.py`, `tests/`).
+
+### Changed
+- Adopted 5 lightweight runtime dependencies (`filelock`, `httpx`, `loguru`, `starlette`, `uvicorn`) for cross-process file locking, pooled embedding requests, split rotating logs (`mcp.log` + `WARNING+` `errors.log`), and ASGI Streamable HTTP serving (retaining `LocalThreadingHTTPServer` fallback).
+- Upgraded SQLite schema to **v8** with engine-level invariants: partial unique index `uniq_mem_active_singleton`, triggers `trg_memories_inactive_del_vec` and `trg_memories_del_cleanup`, `PRAGMA temp_store=MEMORY`, and `PRAGMA foreign_keys=ON`.
+- Isolated offline self-test temp directories under `build/selftest-tmp/` and aligned docs, `README.md`, `README_ZH.md`, `server.json`, and `requirements.txt`.
+
+### Fixed
+- Fixed Windows SQLite `SQLITE_CANTOPEN (14)` crashes on bulk `DELETE FROM memories_fts WHERE rowid IN (...)` by switching to `PRAGMA temp_store=MEMORY`, per-row `_fts_delete_many`, and 400-row chunked SQL batches.
+- Added explicit transaction `rollback()` boundaries across multi-step writes (`store.py`, `store_handoff.py`, `store_collab.py`, `cleanup.py`, and `server.dispatch()`) and held `handoff_lock` across `checkpoint_put` to prevent duplicate active handoffs and leaked transactions.
+- Added `PermissionError` retry loops for Windows `HANDOFF.md` reads and atomic replaces.
+- Fixed missing `import envcfg` in `src/cli.py`, missing `import threading` in `src/server.py`, `envcfg.lang()` lookup in `src/bundle.py`, and re-import `HANDOFF.md` sync when `write_handoff=True` follows an earlier `write_handoff=False` import.
+- Silenced `GET /mcp/.well-known/*` 404 probes and idle keep-alive timeouts; added explicit `session not found` logging and `server.close_logging()` for clean Windows handle release.
+
 ## [1.4.1] - 2026-12-22
 
 ### Added

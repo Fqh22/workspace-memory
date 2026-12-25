@@ -1,11 +1,11 @@
 # HANDOFF · Workspace Memory
 
-> Current release: `v1.4.1` (2026-12-22)
+> Current release: `v1.5.0` (2026-12-25)
 > Purpose: **Switch agents. Keep the decisions behind your code.** Active cross-client handoffs live in `HANDOFF.md`; file-specific constraints surface deterministically by path.
 
 ## Current State
 
-- **`v1.4.1` hardening**: Manual `HANDOFF.md` claim release/snapshots, sliding-window 3-way merge + conflict diffs, derived `checkpoint#*` vector exclusion, subproject-scoped freshness (up to 500 stat-tracked dirty files), `work_claim` renewal/overlap/`expired` persistence, `checkpoint_put` `pin_decisions`, `project merge`/`register` CLI commands, log rotation + probe suppression + compact tool summary logs, WAL checkpoints, session/chunked/body-limit HTTP hardening, cross-process `_vec_cache` invalidation, and `pyproject.toml`-first `SERVER_VERSION`.
+- **`v1.5.0`**: Manual `HANDOFF.md` claim release/snapshots, sliding-window 3-way merge + conflict diffs, derived `checkpoint#*` vector exclusion, subproject-scoped freshness (up to 500 stat-tracked dirty files), `work_claim` renewal/overlap/`expired` persistence, `checkpoint_put` `pin_decisions` (with `expires_at`), `project merge`/`register` CLI commands, lightweight runtime stack (`filelock`, `httpx`, `loguru` rotating `mcp.log`/`errors.log`, `Starlette + uvicorn` ASGI), Schema v8 engine invariants (`uniq_mem_active_singleton` + cleanup triggers + `temp_store=MEMORY`), background async embedding queue (`WORKSPACE_MEMORY_ASYNC_EMBED=1`), `expires_at`/`review_by` reminders, retrieval feedback loop (`helpful`/`stale`), and portable project `export`/`import` bundles (`src/bundle.py`).
 
 - **Entry points**: `uvx workspace-memory` (installed CLI / stdio MCP), `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`, or `python src/cli.py` / `python src/server.py` from source.
 - **Defaults**:
@@ -16,7 +16,7 @@
   - `setup` / `uninstall` / `doctor --plain` support Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode.
   - Built-in MCP **Prompts** (`resume`, `handoff`, `remember-rule`) and **Resources** (`workspace-memory://projects/{project}/handoff|pack|decisions`) over stdio and Streamable HTTP `2025-06-18`.
   - Standard `agentskills.io` skill at `skills/workspace-memory-handoff/SKILL.md` (`npx skills add Fqh22/workspace-memory`), client guides (`docs/en/clients.md`, `docs/clients.md`), one-click VS Code & Cursor install badges, `server.json` (official MCP Registry), `glama.json`, GitHub templates, and Dependabot.
-- **Verification**: Cross-platform CI (`ubuntu-latest` Python 3.10/3.12, `macos-latest` Python 3.12, `windows-latest` Python 3.12), wheel acceptance (`scripts/selftest_wheel.py`), and Node plugin static check (`scripts/selftest_plugin.mjs`). Fixed blocking `socket.getfqdn()` reverse-DNS stalls on macOS 15+ via `LocalThreadingHTTPServer`.
+- **Verification**: Cross-platform CI (`ubuntu-latest` Python 3.10/3.12, `macos-latest` Python 3.12, `windows-latest` Python 3.12), `ruff check src`, `pytest tests/ -v` (22 tests incl. real-data snapshots, fault injection, Hypothesis, 4-process stress, 8-thread uvicorn, and PowerShell watchdog), `scripts/rehearse_prod_db.py`, wheel acceptance (`scripts/selftest_wheel.py`), and Node plugin static check (`scripts/selftest_plugin.mjs`).
 - **Environment variables**: Prefer `WORKSPACE_MEMORY_*`; legacy `DSH_RAG_*` names remain supported.
 
 ## Next
@@ -28,7 +28,7 @@
 ## Non-Goals (Do Not Re-propose)
 
 - Background LLM rewriting of memory
-- Mandatory third-party runtime dependencies or cloud sync
+- Heavyweight external servers, vector databases, or cloud sync
 - Treating `recall` similarity scores as ground truth
 - Claiming "hook returned text" equals "model adopted it"
 

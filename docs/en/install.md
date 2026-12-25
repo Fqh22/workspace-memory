@@ -135,6 +135,7 @@ Prefer `WORKSPACE_MEMORY_*`. Legacy `DSH_RAG_*` names continue to work; when bot
 | `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | Embedding model name (default `text-embedding-3-small`) |
 | `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | Optional positive integer; omitted means the provider's native dimension with no `dimensions` request field |
 | `WORKSPACE_MEMORY_EMBED_API_KEY` / `OPENAI_API_KEY` | API key (dedicated `WORKSPACE_MEMORY_EMBED_API_KEY` wins over global `OPENAI_API_KEY`); loopback URLs (e.g. Ollama / vLLM) may omit the key |
+| `WORKSPACE_MEMORY_ASYNC_EMBED` / `DSH_RAG_ASYNC_EMBED` | Run embedding writes on a background queue when `EMBED=openai` (default `1`, non-blocking with active-status recheck); set `0` for synchronous mode |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | Optional Bearer token for HTTP mode |
 | `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | Include long-term facts in `handoff_pack` automatically (default off) |
 | `WORKSPACE_MEMORY_STARTUP_ARCHIVE` / `DSH_RAG_STARTUP_ARCHIVE` | Run an initial DSH session archive scan on startup (default `0`) |

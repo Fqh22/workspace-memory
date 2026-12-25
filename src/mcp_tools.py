@@ -202,7 +202,19 @@ def make_handlers(
             [str(p).strip() for p in raw_paths if str(p).strip()][:12]
             if isinstance(raw_paths, list) else []
         )
-        meta = {"paths": clean_paths} if clean_paths else None
+        meta: dict[str, Any] = {}
+        if clean_paths:
+            meta["paths"] = clean_paths
+        raw_exp = args.get("expires_at")
+        if raw_exp is None:
+            raw_exp = args.get("review_by")
+        if raw_exp is not None and str(raw_exp).strip() != "":
+            from store import _parse_expiry_date
+
+            try:
+                meta["expires_at"] = _parse_expiry_date(str(raw_exp))
+            except ValueError as exc:
+                return err(str(exc))
         raw_sup = args.get("supersedes_id")
         sup_id = (
             int(raw_sup)
@@ -215,7 +227,7 @@ def make_handlers(
             kind=args.get("kind") or "fact",
             title=args.get("title") or "",
             content=args.get("content") or "",
-            meta=meta,
+            meta=meta or None,
             supersedes_id=sup_id,
             replace_paths=replace_paths,
         )
@@ -250,7 +262,17 @@ def make_handlers(
         try:
             import embed as embed_mod
 
-            vecs = embed_mod.embed([f"{args.get('title','')}\n{args.get('content','')}"])
+            async_on = envcfg.get("ASYNC_EMBED", "1").strip().lower() not in ("0", "false", "no", "off")
+            title_s = args.get("title") or ""
+            content_s = args.get("content") or ""
+            if embed_mod.BACKEND != "off" and async_on:
+                queued = store.schedule_reembed(mid, title_s, content_s)
+                if queued:
+                    return ok(_t(
+                        f"Saved memory id={mid} (embedding queued){path_note}.{hint}",
+                        f"已写入记忆 id={mid}（已入队后台向量化）{path_note}。{hint}",
+                    ))
+            vecs = embed_mod.embed([f"{title_s}\n{content_s}"])
             if vecs:
                 store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
                 return ok(_t(
@@ -358,9 +380,16 @@ def make_handlers(
             return err(_t("id is required.", "id 必填"))
         title = args.get("title")
         content = args.get("content")
-        if title is None and content is None:
-            return err(_t("Provide at least one of title or content.", "title 和 content 至少要给一个"))
-        ok_flag, msg = get_store().update_memory(mid, title, content)
+        exp_arg = args.get("expires_at") if "expires_at" in args else args.get("review_by")
+        fb_arg = args.get("feedback")
+        if title is None and content is None and exp_arg is None and fb_arg is None:
+            return err(_t(
+                "Provide at least one of title, content, expires_at, or feedback.",
+                "title、content、expires_at、feedback 至少要给一个",
+            ))
+        ok_flag, msg = get_store().update_memory(
+            mid, title, content, expires_at=exp_arg, feedback=fb_arg,
+        )
         if not ok_flag:
             return err(msg)
         return ok(f"id={mid}: {msg}")
@@ -369,10 +398,12 @@ def make_handlers(
         rt = get_runtime()
         import embed as embed_mod
 
+        store = get_store()
         vec_off = embed_mod.BACKEND == "off"
-        s = get_store().stats(None if vec_off else embed_mod.MODEL_NAME)
+        s = store.stats(None if vec_off else embed_mod.MODEL_NAME)
         embed_err = embed_mod.error()
         missing_vec = s.get("missing_vectors", 0)
+        pending_embed = store.embed_queue_size()
         if envcfg.lang() == "zh":
             lines = [
                 f"记忆总数: {s['total']}",
@@ -396,6 +427,8 @@ def make_handlers(
                     else f"向量模型: {embed_mod.MODEL_NAME}" + (f"（不可用: {embed_err}）" if embed_err else "（正常）")
                 ),
             ]
+            if pending_embed > 0:
+                lines.append(f"后台向量队列: {pending_embed} 条待处理")
         else:
             lines = [
                 f"Total memories: {s['total']}",
@@ -419,6 +452,8 @@ def make_handlers(
                     else f"Embeddings: {embed_mod.MODEL_NAME}" + (f" (error: {embed_err})" if embed_err else " (ok)")
                 ),
             ]
+            if pending_embed > 0:
+                lines.append(f"Pending embedding queue: {pending_embed} item(s)")
         return ok("\n".join(lines))
 
     def tool_archive_sessions(args: dict[str, Any]) -> dict[str, Any]:
@@ -474,6 +509,24 @@ def make_handlers(
         if pack.get("resume", {}).get("advice"):
             advice = pack["resume"]["advice"]
             tail.append(f"（续接建议：{advice}）" if zh else f"(Resume advice: {advice})")
+        expiring = pack.get("expiring") or []
+        if expiring:
+            parts = []
+            for it in expiring[:5]:
+                days_left = int(it.get("days_left") or 0)
+                if zh:
+                    when = f"已过期 {-days_left} 天" if days_left < 0 else ("今天到期" if days_left == 0 else f"{days_left} 天后到期")
+                else:
+                    when = f"expired {-days_left}d ago" if days_left < 0 else ("due today" if days_left == 0 else f"due in {days_left}d")
+                parts.append(f"#{it['id']} {str(it.get('title') or '')[:32]} ({when})")
+            more = (
+                f" 等 {len(expiring)} 条" if zh and len(expiring) > 5
+                else (f" ... ({len(expiring)} total)" if len(expiring) > 5 else "")
+            )
+            tail.append(
+                f"（到期复审提醒：{'; '.join(parts)}{more}）"
+                if zh else f"(Review/expiry reminder: {'; '.join(parts)}{more})"
+            )
         if pack.get("handoffRevision"):
             tail.append(
                 f"交接版本（expected_revision）: {pack['handoffRevision']}"
@@ -586,7 +639,19 @@ def make_handlers(
                         [str(x).strip() for x in raw_ppaths if str(x).strip()][:12]
                         if isinstance(raw_ppaths, list) else []
                     )
-                    pmeta = {"paths": ppaths} if ppaths else None
+                    pmeta: dict[str, Any] = {}
+                    if ppaths:
+                        pmeta["paths"] = ppaths
+                    raw_pexp = item.get("expires_at")
+                    if raw_pexp is None:
+                        raw_pexp = item.get("review_by")
+                    if raw_pexp is not None and str(raw_pexp).strip() != "":
+                        from store import _parse_expiry_date
+
+                        try:
+                            pmeta["expires_at"] = _parse_expiry_date(str(raw_pexp))
+                        except ValueError:
+                            log_fn(f"checkpoint_put pin_decisions invalid expires_at: {raw_pexp!r}")
                     raw_sup = item.get("supersedes_id")
                     psup = (
                         int(raw_sup)
@@ -600,15 +665,19 @@ def make_handlers(
                             kind=pkind,
                             title=ptitle,
                             content=pcontent,
-                            meta=pmeta,
+                            meta=pmeta or None,
                             supersedes_id=psup,
                         )
                         pinned_ids.append(pmid)
                         if pcreated:
                             try:
-                                vecs = embed_mod.embed([f"{ptitle}\n{pcontent}"])
-                                if vecs:
-                                    store.add_vector(pmid, vecs[0], embed_mod.MODEL_NAME)
+                                async_on = envcfg.get("ASYNC_EMBED", "1").strip().lower() not in ("0", "false", "no", "off")
+                                if embed_mod.BACKEND != "off" and async_on:
+                                    store.schedule_reembed(pmid, ptitle, pcontent)
+                                else:
+                                    vecs = embed_mod.embed([f"{ptitle}\n{pcontent}"])
+                                    if vecs:
+                                        store.add_vector(pmid, vecs[0], embed_mod.MODEL_NAME)
                             except Exception:  # noqa: BLE001
                                 pass
                     except Exception:  # noqa: BLE001

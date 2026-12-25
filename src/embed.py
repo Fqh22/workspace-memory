@@ -11,15 +11,14 @@ POST {base}/embeddings with JSON {model, input} and an optional Bearer token.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import threading
 import time
 import urllib.parse
-import urllib.request
 from collections import OrderedDict
 
 import envcfg
+import httpx
 
 def _t(en: str, zh: str) -> str:
     return zh if envcfg.lang() == "zh" else en
@@ -91,7 +90,26 @@ _CACHE_LOCK = threading.Lock()
 _error: str | None = _config_error
 _cache: OrderedDict[str, list[float]] = OrderedDict()
 _KEY: str | None = None
+_client: tuple[str, httpx.Client] | None = None
 _KEY_NAMES = ("WORKSPACE_MEMORY_EMBED_API_KEY", "DSH_RAG_EMBED_API_KEY", "OPENAI_API_KEY")
+
+
+def _get_client() -> httpx.Client:
+    global _client
+    with _CACHE_LOCK:
+        if _client is not None and _client[0] == OPENAI_BASE_URL and not _client[1].is_closed:
+            return _client[1]
+        if _client is not None:
+            try:
+                _client[1].close()
+            except Exception:  # noqa: BLE001
+                pass
+        client = httpx.Client(
+            timeout=OPENAI_TIMEOUT,
+            trust_env=not _is_loopback_url(OPENAI_BASE_URL),
+        )
+        _client = (OPENAI_BASE_URL, client)
+        return client
 
 
 def _key(text: str) -> str:
@@ -152,19 +170,14 @@ def _openai_embed(batch: list[str]) -> list[list[float]]:
     if key:
         headers["Authorization"] = f"Bearer {key}"
 
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        embeddings_url(),
-        data=body,
-        headers=headers,
-        method="POST",
-    )
-
+    client = _get_client()
+    url = embeddings_url()
     last_exc: Exception | None = None
     for attempt in range(OPENAI_RETRIES + 1):
         try:
-            with urllib.request.urlopen(req, timeout=OPENAI_TIMEOUT) as resp:
-                obj = json.loads(resp.read().decode("utf-8"))
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            obj = resp.json()
             items = obj.get("data") or []
             if len(items) != len(batch):
                 raise RuntimeError(_t(
@@ -172,7 +185,14 @@ def _openai_embed(batch: list[str]) -> list[list[float]]:
                     f"返回条数不匹配：{len(items)} != {len(batch)}",
                 ))
             items.sort(key=lambda x: x.get("index", 0))
-            return [list(map(float, it["embedding"])) for it in items]
+            result = [list(map(float, it["embedding"])) for it in items]
+            if OPENAI_DIM is not None and any(len(v) != OPENAI_DIM for v in result):
+                bad = next(len(v) for v in result if len(v) != OPENAI_DIM)
+                raise RuntimeError(_t(
+                    f"Embedding dimension mismatch: expected {OPENAI_DIM}, got {bad}",
+                    f"向量维度不匹配：期望 {OPENAI_DIM}，收到 {bad}",
+                ))
+            return result
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
             if attempt < OPENAI_RETRIES:

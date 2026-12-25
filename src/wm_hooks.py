@@ -33,12 +33,23 @@ def _state(db_path=DB_PATH):
     return db_path.with_name(db_path.name + ".hooks.sqlite3")
 
 
+def _open_state_rw(path: Path, timeout: float = 1.0) -> sqlite3.Connection:
+    db = sqlite3.connect(path, timeout=timeout)
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA busy_timeout=1000")
+        db.execute("PRAGMA temp_store=MEMORY")
+    except sqlite3.Error:
+        pass
+    return db
+
+
 def record_publication(db_path, project, status, merged):
     """Count only confirmed MCP outcomes. Keep no revisions, actors or card content."""
     if not project or status not in ("synced", "conflict"):
         return
     day = int(time.time()) // 86400
-    with closing(sqlite3.connect(_state(db_path), timeout=0.1)) as db, db:
+    with closing(_open_state_rw(_state(db_path), timeout=0.5)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS publication_days (
             project TEXT, day INTEGER, synced INTEGER, merged INTEGER, conflicts INTEGER,
             PRIMARY KEY(project,day))""")
@@ -94,7 +105,7 @@ def _record(project, client, name, session, hits, reset=False, defer_seen=False,
     now = int(time.time())
     token = _key(project, client, session)
     pending_set = set(pending_ids or ())
-    with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
+    with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS seen (
             session TEXT, decision TEXT, ts INTEGER, PRIMARY KEY(session,decision))""")
@@ -241,7 +252,7 @@ def _queue_pending(project, client, session, ids, store_key=""):
     _state().parent.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
     token = _key(project, client, session, store_key)
-    with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
+    with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS pending_refs (session TEXT PRIMARY KEY, refs TEXT, ts INTEGER)")
         db.execute("DELETE FROM pending_refs WHERE ts < ?", (now - 600,))
@@ -267,7 +278,7 @@ def _peek_pending(project, client, session, store_key=""):
         return []
     now = int(time.time())
     token = _key(project, client, session, store_key)
-    with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
+    with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS pending_refs (session TEXT PRIMARY KEY, refs TEXT, ts INTEGER)")
         db.execute("DELETE FROM pending_refs WHERE ts < ?", (now - 600,))
@@ -285,7 +296,7 @@ def _ack_pending(project, client, session, store_key="", batch=None, delivered=(
     if not session or not _state().is_file():
         return
     token = _key(project, client, session, store_key)
-    with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
+    with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS pending_refs (session TEXT PRIMARY KEY, refs TEXT, ts INTEGER)")
         if batch:
@@ -501,7 +512,7 @@ def hook_output(event, client="claude"):
             with closing(store._conn):
                 created_draft = _stop_draft(store, project, root, client, session)
         try:
-            with closing(sqlite3.connect(_state(), timeout=1)) as db, db:
+            with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
                 _count(db, project, client, "Stop", int(created_draft))
         except sqlite3.Error:
             pass

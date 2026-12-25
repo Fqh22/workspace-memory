@@ -30,7 +30,7 @@ def _resolve_server_version() -> str:
     try:
         return _pkg_version("workspace-memory")
     except PackageNotFoundError:
-        return "1.4.1"
+        return "1.5.0"
 
 
 SERVER_VERSION = _resolve_server_version()
@@ -196,6 +196,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Optional existing memory ID to mark as superseded by this record.",
                 },
+                "expires_at": {
+                    "type": "string",
+                    "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601) surfaced in handoff_pack and doctor.",
+                },
             },
             "required": ["project", "kind", "title", "content"],
         },
@@ -241,6 +245,15 @@ TOOLS: list[dict[str, Any]] = [
                 "id": {"type": "integer", "description": "Memory ID returned by recall or memory_recent."},
                 "title": {"type": "string", "description": "New title; omit to keep unchanged."},
                 "content": {"type": "string", "description": "New content; omit to keep unchanged."},
+                "expires_at": {
+                    "type": "string",
+                    "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601); pass empty string to clear.",
+                },
+                "feedback": {
+                    "type": "string",
+                    "enum": ["helpful", "stale"],
+                    "description": "Optional retrieval feedback rating to boost (helpful) or demote (stale) future ranking.",
+                },
             },
             "required": ["id"],
         },
@@ -355,6 +368,7 @@ TOOLS: list[dict[str, Any]] = [
                                 "description": "Optional relative file paths or globs.",
                             },
                             "supersedes_id": {"type": "integer", "description": "Optional older memory ID to supersede."},
+                            "expires_at": {"type": "string", "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601)."},
                         },
                         "required": ["title", "content"],
                     },

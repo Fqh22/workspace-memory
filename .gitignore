@@ -29,5 +29,9 @@ scripts/.ingest_state.json
 build/
 dist/
 *.egg-info/
+.coverage
+.pytest_cache/
+.ruff_cache/
 dshrag-*/
+wm-*/
 pip-build-tracker-*/

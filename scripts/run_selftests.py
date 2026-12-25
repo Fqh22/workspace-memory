@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +45,7 @@ PYTHON_SCRIPTS = (
     "scripts/selftest_scenarios.py",
     "scripts/selftest_experience.py",
     "scripts/selftest_v141.py",
+    "scripts/selftest_reliability.py",
     "scripts/selftest_mcp.py",
     "scripts/selftest_http.py",
 )
@@ -64,16 +66,22 @@ def main() -> int:
     env["WORKSPACE_MEMORY_EMBED"] = "off"
     env.setdefault("PYTHONIOENCODING", "utf-8")
 
+    tmp_parent = ROOT / "build" / "selftest-tmp"
+    tmp_parent.mkdir(parents=True, exist_ok=True)
     python = sys.executable
-    for script in PYTHON_SCRIPTS:
-        run([python, "-B", script], env)
+    with tempfile.TemporaryDirectory(dir=tmp_parent, prefix="run-") as tmp_dir:
+        env["TEMP"] = tmp_dir
+        env["TMP"] = tmp_dir
+        env["TMPDIR"] = tmp_dir
+        for script in PYTHON_SCRIPTS:
+            run([python, "-B", script], env)
 
-    if args.plugin:
-        node = shutil.which("node")
-        if not node:
-            print("node is required for --plugin", file=sys.stderr)
-            return 1
-        run([node, "scripts/selftest_plugin.mjs"], env)
+        if args.plugin:
+            node = shutil.which("node")
+            if not node:
+                print("node is required for --plugin", file=sys.stderr)
+                return 1
+            run([node, "scripts/selftest_plugin.mjs"], env)
 
     print("\n全部离线自测通过")
     return 0

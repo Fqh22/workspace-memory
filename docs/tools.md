@@ -4,16 +4,16 @@
 
 | 场景 | 工具 | 说明 |
 | --- | --- | --- |
-| 开场接手 / 复核 | `handoff_pack(project?, budget_tokens?, with_meta?, worktree?)` | 返回分层上下文包、Git 新鲜度红绿灯（🟢/🔴/⚪）、活跃打卡与 `expected_revision`；省略 `project` 时可按 `worktree` 自动反推 |
+| 开场接手 / 复核 | `handoff_pack(project?, budget_tokens?, with_meta?, worktree?)` | 返回分层上下文包、Git 新鲜度红绿灯（🟢/🔴/⚪）、7 天内到期/已过期复审提醒、活跃打卡与 `expected_revision`；省略 `project` 时可按 `worktree` 自动反推 |
 | 读取完整交接 | `handoff_get(project?, worktree?)` | 优先读取项目根 `HANDOFF.md`，缺失时回退 SQLite 历史交接 |
 | 查看结构化状态 | `checkpoint_get(project)` | 查看 SQLite 中的结构化字段与待审核草稿 |
-| 发布结构化交接 | `checkpoint_put(project?, expected_revision?, worktree?, actor?, claim_id?, append?, …)` | 更新状态并同步 `HANDOFF.md`；支持 `append=true` 增量去重、非重叠字段三路自动合并、防膨胀裁剪、`synced` 时锚定现场快照并自动释放 `claim_id` |
+| 发布结构化交接 | `checkpoint_put(project?, expected_revision?, worktree?, actor?, claim_id?, append?, pin_decisions?, …)` | 更新状态并同步 `HANDOFF.md`；支持 `append=true` 增量去重、非重叠字段三路自动合并、防膨胀裁剪、`pin_decisions`（支持 `expires_at`）、`synced` 时锚定现场快照并自动释放 `claim_id` |
 | 直接发布正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 直接写入 Markdown 正文并同步看板 |
 | 多 Agent 打卡 | `work_claim` / `work_release` | 声明正在修改的模块与文件（默认 2 小时 TTL），避免双端撞车（不锁源码） |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将本地候选草稿合并入正式状态并发布 |
 | 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?)` | 项目范围内按关键词 + 可选向量（默认 `off`，启用后仅支持 OpenAI 兼容 `/embeddings`）+ 路径绑定精准召回；传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
-| 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?)`、`memory_update`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时在 Git 仓库自动记录 `source_commit`；传 `supersedes_id` 显式替代同类旧决策，恢复历史决策时自动重新激活并刷新 `paths`）；`memory_update` 拒绝修改结构化 `handoff`/`checkpoint`/`baseline` |
-| 运维与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 体检、缓存统计、计划清理与 DSH 会话扫描 |
+| 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?, expires_at?)`、`memory_update(id, title?, content?, expires_at?, feedback?)`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时自动记录 `source_commit`；传 `expires_at` 登记到期复审日；开启异步向量时后台入队不阻塞）；`memory_update` 支持空串清除到期日及记录 `helpful`/`stale` 检索反馈（拒绝修改结构化 `handoff`/`checkpoint`/`baseline`）；`memory_stats` 展示后台向量队列待处理数 |
+| 运维与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 体检（含 v8 唯一性/非活跃向量/快照对齐/到期复审检查）、缓存统计、计划清理（含 `neverUsedOld.items` 与 `staleFeedback`）与 DSH 会话扫描 |
 | 长文档页面层 | `pages_index`、`pages_search` | 长文档目录摘要与段落检索 |
 
 ### 项目归属与路径召回规则
@@ -62,7 +62,16 @@ uvx workspace-memory resume --full               # 完整机器视图与 expecte
 uvx workspace-memory recall --path src/pay.py    # 默认当前项目；加 --all-projects 跨项目检索
 uvx workspace-memory doctor --plain
 uvx workspace-memory status --stats --plain
+
+# v1.5：检索反馈、低频清理与可移植导出/导入包（源码或安装版）
+python src/cli.py feedback --id 123 --rating helpful   # 或 stale
+python src/cli.py cleanup --stale-feedback             # 仅预览；加 --apply 软归档
+python src/cli.py export --project my-project --output my-project.bundle.json
+python src/cli.py import --file my-project.bundle.json --dry-run
+python src/cli.py import --file my-project.bundle.json --write-handoff
 ```
+
+`export` 默认脱敏用户家目录与 `Bearer`/`sk-`/`gh*_`/`AIza` 类凭证（`--no-redact` 保留原文，`--include-superseded` 附带失效记录）；`import` 支持 `--project` 改名导入且天然幂等。
 
 ### 看板版本与发布结果
 

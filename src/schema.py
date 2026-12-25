@@ -26,7 +26,56 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+
+V8_INDEX_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_mem_active_singleton
+  ON memories(project, kind)
+  WHERE status = 'active' AND kind IN ('handoff', 'checkpoint')
+"""
+
+V8_TRIGGER_SQLS = (
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_memories_inactive_del_vec
+    AFTER UPDATE OF status ON memories
+    WHEN NEW.status IN ('superseded', 'archived')
+    BEGIN
+      DELETE FROM vectors WHERE memory_id = OLD.id;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_memories_del_cleanup
+    AFTER DELETE ON memories
+    BEGIN
+      DELETE FROM vectors WHERE memory_id = OLD.id;
+      UPDATE sessions SET memory_id = NULL WHERE memory_id = OLD.id;
+    END
+    """,
+)
+
+
+def _apply_v8_invariants(conn: sqlite3.Connection) -> None:
+    """Deduplicate legacy rows, drop stale/orphan vectors, then install v8 index & triggers."""
+    ts = now_iso()
+    dups = conn.execute(
+        "SELECT project, kind, MAX(id) AS keep_id FROM memories "
+        "WHERE status='active' AND kind IN ('handoff', 'checkpoint') "
+        "GROUP BY project, kind HAVING COUNT(*) > 1"
+    ).fetchall()
+    for row in dups:
+        conn.execute(
+            "UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
+            "WHERE project=? AND kind=? AND status='active' AND id != ?",
+            (int(row[2]), ts, row[0], row[1], int(row[2])),
+        )
+    conn.execute(
+        "DELETE FROM vectors WHERE memory_id NOT IN (SELECT id FROM memories) "
+        "OR memory_id IN (SELECT id FROM memories WHERE status IN ('superseded', 'archived'))"
+    )
+    conn.execute(V8_INDEX_SQL)
+    # Trigger bodies contain internal semicolons; execute each DDL directly (never via _exec_script).
+    for sql in V8_TRIGGER_SQLS:
+        conn.execute(sql)
 
 # 允许的 kind。checkpoint / baseline 是 v5 新增：
 #   baseline   项目基线（技术栈、目录、红线），**几乎不变** —— 缓存前缀靠它
@@ -275,6 +324,9 @@ CREATE TABLE IF NOT EXISTS work_claims (
 );
 CREATE INDEX IF NOT EXISTS idx_claims_project ON work_claims(project, status, expires_at);
 """)
+            if old_version < 8:
+                changed = True
+            _apply_v8_invariants(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             _ensure_meta(conn)
             conn.commit()
@@ -308,6 +360,7 @@ def _create_fresh(conn: sqlite3.Connection) -> None:
     _begin(conn)
     try:
         _exec_script(conn, SCHEMA_SQL)
+        _apply_v8_invariants(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         _ensure_meta(conn)
         conn.commit()
@@ -385,6 +438,7 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
                 (int(r["id"]), _tok(r["title"]), _tok(r["content"])),
             )
 
+        _apply_v8_invariants(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         _ensure_meta(conn)
         conn.commit()

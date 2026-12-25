@@ -149,7 +149,7 @@ def ingest(store, project: str, path: Path, *, kind: str = "changelog",
             added += 1 if created else 0
         if texts:
             try:
-                vecs = getattr(embed_mod, "embed")(texts)
+                vecs = embed_mod.embed(texts)
                 if vecs and len(vecs) == len(ids):
                     for mid, v in zip(ids, vecs):
                         store.add_vector(mid, v, getattr(embed_mod, "MODEL_NAME", ""))

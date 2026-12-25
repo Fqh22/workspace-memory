@@ -64,15 +64,15 @@ def main() -> int:
     check("与 Store 直接检索结果一致", [h.id for h in hits] == [m.id for m in store_hits])
 
     print("\n== 生命周期 ==")
-    repo.save("demo", "handoff", "交接卡 A", "第一版")
-    repo.save("demo", "handoff", "交接卡 B", "第二版")
-    n = repo.supersede("demo", "handoff")
+    repo.save("demo", "note", "笔记 A", "第一版")
+    repo.save("demo", "note", "笔记 B", "第二版")
+    n = repo.supersede("demo", "note")
     check("supersede 作废该 kind 的生效记录", n == 2, str(n))
-    check("作废后 recent 不含 handoff",
-          all(r.kind != "handoff" for r in repo.recent("demo")))
+    check("作废后 recent 不含 note",
+          all(r.kind != "note" for r in repo.recent("demo")))
 
-    keep = repo.save("demo", "handoff", "交接卡 C", "第三版")[0]
-    n2 = repo.supersede("demo", "handoff", keep_id=keep)
+    keep = repo.save("demo", "note", "笔记 C", "第三版")[0]
+    n2 = repo.supersede("demo", "note", keep_id=keep)
     check("keep_id 保护指定记录", n2 == 0, str(n2))
 
     print("\n== 统计 ==")

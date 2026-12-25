@@ -186,6 +186,7 @@ def main() -> int:
     check("cli.py status 支持 --plain 与 JSON 模式供外部 Hook 调用", t_cli_status)
 
     print(f"\n结果: {'全部通过' if failed == 0 else f'{failed} 项失败'}")
+    srv.close_logging()
     return 1 if failed else 0
 
 

@@ -54,7 +54,7 @@ src/pay.py · 1 matching decision(s) · local preview
 
 | | Markdown files | Background model memory | Workspace Memory (defaults) |
 |---|---|---|---|
-| Dependencies | Text editor | Model runtime or API, sometimes a vector index | Python 3.10+ with SQLite, no extra packages |
+| Dependencies | Text editor | Model runtime or API, sometimes a vector index | Python 3.10+ with SQLite and 5 lightweight packages (no external server or vector DB) |
 | Token use | Loaded sections count toward the prompt | Summarization and retrieved context | No background model calls. A bounded handoff and up to 3 deduplicated rules per edit or turn |
 | Privacy | Files follow repository access | Depends on where the model and index run | Local SQLite and `HANDOFF.md`. Returned text follows your client's model settings |
 | Concurrent agents | Manual or Git merge | Depends on the backend | Revision checks and three-way merges for compatible checkpoint edits. Optional work claims leave source files unlocked |

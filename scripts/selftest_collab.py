@@ -43,7 +43,7 @@ def main() -> int:
     print("== Schema v7 迁移与快照/打卡存储 ==")
 
     def t_schema_v7():
-        assert schema_mod.SCHEMA_VERSION == 7, f"期望 SCHEMA_VERSION=7，实际 {schema_mod.SCHEMA_VERSION}"
+        assert schema_mod.SCHEMA_VERSION >= 7, f"期望 SCHEMA_VERSION>=7，实际 {schema_mod.SCHEMA_VERSION}"
         # 模拟一个 v6 库升级到 v7
         v6_db = tmp / "v6_upgrade.db"
         conn = sqlite3.connect(str(v6_db))
@@ -65,7 +65,7 @@ def main() -> int:
         """)
         conn.commit()
         res = schema_mod.ensure(conn, v6_db)
-        assert res["from"] == 6 and res["to"] == 7, res
+        assert res["from"] == 6 and res["to"] == schema_mod.SCHEMA_VERSION, res
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert "handoff_snapshots" in tables and "work_claims" in tables, tables
         conn.close()
@@ -332,6 +332,8 @@ def main() -> int:
 
     print()
     print("结果:", "全部通过" if failed == 0 else f"{failed} 项失败")
+    if "server" in sys.modules:
+        sys.modules["server"].close_logging()
     return 0 if failed == 0 else 1
 
 

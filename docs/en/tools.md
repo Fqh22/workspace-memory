@@ -6,13 +6,13 @@ All 19 tool definitions ship with concise English descriptions and MCP `2025-06-
 
 | Category | Tools | Annotations | Notes |
 | --- | --- | --- | --- |
-| Read handoff & state | `handoff_pack`, `handoff_get`, `checkpoint_get` | `readOnlyHint: true` | `handoff_pack` returns layered context, freshness status, active claims, and `expected_revision` |
-| Write handoff & state | `checkpoint_put`, `handoff_put`, `checkpoint_promote` | `readOnlyHint: false` | Revision-checked publishing with three-way merge for non-overlapping checkpoint fields |
+| Read handoff & state | `handoff_pack`, `handoff_get`, `checkpoint_get` | `readOnlyHint: true` | `handoff_pack` returns layered context, freshness status, 7-day expiring review reminders, active claims, and `expected_revision` |
+| Write handoff & state | `checkpoint_put`, `handoff_put`, `checkpoint_promote` | `readOnlyHint: false` | Revision-checked publishing with three-way merge for non-overlapping checkpoint fields; `pin_decisions` accepts optional `expires_at` |
 | Multi-agent claims | `work_claim`, `work_release` | `readOnlyHint: false` | Declare modules/files being edited (default 120m TTL) without locking source files |
-| Recall & read memory | `recall`, `memory_recent`, `memory_stats` | `readOnlyHint: true` | Local FTS5 + path-scoped recall (+ optional OpenAI-compatible vectors); `ids` supports O(k) batch verification |
-| Save & edit memory | `remember`, `memory_update` | `readOnlyHint: false` | Deduplicates identical writes; `supersedes_id` replaces prior decisions; `memory_update` refuses structured handoff/checkpoint/baseline records |
-| Diagnostics & maintenance | `doctor`, `cache_stats` | `readOnlyHint: true` | Health checks and DSH cache hit statistics |
-| Cleanup & archive | `cleanup`, `archive_sessions` | `readOnlyHint: false` | Dry-run-by-default soft archival and optional DSH session summarization |
+| Recall & read memory | `recall`, `memory_recent`, `memory_stats` | `readOnlyHint: true` | Local FTS5 + path-scoped recall (+ optional OpenAI-compatible vectors & feedback multiplier); `ids` supports O(k) batch verification; `memory_stats` shows pending async embedding queue count |
+| Save & edit memory | `remember`, `memory_update` | `readOnlyHint: false` | Deduplicates identical writes; `supersedes_id` replaces prior decisions; optional `expires_at` review date (`""` clears on update) and `feedback` (`helpful`/`stale`); `memory_update` refuses structured handoff/checkpoint/baseline records |
+| Diagnostics & maintenance | `doctor`, `cache_stats` | `readOnlyHint: true` | Health checks (incl. v8 singletons, stale vectors, snapshot coverage, expiring memories) and DSH cache hit statistics |
+| Cleanup & archive | `cleanup`, `archive_sessions` | `readOnlyHint: false` | Dry-run-by-default soft archival (incl. `neverUsedOld.items` and `staleFeedback`) and optional DSH session summarization |
 | Long-doc page layer | `pages_search`, `pages_index` | `readOnlyHint: true` | Paragraph-level doc search and index summaries |
 
 ### Tool Profiles (`WORKSPACE_MEMORY_TOOL_PROFILE`)
@@ -57,7 +57,16 @@ uvx workspace-memory resume --full
 uvx workspace-memory recall --path src/pay.py
 uvx workspace-memory doctor --plain
 uvx workspace-memory status --stats --plain
+
+# v1.5 feedback, low-frequency review & portable bundles
+python src/cli.py feedback --id 123 --rating helpful   # or stale
+python src/cli.py cleanup --stale-feedback             # dry-run; add --apply to soft-archive
+python src/cli.py export --project my-project --output my-project.bundle.json
+python src/cli.py import --file my-project.bundle.json --dry-run
+python src/cli.py import --file my-project.bundle.json --write-handoff
 ```
+
+`export` redacts home directory paths and `Bearer`/`sk-`/`gh*_`/`AIza` token patterns by default (`--no-redact` disables scrubbing; `--include-superseded` includes superseded items). `import` is idempotent and supports `--project` renaming.
 
 ### Offline Publishing
 

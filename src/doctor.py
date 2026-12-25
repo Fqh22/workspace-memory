@@ -239,6 +239,21 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
             "SELECT COUNT(*) c FROM vectors v LEFT JOIN memories m ON m.id=v.memory_id "
             "WHERE m.id IS NULL"
         ).fetchone()["c"]
+        dup_active = conn.execute(
+            "SELECT project, kind, COUNT(*) c FROM memories "
+            "WHERE status='active' AND kind IN ('handoff', 'checkpoint') "
+            "GROUP BY project, kind HAVING c > 1"
+        ).fetchall()
+        stale_vec = conn.execute(
+            "SELECT COUNT(*) c FROM vectors v "
+            "JOIN memories m ON m.id = v.memory_id "
+            "WHERE m.status IN ('superseded', 'archived')"
+        ).fetchone()["c"]
+        sup_pileup = conn.execute(
+            "SELECT project, COUNT(*) c FROM memories "
+            "WHERE kind='handoff' AND status='superseded' "
+            "GROUP BY project HAVING c > 20"
+        ).fetchall()
 
     checks.append(_check(
         _t("FTS index", "全文索引"), "error" if (missing_fts or stray_fts) else "ok",
@@ -252,6 +267,29 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
         _t(
             f"{stray_vec} vector(s) without matching memory" if stray_vec else "none",
             f"{stray_vec} 条向量没有对应记忆" if stray_vec else "无",
+        ),
+    ))
+    dup_list = ", ".join(f"{r['project']}/{r['kind']}({r['c']})" for r in dup_active)
+    checks.append(_check(
+        _t("Active singletons", "活跃状态唯一性"), "error" if dup_active else "ok",
+        _t(
+            f"duplicate active rows: {dup_list}" if dup_active else "none",
+            f"存在重复活跃记录：{dup_list}" if dup_active else "无重复",
+        ),
+    ))
+    checks.append(_check(
+        _t("Stale vectors", "非活跃向量"), "warn" if stale_vec else "ok",
+        _t(
+            f"{stale_vec} vector(s) on superseded/archived memories" if stale_vec else "none",
+            f"{stale_vec} 条向量挂在已失效/已归档记忆上" if stale_vec else "无",
+        ),
+    ))
+    pileup_list = ", ".join(f"{r['project']}({r['c']})" for r in sup_pileup)
+    checks.append(_check(
+        _t("Superseded handoffs", "失效交接卡堆积"), "warn" if sup_pileup else "ok",
+        _t(
+            f"exceeded 20: {pileup_list}" if sup_pileup else "within limit",
+            f"超过 20 条：{pileup_list}" if sup_pileup else "正常",
         ),
     ))
 
@@ -322,15 +360,66 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
         ),
     ))
 
+    missing_snaps: list[str] = []
+    for p in ov:
+        proj = p["project"]
+        if not p["hasDir"] or proj in projects_mod.RESERVED or proj in archived:
+            continue
+        pdir = projects_mod.project_dir(proj)
+        if pdir is None:
+            continue
+        hp = pdir / "HANDOFF.md"
+        if not hp.is_file() or hp.is_symlink():
+            continue
+        try:
+            txt, rev = projects_mod.read_handoff_md(hp)
+        except OSError:
+            continue
+        lines = (txt or "").splitlines()
+        if (
+            len(lines) >= 2
+            and lines[0].strip() in projects_mod.HANDOFF_MARKERS
+            and lines[1].strip() in projects_mod.CHECKPOINT_MARKERS
+            and store.get_snapshot(proj, rev) is None
+        ):
+            missing_snaps.append(proj)
+    checks.append(_check(
+        _t("Snapshot coverage", "交接快照对齐"), "warn" if missing_snaps else "ok",
+        _t(
+            "missing snapshot for current HANDOFF.md revision: " + ", ".join(missing_snaps)
+            if missing_snaps else "all managed boards snapshotted",
+            "当前托管 HANDOFF.md 版本缺少快照：" + "、".join(missing_snaps)
+            if missing_snaps else "托管看板均有快照",
+        ),
+    ))
+
     st = store.stats()
-    draft_name = _t("Pending drafts", "待确认草稿")
-    if st.get("drafts"):
-        checks.append(_check(draft_name, "warn", _t(
-            f"{st['drafts']} pending (inspect with cleanup or accept with checkpoint_promote)",
-            f"{st['drafts']} 份（用 cleanup 看，或 checkpoint_promote 采纳）",
-        )))
+    checks.append(_check(
+        _t("Pending drafts", "待确认草稿"), "warn" if st.get("drafts") else "ok",
+        _t(
+            f"{st['drafts']} pending (inspect with cleanup or accept with checkpoint_promote)"
+            if st.get("drafts") else "none",
+            f"{st['drafts']} 份（用 cleanup 看，或 checkpoint_promote 采纳）"
+            if st.get("drafts") else "无",
+        ),
+    ))
+
+    expiring = store.expiring_memories(within_days=7)
+    exp_name = _t("Expiring memories", "到期复审提醒")
+    if expiring:
+        top_exp = ", ".join(
+            f"#{it['id']} {it['project']}/{str(it.get('title') or '')[:20]} ({it['expires_at']})"
+            for it in expiring[:5]
+        )
+        checks.append(_check(
+            exp_name, "warn",
+            _t(
+                f"{len(expiring)} due within 7d or expired: {top_exp}",
+                f"{len(expiring)} 条将在 7 天内到期或已过期：{top_exp}",
+            ),
+        ))
     else:
-        checks.append(_check(draft_name, "ok", _t("none", "无")))
+        checks.append(_check(exp_name, "ok", _t("none", "无")))
 
     with store._lock:
         row = conn.execute(

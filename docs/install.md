@@ -107,7 +107,7 @@ uvx workspace-memory doctor --plain
 Cursor、VS Code、Gemini CLI、OpenCode、Windsurf、Cline、Zed、Claude Desktop 等任意支持 Streamable HTTP 或 stdio 的标准 MCP 客户端，均可接入共享同一份 `HANDOFF.md` 与 SQLite 数据库。无原生 Hook 客户端可通过内置 MCP Prompts/Resources 与 [SKILL.md](../skills/workspace-memory-handoff/SKILL.md) 完成交接；一键安装徽章与配置模板见[客户端兼容指南](clients.md)。
 
 ```sh
-# 方式 A：通过 uvx 启动常驻本机 HTTP MCP（纯 Python 标准库，零第三方依赖）
+# 方式 A：通过 uvx 启动常驻本机 HTTP MCP（Starlette + uvicorn Streamable HTTP）
 uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765
 
 # 方式 B：在源码仓库根运行
@@ -135,6 +135,7 @@ python src/server.py --http 127.0.0.1:8765
 | `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | 向量模型名，默认 `text-embedding-3-small` |
 | `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | 可选输出维度；未设置时由服务端模型原生维度决定且不传 `dimensions` |
 | `WORKSPACE_MEMORY_EMBED_API_KEY` / `OPENAI_API_KEY` | OpenAI 兼容接口密钥（专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于全局 `OPENAI_API_KEY`）；本机回环地址（如 Ollama / vLLM）可免 Key |
+| `WORKSPACE_MEMORY_ASYNC_EMBED` / `DSH_RAG_ASYNC_EMBED` | 启用 `EMBED=openai` 时是否走后台异步向量化队列；默认 `1`（不阻塞写入，写向量前二次校验 `status='active'`），设 `0` 回退同步执行 |
 | `WORKSPACE_MEMORY_LANG` / `DSH_RAG_LANG` | 看板、上下文包与新鲜度输出语言：`en`（默认）或 `zh`（兼容旧版 `dsh-rag` 中文看板） |
 | `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（stdio 与 HTTP 均默认，13 工具）、`full`（19 工具，含 DSH 工具） |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | 可选 HTTP Bearer 令牌；未设置时依赖本机回环与跨站校验 |

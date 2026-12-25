@@ -191,7 +191,7 @@ def _edit(raw, rel, client, owned, remove, root):
             del section[NAME]
             if not section and owned.get("container"):
                 del config["mcpServers"]
-        elif NAME in section and (section[NAME] == target_entry if not is_hooks else section[NAME] == target_entry):
+        elif NAME in section and section[NAME] == target_entry:
             return raw
         else:
             section[NAME] = target_entry

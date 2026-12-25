@@ -529,7 +529,100 @@ def main() -> int:
 
     check("跨连接 _vec_cache 失效、cleanup/restore FTS 对称及 project merge 去重", t_vec_cache_fts_and_project_merge)
 
+    # 13. 大批量 FTS5 裁剪 + temp_store=MEMORY + put_handoff 回滚不产生双 active
+    def t_bulk_fts_prune_and_rollback():
+        db_file = tmp / "data" / "bulk_fts.db"
+        s = Store(db_file)
+        with closing(s._conn):
+            ts_val = s._conn.execute("PRAGMA temp_store").fetchone()[0]
+            assert ts_val == 2, f"expected PRAGMA temp_store=MEMORY(2), got {ts_val}"
+            # 写入 35 条 ~3000 字中英混合的 superseded handoff
+            for i in range(35):
+                body = f"交接卡版本 #{i} " + ("项目决策与验证记录 abcdef1234567890 " * 110)
+                s.remember(
+                    "bulk-p", "handoff", "项目交接卡", body,
+                    status="superseded", source=f"seed#{i}",
+                )
+            mid_first = s.put_handoff("bulk-p", "当前有效交接卡内容 " + ("status ok " * 20), _write_file=False)
+            assert mid_first > 0
+            active_cnt = s._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE project='bulk-p' AND kind='handoff' AND status='active'"
+            ).fetchone()[0]
+            sup_cnt = s._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE project='bulk-p' AND kind='handoff' AND status='superseded'"
+            ).fetchone()[0]
+            assert active_cnt == 1 and sup_cnt == 15, (active_cnt, sup_cnt)
+            rep = doctor_mod.run(s, session_probe=0)
+            fts_chk = next(c for c in rep["checks"] if "FTS" in c["name"] or "全文" in c["name"])
+            assert fts_chk["level"] == "ok", fts_chk
+
+            # _prune_superseded_handoffs 抛异常时：异常透传、无残留事务、仍只有 1 条 active handoff
+            with patch.object(s, "_prune_superseded_handoffs", side_effect=RuntimeError("boom")):
+                raised = False
+                try:
+                    s.put_handoff("bulk-p", "新的交接卡内容触发裁剪异常", _write_file=False)
+                except RuntimeError as exc:
+                    raised = "boom" in str(exc)
+                assert raised, "expected RuntimeError('boom')"
+            assert not s._conn.in_transaction, "connection left in open transaction after rollback"
+            active_after = s._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE project='bulk-p' AND kind='handoff' AND status='active'"
+            ).fetchone()[0]
+            assert active_after == 1, f"expected 1 active handoff, got {active_after}"
+
+    check("大批量 FTS5 裁剪、temp_store=MEMORY 与 put_handoff 回滚防护", t_bulk_fts_prune_and_rollback)
+
+    # 14. HTTP /mcp/.well-known/* 静默过滤与空闲 keep-alive 超时静音
+    def t_http_quiet_probe_and_idle_timeout():
+        assert transport_http._is_quiet_probe('"GET /mcp/.well-known/oauth-protected-resource HTTP/1.1" 404 -') is True
+        assert transport_http._is_quiet_probe('"GET /mcp/.well-known/openid-configuration HTTP/1.1" 404 -') is True
+
+        srv_box: list[transport_http.LocalThreadingHTTPServer] = []
+        logs: list[str] = []
+
+        class CaptureServer(transport_http.LocalThreadingHTTPServer):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                srv_box.append(self)
+
+        with patch.object(transport_http, "CONN_TIMEOUT_SEC", 0.15):
+            th = threading.Thread(
+                target=transport_http.serve_http,
+                kwargs={
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "dispatch_fn": lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
+                    "health_fn": lambda: {"ok": True},
+                    "log_fn": logs.append,
+                    "server_class": CaptureServer,
+                },
+                daemon=True,
+            )
+            th.start()
+            for _ in range(50):
+                if srv_box:
+                    break
+                time.sleep(0.02)
+            httpd = srv_box[0]
+            port = httpd.server_address[1]
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("GET", "/healthz")
+                r = c.getresponse()
+                r.read()
+                assert r.status == 200, r.status
+                time.sleep(0.35)
+                c.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                th.join(timeout=2)
+        assert not any("Request timed out" in line for line in logs), f"unexpected idle timeout logs: {logs}"
+
+    check("HTTP /mcp/.well-known/* 探测过滤与空闲 keep-alive 超时静音", t_http_quiet_probe_and_idle_timeout)
+
     print(f"\n结果: {'全部通过' if failed == 0 else f'{failed} 项失败'}")
+    srv.close_logging()
     return 1 if failed else 0
 
 

@@ -31,6 +31,7 @@ def offline_vectors(texts):
 
 
 def main() -> int:
+    embed.BACKEND = "openai"
     embed.embed = offline_vectors
     failed = 0
 
@@ -62,6 +63,7 @@ def main() -> int:
     def t1():
         ok, msg = s.update_memory(mid, title="新标题", content="改成了协程和事件循环的内容。")
         assert ok, f"更新失败: {msg}"
+        assert s.flush_embed_queue(timeout=5.0), "后台向量队列超时未完成"
 
     check("update_memory 返回成功", t1)
 
@@ -159,7 +161,7 @@ def main() -> int:
 
     print()
     print("结果:", "全部通过" if failed == 0 else f"{failed} 项失败")
-    s._conn.close()
+    s.close()
     return 0 if failed == 0 else 1
 
 
