@@ -18,7 +18,9 @@ Use `workspace-memory` strictly for **active cross-client handoff state** and **
 ## While Working
 - Optionally call `work_claim(project, actor, focus, files, worktree)` before editing shared modules so concurrent agents avoid collisions.
 - Record a path-bound decision only for non-obvious constraints or gotchas that another agent would otherwise re-hit:
-  `remember(project, kind="decision"|"pitfall", title, content, paths=["src/foo.py"], supersedes_id?)`
+  `remember(project, kind="decision"|"pitfall", title, content, paths=["src/foo.py"], supersedes_id?, expires_at?)`
+- Optionally set `expires_at` (`YYYY-MM-DD` or ISO-8601) on time-sensitive decisions (or inside `checkpoint_put.pin_decisions`) so `handoff_pack` and `doctor` surface review reminders before they drift.
+- Use `memory_update(id, feedback="helpful"|"stale")` to boost useful hits or demote outdated memories during recall and cleanup review.
 - When a new decision replaces an older one, pass `supersedes_id` so obsolete guidance stops surfacing.
 - To rebind paths on an identical existing record, pass the full replacement `paths` list with `replace_paths=true`.
 

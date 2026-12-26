@@ -4,7 +4,7 @@ Thank you for contributing to Workspace Memory!
 
 ## Requirements
 
-- Git and Python 3.10+ (core runtime and tests use only the Python standard library)
+- Git and Python 3.10+ (5 lightweight runtime deps: `filelock`, `httpx`, `loguru`, `starlette`, `uvicorn`; optional `numpy`, `zstandard`; dev `pytest`, `pytest-cov`, `hypothesis`, `ruff`)
 - Optional: Node.js 18+ for the DSH panel static test (`scripts/selftest_plugin.mjs`)
 - Optional: `uv` for building and verifying offline wheels
 
@@ -13,6 +13,11 @@ Thank you for contributing to Workspace Memory!
 All self-tests run in isolated temporary directories and keep embeddings set to `off`:
 
 ```sh
+# Static lint, stateful/concurrency pytest suite, and read-only prod DB rehearsal
+ruff check src
+python -B -m pytest tests/ -v
+python -B scripts/rehearse_prod_db.py
+
 # Full offline CI matrix (imports, defaults, storage, hooks, MCP, HTTP, mainstream checks, plugin)
 python -B scripts/run_selftests.py --plugin
 
@@ -28,7 +33,7 @@ On Windows consoles, set `PYTHONIOENCODING=utf-8`.
 
 ## Architecture Rules
 
-1. **Zero required runtime dependencies** for core storage, MCP (stdio/HTTP), hooks, and CLI.
+1. **Lightweight runtime dependencies** (`filelock`, `httpx`, `loguru`, `starlette`, `uvicorn`); no heavyweight external servers or vector databases.
 2. **Import boundaries** enforced by `scripts/check_imports.py`: no circular imports; core modules (`envcfg`, `paths`, `schema`, `card`, `engine`, `mcp_schemas`, `transport_http`, `store_collab`, `merge`) may only import `envcfg`.
 3. **Python 3.10 compatibility**: keep the fallback TOML parser in `src/wm_antigravity.py` tested.
 4. **Test isolation**: always isolate `HOME`, `USERPROFILE`, `CODEX_HOME`, `WORKSPACE_MEMORY_*`, and `DSH_RAG_*`, and explicitly close SQLite connections on Windows.

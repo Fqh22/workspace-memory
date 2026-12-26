@@ -1,5 +1,5 @@
 name: Feature Request
-description: Propose an improvement that fits Workspace Memory's local-first, zero-dependency scope.
+description: Propose an improvement that fits Workspace Memory's local-first, lightweight scope.
 title: "[feat]: "
 labels: ["enhancement"]
 body:
@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposed approach
-      description: Remember our non-goals in docs/en/roadmap.md (zero mandatory runtime dependencies, no background LLM rewriting, fail-open hooks).
+      description: Remember our non-goals in docs/en/roadmap.md (lightweight runtime dependencies, no external servers or vector DBs, no background LLM rewriting, fail-open hooks).
     validations:
       required: true
   - type: textarea

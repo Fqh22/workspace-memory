@@ -5,7 +5,7 @@ Workspace Memory focuses on one core loop: **switch agents and continue the next
 ## Scope & Guardrails
 
 - **Stays out of the way**: Static repo conventions belong in `AGENTS.md` / `CLAUDE.md`; user preferences belong in client memory; full session transcripts belong in client search.
-- **Non-goals**: No background model rewriting of memory, no mandatory third-party runtime dependencies, no hidden Git branches/worktrees, no cloud sync, and no claiming "hook returned text" equals "model adopted it".
+- **Non-goals**: No background model rewriting of memory, no heavyweight external servers or vector databases (keep runtime dependencies lightweight), no hidden Git branches/worktrees, no cloud sync, and no claiming "hook returned text" equals "model adopted it".
 - **Vector defaults**: Retrieval stays local (`WORKSPACE_MEMORY_EMBED=off`) by default. Optional semantic recall supports only OpenAI-compatible `/embeddings` (`WORKSPACE_MEMORY_EMBED=openai`).
 
 ## Delivered in v1.4.0
@@ -17,6 +17,13 @@ Workspace Memory focuses on one core loop: **switch agents and continue the next
 - Standard MCP Prompts (`resume`, `handoff`, `remember-rule`), MCP Resources (`workspace-memory://projects/{project}/handoff|pack|decisions`), and `agentskills.io` skill (`skills/workspace-memory-handoff/SKILL.md`).
 - Streamable HTTP `2025-06-18` headers/session/SSE support, official MCP Registry manifest (`server.json`), dynamic `CHANGELOG.md` release notes in `release.yml`, and GitHub community templates/Dependabot.
 - Complete English documentation under `docs/en/`, `SECURITY.md`, `CONTRIBUTING.md`, and `CHANGELOG.md`.
+
+## Delivered in v1.4.1 & v1.5.0
+
+- **Schema v8 engine invariants**: partial unique index `uniq_mem_active_singleton`, cleanup triggers (`trg_memories_inactive_del_vec`, `trg_memories_del_cleanup`), `PRAGMA temp_store=MEMORY`, `PRAGMA foreign_keys=ON`, per-row FTS5 deletion, chunked SQL batches, and cross-platform transient `PermissionError` retries.
+- **Lightweight runtime stack**: `filelock`, `httpx`, `loguru` (split rotating `mcp.log` + `WARNING+` `errors.log`), and `Starlette + uvicorn` ASGI Streamable HTTP (keeping `LocalThreadingHTTPServer` fallback).
+- **v1.5.0 features**: background async embedding queue (`WORKSPACE_MEMORY_ASYNC_EMBED=1`), `expires_at` / `review_by` review reminders (surfaced in `handoff_pack` and `doctor`), retrieval feedback loop (`helpful`/`stale` reranking and `cleanup --stale-feedback`), `neverUsedOld.items` low-frequency review list, and portable redacted project bundles (`src/bundle.py`, `cli.py export/import`).
+- **Verification**: added `ruff`, `pytest`, `hypothesis` stateful fuzzing, 4-process stress, 8-thread `uvicorn` concurrency, fault-injection, and read-only production DB rehearsal (`scripts/rehearse_prod_db.py`).
 
 ## Next Verification Goals
 
