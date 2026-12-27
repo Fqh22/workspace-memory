@@ -15,8 +15,8 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
         epilog=(
             "More commands (use COMMAND --help for options)\n"
             "  Inspect      state  projects  overview  recent  get  schema  sessions\n"
-            "  Handoffs     handoff  handoff_put  pack  checkpoint  draft  relay\n"
-            "  Maintenance  update  prune  cleanup  restore  cache  hook  ingest\n\n"
+            "  Handoffs     handoff  handoff_put  pack  checkpoint  draft  relay  sync-from-file  snapshot\n"
+            "  Maintenance  update  prune  cleanup  restore  backup  backup-restore  decisions  reopen  cache  hook  ingest\n\n"
             "Run workspace-memory without arguments to serve MCP on stdio.\n"
             "Use uvx workspace-memory --lite for a five-tool stdio server."
         ),
@@ -128,6 +128,7 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_cl.add_argument("--apply", action="store_true", help="Apply soft-archival (default is dry-run plan)")
     p_cl.add_argument("--purge", action="store_true", help="Hard-delete expired archived rows (irreversible)")
     p_cl.add_argument("--session-days", type=int, default=None)
+    p_cl.add_argument("--changelog-days", type=int, default=None)
     p_cl.add_argument("--hard-days", type=int, default=None)
     p_cl.add_argument("--keep-handoffs", type=int, default=None)
     p_cl.add_argument("--keep-superseded", type=int, default=None)
@@ -135,6 +136,8 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_cl.add_argument("--purge-days", type=int, default=None)
     p_cl.add_argument("--stale-paths", action="store_true", help="Include decisions whose bound paths no longer exist")
     p_cl.add_argument("--stale-feedback", action="store_true", help="Include memories with net negative feedback (stale > helpful)")
+    p_cl.add_argument("--include-expired", action="store_true", help="Include memories expired >30 days ago")
+    p_cl.add_argument("--include-test-noise", action="store_true", help="Include self-test residue left active in memory")
 
     p_fb = sub.add_parser("feedback", help="Record retrieval quality feedback for a memory")
     p_fb.add_argument("--id", type=int, required=True)
@@ -156,7 +159,37 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
 
     p_bak = sub.add_parser("backup", help="Create a verified local backup of memory.db and project metadata")
     p_bak.add_argument("--output-dir", type=Path, default=None, help="Backup snapshots directory")
+    p_bak.add_argument("--mirror-dir", type=Path, default=None, help="Optional off-repo private mirror directory")
     p_bak.add_argument("--keep", type=int, default=14, help="Number of snapshots to retain (default 14)")
+
+    p_brs = sub.add_parser("backup-restore", help="Verify or restore a backup snapshot (dry-run by default)")
+    p_brs.add_argument("--snapshot", type=Path, required=True, help="Backup snapshot directory containing manifest.json")
+    p_brs.add_argument("--verify-only", action="store_true", help="Verify checksums and SQLite quick_check only")
+    p_brs.add_argument("--dry-run", action="store_true", help="Preview restore verification without modifying DB")
+    p_brs.add_argument("--apply", action="store_true", help="Save a pre-restore backup and restore the snapshot")
+
+    p_sff = sub.add_parser("sync-from-file", help="Reconcile SQLite state and snapshot from disk HANDOFF.md")
+    p_sff.add_argument("--project", default="")
+    p_sff.add_argument("--worktree", default="")
+    p_sff.add_argument("--force", action="store_true", help="Sync recognized fields even if unknown headings exist")
+
+    p_snap = sub.add_parser("snapshot", help="Capture a freshness snapshot for the current HANDOFF.md")
+    p_snap.add_argument("--project", default="")
+    p_snap.add_argument("--worktree", default="")
+    p_snap.add_argument("--clear-unpublished", action="store_true", help="Supersede stale DB checkpoint for manual boards")
+
+    p_dec = sub.add_parser("decisions", help="Show decision/pitfall evolution ledger and revisit conditions")
+    p_dec.add_argument("--project", default="")
+    p_dec.add_argument("--active-only", action="store_true")
+    p_dec.add_argument("--only-revisit", action="store_true")
+    p_dec.add_argument("--limit", type=int, default=50)
+    p_dec.add_argument("--plain", action="store_true")
+
+    p_reo = sub.add_parser("reopen", help="Assemble a reopen brief for resuming a paused project")
+    p_reo.add_argument("--project", default="")
+    p_reo.add_argument("--worktree", default="")
+    p_reo.add_argument("--budget", type=int, default=1500)
+    p_reo.add_argument("--plain", action="store_true")
 
     p_rs = sub.add_parser("restore")
     p_rs.add_argument("--id", type=int, required=True)

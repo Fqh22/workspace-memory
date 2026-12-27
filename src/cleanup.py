@@ -31,6 +31,7 @@ def _t(en: str, zh: str) -> str:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "session_days": 30,     # 项目已有 checkpoint 时，session 摘要的保留天数
+    "changelog_days": 60,   # 零命中 changelog 超过该天数纳入清理候选（超过 hard_days 无论命中都归档）
     "hard_days": 90,        # 不管有没有 checkpoint，超过这个天数都归档
     "keep_handoffs": 3,     # 每个项目保留最近几张失效交接卡
     "keep_superseded": 5,   # 每个项目保留最近几条失效 checkpoint
@@ -40,6 +41,7 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 # 这些 kind 是"支撑当前状态"的，不参与时效清理
 PROTECTED_KINDS = ("handoff", "checkpoint", "baseline")
+_TEST_NOISE_PREFIXES = ("【自检】", "[self-test]", "[selftest]")
 
 
 def _age_days(iso: str | None) -> float | None:
@@ -103,6 +105,17 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
             add(r, "session-stale", _t(
                 f"{age:.0f} day(s) old, project already has an active checkpoint",
                 f"{age:.0f} 天前，且项目已有 checkpoint",
+            ))
+
+    # 1b) changelog 日志：超 hard_days 或超 changelog_days 且零命中 → changelog-old
+    for r in repo.scan(kinds=["changelog"], status="active"):
+        age = _age_days(r.created_at) or 0
+        if age >= policy["hard_days"]:
+            add(r, "changelog-old", _t(f"changelog older than {age:.0f} day(s)", f"{age:.0f} 天前的变更流水"))
+        elif age >= policy["changelog_days"] and int(r.use_count or 0) == 0:
+            add(r, "changelog-old", _t(
+                f"unused changelog older than {age:.0f} day(s)",
+                f"{age:.0f} 天前且从未命中的变更流水",
             ))
 
     # 2) 失效交接卡：每项目只留最近 N 张
@@ -235,6 +248,46 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
                     f"绑定路径已不存在：{', '.join(concrete[:3])}",
                 ))
 
+    # 6b) 过期未复审 & 自检残留噪点（默认只提醒，传 include_expired/include_test_noise 纳入归档候选）
+    expired_review: list[dict[str, Any]] = []
+    test_noise: list[dict[str, Any]] = []
+    include_expired = bool(overrides.get("include_expired"))
+    include_test_noise = bool(overrides.get("include_test_noise"))
+    today_date = datetime.now().astimezone().date()
+    for r in repo.scan(status="active"):
+        if r.kind in PROTECTED_KINDS:
+            continue
+        title_s = str(r.title or "").strip()
+        if title_s.lower().startswith(_TEST_NOISE_PREFIXES):
+            test_noise.append({"id": int(r.id), "project": r.namespace, "kind": r.kind, "title": title_s})
+            if include_test_noise:
+                add(r, "test-noise", _t(
+                    "self-test residue left active in memory",
+                    "残留在生效记忆中的自检测试条目",
+                ))
+        meta = getattr(r, "meta", None) or {}
+        raw_exp = (meta.get("expires_at") or meta.get("review_by")) if isinstance(meta, dict) else None
+        if isinstance(raw_exp, str) and raw_exp.strip():
+            try:
+                exp_date = datetime.strptime(raw_exp.strip()[:10], "%Y-%m-%d").date()
+                overdue = (today_date - exp_date).days
+                if overdue > 30:
+                    expired_review.append({
+                        "id": int(r.id),
+                        "project": r.namespace,
+                        "kind": r.kind,
+                        "title": title_s,
+                        "expiresAt": raw_exp.strip()[:10],
+                        "overdueDays": overdue,
+                    })
+                    if include_expired:
+                        add(r, "expired-review", _t(
+                            f"expired {overdue} day(s) ago ({raw_exp.strip()[:10]}) without review",
+                            f"已过期 {overdue} 天未复审（{raw_exp.strip()[:10]}）",
+                        ))
+            except ValueError:
+                pass
+
     # 去重（同一条可能同时命中多条规则，保留第一条）
     uniq: dict[int, dict[str, Any]] = {}
     for c in candidates:
@@ -276,6 +329,22 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
             "note": _t(
                 "Decisions/pitfalls whose concrete bound paths no longer exist (pass --stale-paths to include them as archive candidates)",
                 "绑定具体路径已全部不存在的决策/踩坑（传 --stale-paths 可纳入归档候选）",
+            ),
+        },
+        "expiredReview": {
+            "count": len(expired_review),
+            "items": expired_review[:20],
+            "note": _t(
+                "Active memories expired >30 days ago (pass --include-expired to include as archive candidates)",
+                "已过期超过 30 天未复审的生效记忆（传 --include-expired 可纳入归档候选）",
+            ),
+        },
+        "testNoise": {
+            "count": len(test_noise),
+            "items": test_noise[:20],
+            "note": _t(
+                "Self-test residue active in memory (pass --include-test-noise to include as archive candidates)",
+                "残留在生效记忆中的自检测试条目（传 --include-test-noise 可纳入归档候选）",
             ),
         },
     }
@@ -445,5 +514,19 @@ def format_plan(result: dict[str, Any]) -> str:
         lines.append(
             f"提醒：{sp['note']} —— {sp['count']} 条"
             if zh else f"Notice: {sp['note']} — {sp['count']} item(s)"
+        )
+    er = result.get("expiredReview") or {}
+    if er.get("count"):
+        lines.append("")
+        lines.append(
+            f"提醒：{er['note']} —— {er['count']} 条"
+            if zh else f"Notice: {er['note']} — {er['count']} item(s)"
+        )
+    tn = result.get("testNoise") or {}
+    if tn.get("count"):
+        lines.append("")
+        lines.append(
+            f"提醒：{tn['note']} —— {tn['count']} 条"
+            if zh else f"Notice: {tn['note']} — {tn['count']} item(s)"
         )
     return "\n".join(lines)

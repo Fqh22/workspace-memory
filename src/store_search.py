@@ -27,9 +27,10 @@ _SEG = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
 
 # 日志型记忆：又长、又什么都沾一点，RRF 下容易挤掉精炼的决策/事实。
 # 值 = (权重, 单次最多占几条)。见 SearchMixin._rerank。
-LOG_KINDS = {"changelog": (0.78, 2), "session": (0.88, 2)}
+LOG_KINDS = {"changelog": (0.55, 1), "session": (0.75, 2)}
 DERIVED_HANDOFF_EXCLUDE_SQL = "NOT (m.kind = 'handoff' AND m.source LIKE 'checkpoint#%')"
 WORKSPACE_NAMES = ("工作区", "workspace")
+_NOISE_DECAY_KINDS = frozenset({"changelog", "session"})
 
 
 def tokenize_zh(text: str) -> str:
@@ -94,7 +95,7 @@ def path_score(patterns: list[str], target_path: str) -> float:
         if any(ch in pat for ch in "*?["):
             if _glob_matches(pat, target):
                 best = max(best, 0.7 + specificity)
-        elif target.startswith(pat + "/") or pat.startswith(target + "/"):
+        elif target.startswith(pat + "/"):
             best = max(best, 0.5 + specificity)
     return best
 
@@ -379,12 +380,33 @@ class SearchMixin:
         return out
 
     def _rerank(self, items: list[Any], limit: int, diversify: bool = True) -> list[Any]:
-        """对 RRF 结果重排：给日志型记忆降权、应用 retrieval feedback 因子，并限制日志占比。"""
+        """对 RRF 结果重排：给日志型/过期/超龄零命中噪声降权，应用 retrieval feedback 因子，并限制日志占比。"""
+        from datetime import datetime as _dt
+
+        today = _dt.now().astimezone().date()
+        now = _dt.now().astimezone()
         for m in items:
             rule = LOG_KINDS.get(m.kind)
             if rule:
                 m.score *= rule[0]
-            fb = m.meta.get("feedback") if isinstance(getattr(m, "meta", None), dict) else None
+            meta = getattr(m, "meta", None) if isinstance(getattr(m, "meta", None), dict) else {}
+            exp_raw = meta.get("expires_at") or meta.get("review_by")
+            if meta.get("priority") != "guardrail" and isinstance(exp_raw, str) and exp_raw.strip():
+                try:
+                    if _dt.strptime(exp_raw.strip()[:10], "%Y-%m-%d").date() < today:
+                        m.score *= 0.60
+                except ValueError:
+                    pass
+            if m.kind in _NOISE_DECAY_KINDS and int(getattr(m, "use_count", 0) or 0) == 0:
+                created_raw = getattr(m, "created_at", None)
+                if isinstance(created_raw, str) and created_raw.strip():
+                    try:
+                        age_days = (now - _dt.fromisoformat(created_raw)).total_seconds() / 86400
+                        if age_days > 90:
+                            m.score *= 0.80
+                    except ValueError:
+                        pass
+            fb = meta.get("feedback")
             if isinstance(fb, dict):
                 net = int(fb.get("helpful") or 0) - int(fb.get("stale") or 0)
                 if net > 0:

@@ -121,6 +121,7 @@ def make_handlers(
             kinds=args.get("kinds") or None,
             include_superseded=bool(args.get("include_superseded")),
             path=target_path,
+            record_usage=args.get("record_usage") is not False,
             include_workspace=bool(args.get("include_workspace")),
             workspace_path=(args.get("workspace_path") or "").strip() or None,
         )

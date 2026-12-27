@@ -323,12 +323,20 @@ def remote(url, root, project, name, targets):
         try:
             text = _call(
                 url, "recall", project=project, path=path, query="", limit=3,
-                include_workspace=True, workspace_path=ws_rel(path),
+                include_workspace=True, workspace_path=ws_rel(path), record_usage=False,
             )
         except ValueError as exc:
             if "rejected" not in str(exc):
                 raise
-            text = _call(url, "recall", project=project, path=path, query="", limit=3)
+            try:
+                text = _call(
+                    url, "recall", project=project, path=path, query="", limit=3,
+                    include_workspace=True, workspace_path=ws_rel(path),
+                )
+            except ValueError as exc2:
+                if "rejected" not in str(exc2):
+                    raise
+                text = _call(url, "recall", project=project, path=path, query="", limit=3)
         # The HTTP service returns Markdown, not structured memory objects.
         matches = re.split(r"(?m)^### \[", text)[1:]
         for m in matches:

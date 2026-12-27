@@ -146,6 +146,7 @@ def make_handoff_handlers(
         if not project or not content:
             return err(_t("Both project and content are required.", "project 与 content 都不能为空"))
         publication: dict[str, str] = {}
+        snap_warning = ""
         with store.handoff_update(project, args.get("expected_revision")) as (revision, _):
             mid = store.put_handoff(
                 project, content, args.get("session_id"), expected_revision=revision, publication=publication,
@@ -158,7 +159,8 @@ def make_handoff_handlers(
                         actor=str(args.get("actor") or ""),
                         include_checkpoint_meta=False,
                     )
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    snap_warning = str(exc)
                     log_fn("handoff_put snapshot capture failed:\n" + traceback.format_exc())
         if mid and publication.get("status") in ("synced", "manual"):
             try:
@@ -169,13 +171,20 @@ def make_handoff_handlers(
                     store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
             except Exception:  # noqa: BLE001
                 pass
-        return publish_result(
+        res = publish_result(
             _t(
                 f"Updated handoff record for project '{project}' (id={mid}).",
                 f"项目「{project}」交接记录已更新并入库（id={mid}）。",
             ),
             publication,
         )
+        if snap_warning:
+            res["structuredContent"]["snapshot_warning"] = snap_warning
+            res["content"][0]["text"] += _t(
+                f"\nWarning: freshness snapshot failed: {snap_warning}",
+                f"\n警告：现场快照采集失败：{snap_warning}",
+            )
+        return res
 
     def tool_handoff_pack(args: dict[str, Any]) -> dict[str, Any]:
         store = get_store()
@@ -312,6 +321,7 @@ def make_handoff_handlers(
         publication: dict[str, str] = {}
         trim_report: list[str] = []
         auto_merged_fields: list[str] = []
+        snap_warning = ""
         realign = bool(args.get("realign"))
         try:
             with store.handoff_update(project, args.get("expected_revision")) as (revision, file_only):
@@ -328,7 +338,8 @@ def make_handoff_handlers(
                             actor=str(args.get("actor") or ""),
                             include_checkpoint_meta=True,
                         )
-                    except Exception:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001
+                        snap_warning = str(exc)
                         log_fn("checkpoint_put snapshot capture failed:\n" + traceback.format_exc())
         except projects_mod.HandoffConflict as exc:
             if exc.code == "disk_drifted":
@@ -449,6 +460,12 @@ def make_handoff_handlers(
             res["structuredContent"]["merged_fields"] = auto_merged_fields
         if pinned_ids:
             res["structuredContent"]["pinned_decisions"] = pinned_ids
+        if snap_warning:
+            res["structuredContent"]["snapshot_warning"] = snap_warning
+            res["content"][0]["text"] += _t(
+                f"\nWarning: freshness snapshot failed: {snap_warning}",
+                f"\n警告：现场快照采集失败：{snap_warning}",
+            )
         return res
 
     def tool_checkpoint_get(args: dict[str, Any]) -> dict[str, Any]:

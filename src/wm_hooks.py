@@ -127,7 +127,7 @@ def _count(db, project, client, name, sent, skipped=0):
     )
 
 
-def _record(project, client, name, session, hits, reset=False, defer_seen=False, pending_ids=None):
+def _record(project, client, name, session, hits, reset=False, defer_seen=False, pending_ids=None, context_sent=0):
     """Serialize decisions across hook processes. Keep no paths, prompts or raw IDs."""
     _state().parent.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
@@ -149,23 +149,22 @@ def _record(project, client, name, session, hits, reset=False, defer_seen=False,
             if not session:
                 unique.append((path, m))
             elif defer_seen:
-                already_seen = db.execute(
-                    "SELECT 1 FROM seen WHERE session=? AND decision=?", (token, fingerprint)
-                ).fetchone()
+                already_seen = db.execute("SELECT 1 FROM seen WHERE session=? AND decision=?", (token, fingerprint)).fetchone()
                 if not already_seen and (mid is None or mid not in pending_set):
                     unique.append((path, m))
-            elif db.execute(
-                "INSERT OR IGNORE INTO seen VALUES (?,?,?)", (token, fingerprint, now)
-            ).rowcount:
+            elif db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (token, fingerprint, now)).rowcount:
                 unique.append((path, m))
-        _count(db, project, client, name, 0 if defer_seen else len(unique), len(hits) - len(unique))
+        sent_n = int(context_sent) if name == "SessionStart" else (0 if defer_seen else len(unique))
+        _count(db, project, client, name, sent_n, len(hits) - len(unique))
         return unique
 
 
 def summary(row):
     last = datetime.fromtimestamp(row["last_seen"]).astimezone().isoformat(timespec="seconds")
     detail = f"{row['event']}: {row['calls']} calls, last {last}"
-    if row["event"] == "PreToolUse":
+    if row["event"] == "SessionStart" and row["sent"]:
+        detail += f", {row['sent']} context returned"
+    elif row["event"] == "PreToolUse":
         if row["client"] != "antigravity":
             detail += f", {row['sent']} reminders returned"
         detail += f", {row['skipped']} duplicates suppressed"
@@ -649,23 +648,23 @@ def hook_output(event, client="claude"):
         queue_key = _store_key(route) if defer_seen and hits else ""
         pending_ids = _peek_pending(project, client, session, queue_key) if queue_key else None
         hits = _record(
-            project,
-            client,
-            name,
-            session,
-            hits,
+            project, client, name, session, hits,
             reset=name == "SessionStart" and event.get("source") in ("compact", "clear"),
-            defer_seen=defer_seen,
-            pending_ids=pending_ids,
+            defer_seen=defer_seen, pending_ids=pending_ids,
+            context_sent=int(bool(text)) if name == "SessionStart" else 0,
         )
     except sqlite3.Error:
         pass  # Diagnostics must never suppress useful context.
-    if name == "PreToolUse" and route == "stdio" and hits and not defer_seen:
-        delivered_ids = [m.id for _, m in hits if not isinstance(m, str) and getattr(m, "id", None)]
-        if delivered_ids:
+    if name == "PreToolUse" and hits and not defer_seen:
+        delivered_ids = [
+            int(i) for i in (ag.extract_id(m) if isinstance(m, str) else getattr(m, "id", None) for _, m in hits) if i
+        ]
+        remote_sid = "" if route == "stdio" or not delivered_ids else (ag.remote_store_id(route) or "")
+        if delivered_ids and (route == "stdio" or remote_sid):
             store = Store()
             with closing(store._conn):
-                store._touch_usage(delivered_ids)
+                if route == "stdio" or store.store_id() == remote_sid:
+                    store._touch_usage(delivered_ids)
     if name == "SessionStart" and event.get("source") in ("compact", "clear") and client == "antigravity":
         try:
             _ack_pending(project, client, session, _store_key(route))

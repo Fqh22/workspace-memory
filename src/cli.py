@@ -232,14 +232,16 @@ def main() -> int:
 
     elif args.cmd == "handoff_put":
         publication: dict[str, str] = {}
+        snap_warning = ""
         try:
             with s.handoff_update(args.project, args.expected_revision) as (revision, _):
                 mid = s.put_handoff(args.project, args.content, expected_revision=revision, publication=publication)
                 if publication.get("status") == "synced":
                     try:
                         s.save_publish_snapshot(args.project, include_checkpoint_meta=False)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        snap_warning = str(exc)
+                        print(f"[workspace-memory] warning: snapshot capture failed: {exc}", file=sys.stderr)
         except projects_mod.HandoffConflict as exc:
             emit({"ok": False, "error": str(exc), "publication": {"status": "conflict"}})
             return 1
@@ -249,6 +251,8 @@ def main() -> int:
         norm = s.normalize_project(args.project)
         synced = publication["status"] == "synced"
         result = {"ok": synced, "id": mid, "project": norm, "publication": publication}
+        if snap_warning:
+            result["snapshotWarning"] = snap_warning
         if synced:
             result["md"] = publication["detail"]
         else:
@@ -302,6 +306,7 @@ def main() -> int:
                 )})
                 return 1
             publication: dict[str, str] = {}
+            snap_warning = ""
             try:
                 with s.handoff_update(args.project, args.expected_revision) as (revision, file_only):
                     mid, created, card = s.checkpoint_put(
@@ -311,8 +316,9 @@ def main() -> int:
                     if publication.get("status") == "synced":
                         try:
                             s.save_publish_snapshot(args.project, include_checkpoint_meta=True)
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as exc:  # noqa: BLE001
+                            snap_warning = str(exc)
+                            print(f"[workspace-memory] warning: snapshot capture failed: {exc}", file=sys.stderr)
             except projects_mod.HandoffConflict as exc:
                 emit({"ok": False, "error": str(exc), "publication": {"status": "conflict"}})
                 return 1
@@ -320,7 +326,10 @@ def main() -> int:
                 emit({"ok": False, "error": str(exc)})
                 return 1
             synced = publication["status"] == "synced"
-            emit({"ok": synced, "id": mid, "created": created, "card": card, "publication": publication})
+            payload = {"ok": synced, "id": mid, "created": created, "card": card, "publication": publication}
+            if snap_warning:
+                payload["snapshotWarning"] = snap_warning
+            emit(payload)
             return 0 if synced else 1
 
     elif args.cmd == "cache":
@@ -375,12 +384,15 @@ def main() -> int:
             plan = cleanup.plan(
                 s,
                 session_days=args.session_days,
+                changelog_days=args.changelog_days,
                 hard_days=args.hard_days,
                 keep_handoffs=args.keep_handoffs,
                 keep_superseded=args.keep_superseded,
                 draft_days=args.draft_days,
                 include_stale_paths=args.stale_paths,
                 include_stale_feedback=args.stale_feedback,
+                include_expired=args.include_expired,
+                include_test_noise=args.include_test_noise,
             )
             text = cleanup.format_plan(plan)
             if args.apply:
@@ -438,10 +450,15 @@ def main() -> int:
         emit(res)
 
     elif args.cmd == "backup":
-        import bundle as bundle_mod
+        import backup_ops
 
         try:
-            res = bundle_mod.backup_workspace_data(s, args.output_dir, keep=args.keep)
+            res = backup_ops.backup_workspace_data(
+                s,
+                args.output_dir,
+                keep=args.keep,
+                mirror_dir=args.mirror_dir,
+            )
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             emit({"ok": False, "error": str(exc)})
             return 1
@@ -514,9 +531,11 @@ def main() -> int:
     elif args.cmd == "status":
         import freshness as freshness_mod
 
-        wt = (args.worktree or "").strip() or os.getcwd()
-        if (args.project or "").strip() and (args.worktree or "").strip():
-            resolved = projects_mod.resolve_project(args.project, args.worktree, strict_nested_git=False)
+        proj_in = (args.project or "").strip()
+        wt_in = (args.worktree or "").strip()
+        wt = wt_in or os.getcwd()
+        if proj_in and wt_in:
+            resolved = projects_mod.resolve_project(proj_in, wt_in, strict_nested_git=False)
             if resolved["status"] == "ambiguous":
                 if args.plain:
                     print(f"workspace-memory: {resolved['reason']}", file=sys.stderr)
@@ -525,7 +544,7 @@ def main() -> int:
                 return 1
             project = resolved["project"]
         else:
-            project = (args.project or "").strip() or (projects_mod.project_from_cwd(wt) or "")
+            project = proj_in or (projects_mod.project_from_cwd(wt) or "")
         if not project:
             if args.plain:
                 return 0
@@ -580,24 +599,16 @@ def main() -> int:
         })
 
     elif args.cmd == "preview":
-        wt = (args.worktree or "").strip() or os.getcwd()
-        resolved = projects_mod.resolve_project(args.project or None, wt, strict_nested_git=False)
-        if resolved["status"] == "ambiguous":
-            if args.plain:
-                print(f"workspace-memory: {resolved['reason']}", file=sys.stderr)
-            else:
-                emit({"ok": False, "error": resolved["reason"]})
-            return 1
-        project = resolved["project"] or (args.project or "").strip()
-        if not project:
-            msg = "Unable to determine project; pass --project or run inside a registered project."
-            if args.plain:
-                print(f"workspace-memory: {msg}", file=sys.stderr)
-            else:
-                emit({"ok": False, "error": msg})
-            return 1
+        import cli_ops
         import wm_hooks
 
+        project, err = cli_ops._resolve_readonly_project(args.project, args.worktree)
+        if err:
+            if args.plain:
+                print(f"workspace-memory: {err}", file=sys.stderr)
+            else:
+                emit({"ok": False, "error": err})
+            return 1
         pv = s.handoff_preview(
             project,
             worktree=(args.worktree or "").strip() or None,
@@ -609,6 +620,12 @@ def main() -> int:
             sys.stdout.write(pv["text"] + "\n")
             return 0
         emit(pv)
+
+    elif args.cmd in ("sync-from-file", "snapshot", "backup-restore", "decisions", "reopen"):
+        import cli_ops
+
+        rc = cli_ops.dispatch(args, s, emit)
+        return 0 if rc is None else rc
 
     elif args.cmd == "project":
         if args.project_cmd == "merge":

@@ -40,9 +40,7 @@ CORE_ALLOWED = {"envcfg"}
 
 # Line-count ratchet: keep modules focused and prevent re-bloating.
 MAX_FILE_LINES = 700
-LINE_LIMIT_EXCEPTIONS: dict[str, int] = {
-    "transport_http": 830,
-}
+LINE_LIMIT_EXCEPTIONS: dict[str, int] = {}
 
 # 已知的越界依赖：(from, to) -> 为什么留着、什么时候修
 # 目前是空的——P2 把 store→pages 收掉之后，边界是干净的。

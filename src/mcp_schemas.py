@@ -139,6 +139,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Include superseded records (default false).",
                 },
+                "record_usage": {
+                    "type": "boolean",
+                    "description": "Increment recall hit count on returned memories (default true; pass false for internal lookups).",
+                },
             },
         },
     },

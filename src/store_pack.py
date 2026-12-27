@@ -128,9 +128,180 @@ class PackMixin:
                     self.save_publish_snapshot(
                         project, worktree=worktree, actor=actor, include_checkpoint_meta=True,
                     )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    import sys
+
+                    print(f"[workspace-memory] warning: snapshot capture failed after promote_draft for {project}: {exc}", file=sys.stderr)
             return res
+
+    def _supersede_active_checkpoints(self, project: str, ts: str) -> int:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active'",
+                (project,),
+            ).fetchall()
+            old_ids = [int(r["id"]) for r in rows]
+            if not old_ids:
+                return 0
+            try:
+                for i in range(0, len(old_ids), 400):
+                    chunk = old_ids[i : i + 400]
+                    ph = ",".join("?" * len(chunk))
+                    self._conn.execute(
+                        f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
+                        (ts, *chunk),
+                    )
+                    self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._invalidate_vec_cache()
+            return len(old_ids)
+
+    def snapshot_handoff(
+        self,
+        project: str,
+        *,
+        worktree: str | None = None,
+        actor: str = "",
+        clear_unpublished: bool = False,
+    ) -> dict[str, Any]:
+        """Capture a freshness snapshot for the current published HANDOFF.md revision."""
+        project = self.normalize_project(project)
+        path = projects_mod.handoff_path(project)
+        with projects_mod.handoff_lock(path):
+            disk_text, rev = projects_mod.read_handoff_md(path)
+            if disk_text is None or not rev or rev == projects_mod.MISSING_REVISION:
+                raise ValueError(f"No HANDOFF.md found for project '{project}'.")
+            first_line = disk_text.split("\n", 1)[0].strip()
+            is_managed = (
+                first_line in projects_mod.HANDOFF_MARKERS
+                and not projects_mod.is_file_only_handoff(disk_text)
+            )
+            cleared = 0
+            if not is_managed and clear_unpublished:
+                cleared = self._supersede_active_checkpoints(project, schema.now_iso())
+            saved = self.save_publish_snapshot(
+                project,
+                worktree=worktree,
+                actor=actor,
+                include_checkpoint_meta=is_managed,
+            )
+        return {
+            "ok": bool(saved),
+            "project": project,
+            "revision": rev,
+            "diskKind": "managed" if is_managed else "manual",
+            "snapshotSaved": bool(saved),
+            "clearedUnpublished": cleared,
+            "publishState": self.publish_state(project),
+        }
+
+    def sync_from_file(
+        self,
+        project: str,
+        *,
+        force: bool = False,
+        worktree: str | None = None,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Reconcile SQLite state and snapshot from the current on-disk HANDOFF.md without rewriting disk."""
+        project = self.normalize_project(project)
+        path = projects_mod.handoff_path(project)
+        with projects_mod.handoff_lock(path):
+            disk_text, disk_rev = projects_mod.read_handoff_md(path)
+            if disk_text is None or not disk_rev or disk_rev == projects_mod.MISSING_REVISION:
+                raise ValueError(f"No HANDOFF.md found for project '{project}'.")
+            first_line = disk_text.split("\n", 1)[0].strip()
+            is_managed = (
+                first_line in projects_mod.HANDOFF_MARKERS
+                and not projects_mod.is_file_only_handoff(disk_text)
+            )
+            ts = schema.now_iso()
+            if not is_managed:
+                cleared = self._supersede_active_checkpoints(project, ts)
+                saved = self.save_publish_snapshot(
+                    project,
+                    worktree=worktree,
+                    actor=actor,
+                    include_checkpoint_meta=False,
+                )
+                return {
+                    "ok": True,
+                    "mode": "manual_snapshot",
+                    "project": project,
+                    "revision": disk_rev,
+                    "clearedUnpublished": cleared,
+                    "snapshotSaved": bool(saved),
+                    "publishState": self.publish_state(project),
+                }
+            parts = projects_mod.checkpoint_handoff_parts(disk_text)
+            if parts is None:
+                raise ValueError(
+                    f"Managed HANDOFF.md for '{project}' cannot be split into baseline/card parts."
+                )
+            disk_baseline, card_body = parts
+            parsed_meta, unrecognized = card_mod.parse_card_checked(card_body)
+            if unrecognized and not force:
+                raise ValueError(
+                    f"Unrecognized heading(s) in managed HANDOFF.md for '{project}': "
+                    f"{', '.join(unrecognized)}. Pass --force to sync recognized fields anyway."
+                )
+            if disk_baseline.strip():
+                parsed_meta["baseline"] = disk_baseline.strip()
+            mid, _created, card_text = self.checkpoint_put(
+                project,
+                parsed_meta,
+                source="sync-from-file",
+                render_handoff=False,
+                reset_fields=True,
+                reembed=True,
+            )
+            cp = self.get_checkpoint(project)
+            if cp is not None:
+                updated_meta = dict(cp.meta) if isinstance(cp.meta, dict) else {}
+                updated_meta["published_revision"] = disk_rev
+                meta_json = json.dumps(updated_meta, ensure_ascii=False, sort_keys=True)
+                with self._lock:
+                    try:
+                        self._conn.execute(
+                            "UPDATE memories SET meta_json=?, updated_at=? WHERE id=?",
+                            (meta_json, ts, cp.id),
+                        )
+                        self._conn.execute(
+                            "UPDATE memories SET status='superseded', updated_at=? "
+                            "WHERE project=? AND kind='checkpoint' AND status='draft'",
+                            (ts, project),
+                        )
+                        self._conn.commit()
+                    except Exception:
+                        self._conn.rollback()
+                        raise
+            self.put_handoff(
+                project,
+                card_text,
+                source=f"checkpoint#{mid}",
+                meta={"checkpoint_id": mid},
+                _write_file=False,
+                _baseline_override=disk_baseline.strip(),
+            )
+            saved = self.save_publish_snapshot(
+                project,
+                worktree=worktree,
+                actor=actor,
+                include_checkpoint_meta=True,
+            )
+        return {
+            "ok": True,
+            "mode": "managed_synced",
+            "project": project,
+            "checkpointId": mid,
+            "revision": disk_rev,
+            "unrecognizedHeadings": unrecognized,
+            "snapshotSaved": bool(saved),
+            "publishState": self.publish_state(project),
+        }
 
     def project_authority(self) -> bool:
         """`project` 键是否可信到能拿来决定注入 facts 段（默认关闭）。"""

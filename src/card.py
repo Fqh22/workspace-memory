@@ -449,6 +449,121 @@ def build_pack(
     }
 
 
+_CARD_SECTION_MAP: dict[str, str] = {
+    "current goal": "goal",
+    "goal": "goal",
+    "当前目标": "goal",
+    "next": "next",
+    "下一步": "next",
+    "validation": "validation",
+    "验收结果": "validation",
+    "done": "done",
+    "已完成": "done",
+    "in progress": "doing",
+    "doing": "doing",
+    "进行中": "doing",
+    "key files": "files",
+    "files": "files",
+    "现场文件": "files",
+    "session events": "source_refs",
+    "source_refs": "source_refs",
+    "会话事件": "source_refs",
+    "open questions": "open_questions",
+    "open_questions": "open_questions",
+    "未决问题": "open_questions",
+}
+_SKIP_CARD_SECTIONS = frozenset({
+    "recent commits (reference only)",
+    "recent commits",
+    "近期提交（仅供参考）",
+    "近期提交",
+})
+_FILE_BULLET_RE = re.compile(r"^`([^`]+)`(?:\s*(?:——|—|--|-)\s*(.*))?$")
+_REF_BULLET_RE = re.compile(r"`session_id=([^`]+)`\s*·\s*`seq=(\d+)`")
+
+
+def _parse_bullets(lines: list[str]) -> list[str]:
+    items: list[str] = []
+    for raw in lines:
+        s = raw.rstrip()
+        if not s.strip():
+            continue
+        if s.lstrip().startswith("- "):
+            items.append(s.lstrip()[2:].strip())
+        elif items and raw.startswith("  "):
+            items[-1] = items[-1] + "\n" + s.strip()
+        else:
+            items.append(s.strip())
+    return [x for x in items if x]
+
+
+def parse_card_checked(text: str) -> tuple[dict[str, Any], list[str]]:
+    """Parse a rendered managed checkpoint card back into meta fields and unrecognized headings."""
+    blocks: list[tuple[str, list[str]]] = []
+    cur_heading: str | None = None
+    cur_lines: list[str] = []
+    for raw in (text or "").splitlines():
+        stripped = raw.strip()
+        if re.match(r"^#{2,3}\s+\S", stripped):
+            if cur_heading is not None:
+                blocks.append((cur_heading, cur_lines))
+            cur_heading = stripped
+            cur_lines = []
+        elif cur_heading is not None:
+            cur_lines.append(raw)
+    if cur_heading is not None:
+        blocks.append((cur_heading, cur_lines))
+
+    meta: dict[str, Any] = {}
+    unrecognized: list[str] = []
+    for heading, body_lines in blocks:
+        title = re.sub(r"^#{2,3}\s+", "", heading).strip()
+        key_l = title.lower()
+        if key_l in _SKIP_CARD_SECTIONS:
+            continue
+        field = _CARD_SECTION_MAP.get(key_l)
+        if field is None:
+            unrecognized.append(heading)
+            continue
+        if field == "goal":
+            val = "\n".join(body_lines).strip()
+            if val:
+                meta["goal"] = val
+        elif field == "files":
+            files: list[dict[str, str]] = []
+            for item in _parse_bullets(body_lines):
+                m = _FILE_BULLET_RE.match(item.strip())
+                if m:
+                    entry: dict[str, str] = {"path": m.group(1).strip()}
+                    why = (m.group(2) or "").strip()
+                    if why:
+                        entry["why"] = why
+                    files.append(entry)
+                elif item.strip():
+                    files.append({"path": item.strip()})
+            if files:
+                meta["files"] = files
+        elif field == "source_refs":
+            refs: list[dict[str, Any]] = []
+            for item in _parse_bullets(body_lines):
+                m = _REF_BULLET_RE.search(item)
+                if m:
+                    refs.append({"session_id": m.group(1).strip(), "seq": int(m.group(2))})
+            if refs:
+                meta["source_refs"] = refs
+        else:
+            bullets = _parse_bullets(body_lines)
+            if bullets:
+                meta[field] = bullets
+    return meta, unrecognized
+
+
+def parse_card(text: str) -> dict[str, Any]:
+    """Parse a rendered managed checkpoint card back into checkpoint meta fields."""
+    meta, _ = parse_card_checked(text)
+    return meta
+
+
 def describe_pack_header(pack: dict[str, Any]) -> str:
     """One-line summary placed outside the cacheable pack prefix."""
     if envcfg.lang() == "zh":

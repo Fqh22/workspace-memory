@@ -1,14 +1,10 @@
 """Portable project export/import bundle (JSON) with optional redaction."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import shutil
-import sqlite3
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -455,87 +451,4 @@ def import_project(
     return result
 
 
-def _file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def backup_workspace_data(
-    store: Any,
-    dest_dir: str | Path | None = None,
-    *,
-    keep: int = 14,
-) -> dict[str, Any]:
-    """Create a verified WAL-merged local backup of memory.db and project metadata."""
-    root = Path(dest_dir) if dest_dir is not None else (store.db_path.parent / "backup" / "snapshots")
-    root.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    snap_dir = root / f"wm-backup-{stamp}"
-    seq = 1
-    while snap_dir.exists():
-        snap_dir = root / f"wm-backup-{stamp}-{seq}"
-        seq += 1
-    snap_dir.mkdir(parents=True, exist_ok=False)
-
-    snap_db = snap_dir / "memory.db"
-    src_conn = sqlite3.connect(str(store.db_path))
-    dst_conn = sqlite3.connect(str(snap_db))
-    try:
-        src_conn.backup(dst_conn)
-    finally:
-        dst_conn.close()
-        src_conn.close()
-
-    chk_conn = sqlite3.connect(str(snap_db))
-    try:
-        quick = str((chk_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
-    finally:
-        chk_conn.close()
-    if quick.lower() != "ok":
-        raise RuntimeError(f"Backup SQLite quick_check failed: {quick}")
-
-    files: list[dict[str, Any]] = [{
-        "name": snap_db.name,
-        "bytes": snap_db.stat().st_size,
-        "sha256": _file_sha256(snap_db),
-    }]
-    for extra in (projects_mod.REGISTRY_FILE, projects_mod.ALIAS_FILE):
-        if extra.is_file() and not extra.is_symlink():
-            dst = snap_dir / extra.name
-            shutil.copy2(extra, dst)
-            files.append({
-                "name": dst.name,
-                "bytes": dst.stat().st_size,
-                "sha256": _file_sha256(dst),
-            })
-
-    manifest = {
-        "created_at": schema.now_iso(),
-        "store_id": store.store_id(),
-        "stats": store.stats(),
-        "quick_check": quick,
-        "files": files,
-    }
-    _atomic_write_json(snap_dir / "manifest.json", manifest)
-
-    pruned = 0
-    if int(keep) > 0:
-        existing = sorted(
-            (p for p in root.iterdir() if p.is_dir() and p.name.startswith("wm-backup-")),
-            key=lambda p: p.name,
-        )
-        excess = len(existing) - int(keep)
-        for old_dir in existing[:max(0, excess)]:
-            shutil.rmtree(old_dir, ignore_errors=False)
-            pruned += 1
-
-    return {
-        "ok": True,
-        "path": str(snap_dir),
-        "files": [f["name"] for f in files],
-        "quickCheck": quick,
-        "pruned": pruned,
-    }
+from backup_ops import _file_sha256, backup_workspace_data  # noqa: E402, F401

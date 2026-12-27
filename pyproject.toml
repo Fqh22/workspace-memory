@@ -59,17 +59,20 @@ py-modules = [
     "wm_antigravity",
     "wm_onboard",
     "archive",
+    "backup_ops",
     "bundle",
     "card",
     "changelog",
     "cleanup",
     "cli",
+    "cli_ops",
     "cli_parser",
     "doctor",
     "embed",
     "envcfg",
     "freshness",
     "insight",
+    "ledger",
     "mcp_handoff_tools",
     "mcp_protocol",
     "mcp_schemas",
@@ -87,12 +90,11 @@ py-modules = [
     "store_handoff",
     "store_pack",
     "store_search",
-    "transport_http",
 ]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["engine*", "adapters*"]
+include = ["engine*", "adapters*", "transport_http*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

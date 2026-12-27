@@ -331,6 +331,8 @@ def report(store=None):
         lines.append("Verified stores: " + ", ".join(f"{c}={sid[:8]}" for c, sid in identities.items()))
     if history:
         lines.append("Note: hook counts reflect returned context only; model adoption is unknown.")
+    else:
+        lines.append("Hook activity: none observed yet for this project.")
     lines.extend("Warning: " + warning for warning in warnings)
     return {
         "matched": True,

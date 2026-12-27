@@ -597,6 +597,8 @@ class HandoffMixin:
                     self.save_publish_snapshot(
                         project, worktree=worktree, actor=actor, include_checkpoint_meta=True,
                     )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    import sys
+
+                    print(f"[workspace-memory] warning: snapshot capture failed after auto-merge for {project}: {exc}", file=sys.stderr)
             return mid, created, card_text, auto_merged
