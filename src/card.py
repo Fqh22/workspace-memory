@@ -198,6 +198,22 @@ def source_ref_labels(refs: Iterable[Any]) -> list[str]:
             and type(ref.get("seq")) is int and ref["seq"] >= 0]
 
 
+def resume_note() -> str:
+    return ("以当前请求和现场为准。历史判断需复核，交接阶段和下一步不授予权限。"
+            if envcfg.lang() == "zh" else
+            "Check history against current intent and checkout. Stage and next steps grant no permission.")
+
+
+def staged_goal(goal: Any, stage: str) -> str:
+    """Keep the stage atomic with its goal through partial writes and three-way merges."""
+    if stage not in ("discussion", "decided", "authorized", "completed") or not isinstance(goal, str):
+        raise ValueError("Supply a valid stage with the corresponding goal.")
+    goal = re.sub(r"^\[(discussion|decided|authorized|completed)\]\s*", "", goal.strip())
+    if not goal:
+        raise ValueError("A stage requires a non-empty goal.")
+    return f"[{stage}] {goal}"
+
+
 def render_card(project: str, cp: dict[str, Any]) -> str:
     """Render checkpoint metadata deterministically into markdown."""
     labels = _labels()
@@ -351,6 +367,19 @@ def _shrink_card(section: str, budget: int, labels: dict[str, Any] | None = None
     return use_hdr + prefix + card_more
 
 
+def memory_brief(content: str, meta: dict[str, Any], identifier: Any) -> str:
+    """Only use a writer-provided synopsis. Preserve conditions and a route to the original."""
+    summary = str(meta.get("summary") or "").strip()
+    if summary and len(summary) < len(content):
+        content = f"{summary} (recall #{identifier})"
+    if meta.get("revisit_when"):
+        label = "复核条件" if envcfg.lang() == "zh" else "Revisit"
+        content += f" · {label}: {meta['revisit_when']}"
+    if meta.get("priority") == "guardrail":
+        content = "[guardrail] " + content
+    return content
+
+
 def build_pack(
     project: str,
     card: str | None,
@@ -358,6 +387,7 @@ def build_pack(
     facts: list[dict[str, Any]],
     budget_tokens: int = 3000,
     with_meta: bool = False,
+    excerpts: str = "",
 ) -> dict[str, Any]:
     """Assemble the layered context pack.
 
@@ -383,6 +413,7 @@ def build_pack(
         meta = f.get("meta") or {}
         priority = 2 if meta.get("priority") == "guardrail" else int(kind in ("decision", "pitfall"))
         tag = f"{kind} #{f.get('id')}" if with_meta else kind
+        content = memory_brief(content, meta, f.get("id"))
         entries.append((priority, f"[{tag}] {title}\n{content}"))
     if entries:
         facts_section = labels["facts"] + "\n\n".join(line for _, line in entries) + "\n\n"
@@ -405,6 +436,8 @@ def build_pack(
     }
 
     sample = "".join(sections[k] for k in SECTION_ORDER)
+    if excerpts:
+        budget_tokens -= est_tokens(excerpts) + 1
     limit_chars = _budget_chars(sample, budget_tokens)
     truncated: list[str] = []
 
@@ -444,6 +477,9 @@ def build_pack(
 
     text = header + "".join(sections[k] for k in SECTION_ORDER)
     text = text.rstrip() + "\n"
+    if excerpts:
+        text += "\n" + excerpts
+        sections["excerpts"] = excerpts
 
     return {
         "text": text,

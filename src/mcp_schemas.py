@@ -41,6 +41,7 @@ SERVER_INSTRUCTIONS = (
     "After verifying a pitfall is fixed, use memory_update if available with project, id, resolution=resolve and evidence. "
     "Call handoff_pack(project, worktree?) at session start, before editing core code, or after interruption "
     "to check freshness status and active claims. Optionally call work_claim before editing shared modules. "
+    "Use the current request and checkout over history. Neither stage nor next grants permission. "
     "Before wrapping up, call checkpoint_put with expected_revision, worktree, actor and claim_id to save "
     "verified progress. On revision conflict, re-read the handoff and merge the other agent's validation and done items."
 )
@@ -75,6 +76,43 @@ _WRITE_ANNOTATIONS: dict[str, bool] = {
     "destructiveHint": False,
     "idempotentHint": True,
     "openWorldHint": False,
+}
+
+DURABLE_FIELDS = {
+    "summary": {"type": "string", "maxLength": 240, "description": "Optional self-contained takeaway for long records. Keep material caveats."},
+    "kind": {
+        "type": "string",
+        "description": "Record kind: decision, fact, todo, or pitfall.",
+    },
+    "title": {"type": "string", "description": "Concise one-line title."},
+    "content": {"type": "string", "description": "Keep non-obvious reasons, evidence and limits. Distinguish user requirements from observations. Omit progress logs."},
+    "paths": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Optional relative file or glob patterns (e.g. src/store.py, src/**/*.py) for path-scoped recall.",
+    },
+    "supersedes_id": {
+        "type": "integer",
+        "description": "Optional existing memory ID to mark as superseded by this record.",
+    },
+    "expires_at": {
+        "type": "string",
+        "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601) surfaced in handoff_pack and doctor.",
+    },
+    "revisit_when": {
+        "type": "string",
+        "description": "Optional condition explaining when a decision should be reconsidered.",
+    },
+    "scope": {
+        "type": "string",
+        "enum": ["project", "workspace"],
+        "description": "Optional rule scope: project (default) or workspace.",
+    },
+    "priority": {
+        "type": "string",
+        "enum": ["normal", "guardrail"],
+        "description": "Optional rule priority: normal for experience. Reserve guardrail for explicit user or safety constraints.",
+    },
 }
 
 HANDOFF_REVISION_SCHEMA: dict[str, Any] = {
@@ -151,49 +189,17 @@ TOOLS: list[dict[str, Any]] = [
         "name": "remember",
         "description": (
             "Save a durable decision, pitfall, environment fact, or todo to project memory. "
-            "Avoid temporary debugging noise. Identical content is deduplicated automatically."
+            "Check recall for overlap first. Skip code facts, logs and guesses. Use supersedes_id for a verified replacement."
         ),
         "annotations": dict(_WRITE_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string", "description": "Project name matching the repository directory."},
-                "kind": {
-                    "type": "string",
-                    "description": "Record kind: decision, fact, todo, or pitfall.",
-                },
-                "title": {"type": "string", "description": "Concise one-line title."},
-                "content": {"type": "string", "description": "Full explanation: context, decision, and impact."},
-                "paths": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional relative file or glob patterns (e.g. src/store.py, src/**/*.py) for path-scoped recall.",
-                },
+                **DURABLE_FIELDS,
                 "replace_paths": {
                     "type": "boolean",
                     "description": "When rebinding paths on an existing active memory with matching project/kind/title/content, set true with the full replacement paths list.",
-                },
-                "supersedes_id": {
-                    "type": "integer",
-                    "description": "Optional existing memory ID to mark as superseded by this record.",
-                },
-                "expires_at": {
-                    "type": "string",
-                    "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601) surfaced in handoff_pack and doctor.",
-                },
-                "revisit_when": {
-                    "type": "string",
-                    "description": "Optional condition explaining when a decision should be reconsidered.",
-                },
-                "scope": {
-                    "type": "string",
-                    "enum": ["project", "workspace"],
-                    "description": "Optional rule scope: project (default) or workspace.",
-                },
-                "priority": {
-                    "type": "string",
-                    "enum": ["normal", "guardrail"],
-                    "description": "Optional rule priority: normal (default) or guardrail (prioritized safety rule).",
                 },
             },
             "required": ["project", "kind", "title", "content"],
@@ -279,14 +285,15 @@ TOOLS: list[dict[str, Any]] = [
         "name": "handoff_pack",
         "description": (
             "Build the layered project context pack (baseline, optional facts, current state, next steps) "
-            "plus freshness indicator, active claims, and expected_revision. Prefer this over handoff_get at session start."
+            "plus freshness indicator, active claims, and expected_revision. Prefer this over handoff_get at session start. For historical questions pass query and a verified worktree."
         ),
         "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string", "description": "Project name (optional when worktree identifies the repository)."},
-                "budget_tokens": {"type": "integer", "description": "Approximate token budget (default 3000)."},
+                "query": {"type": "string", "description": "Optional keywords or question for board lines and matching active project rules, including path-specific ones."},
+                "budget_tokens": {"type": "integer", "description": "Approximate token budget (default 1000)."},
                 "with_meta": {
                     "type": "boolean",
                     "description": "Include memory IDs/kinds on fact entries (default false for stable prefix caching).",
@@ -311,7 +318,11 @@ TOOLS: list[dict[str, Any]] = [
                 "project": {"type": "string", "description": "Project name (optional when worktree identifies the repository)."},
                 "expected_revision": HANDOFF_REVISION_SCHEMA,
                 "baseline": {"type": "string", "description": "Stable project baseline (change rarely)."},
-                "goal": {"type": "string", "description": "Current goal."},
+                "goal": {"type": "string", "description": "Current goal, relevant rationale and scope."},
+                "stage": {
+                    "type": "string", "enum": ["discussion", "decided", "authorized", "completed"],
+                    "description": "Send with goal. Historical stage only. Use authorized solely for explicit approval within that goal.",
+                },
                 "done": {"type": "array", "items": {"type": "string"}, "description": "Completed items."},
                 "doing": {"type": "array", "items": {"type": "string"}, "description": "In-progress items."},
                 "next": {"type": "array", "items": {"type": "string"}, "description": "Concrete next steps."},
@@ -339,20 +350,12 @@ TOOLS: list[dict[str, Any]] = [
                 "claim_id": {"type": "string", "description": "Optional active claim ID to auto-release when publication succeeds or preserves manual HANDOFF.md."},
                 "pin_decisions": {
                     "type": "array",
-                    "description": "Optional durable decisions/pitfalls to save via remember in the same handoff call (max 8).",
+                    "description": "Optional project rules only (max 8). First recall similar entries. Keep progress in the checkpoint.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "kind": {"type": "string", "description": "decision (default), pitfall, fact, or todo."},
-                            "title": {"type": "string", "description": "Concise title."},
-                            "content": {"type": "string", "description": "Context, rule, and impact."},
-                            "paths": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Optional relative file paths or globs.",
-                            },
-                            "supersedes_id": {"type": "integer", "description": "Optional older memory ID to supersede."},
-                            "expires_at": {"type": "string", "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601)."},
+                            **DURABLE_FIELDS,
+                            "scope": {"type": "string", "enum": ["project"]},
                         },
                         "required": ["title", "content"],
                     },
@@ -472,7 +475,7 @@ PROMPTS: list[dict[str, Any]] = [
             },
             {
                 "name": "budget_tokens",
-                "description": "Approximate token budget for the handoff pack (default 3000).",
+                "description": "Approximate token budget for the handoff pack (default 1000).",
                 "required": False,
             },
         ],

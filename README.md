@@ -142,6 +142,8 @@ For the next handoff, give your agent this prompt.
 
 > Read `handoff_pack` for this worktree. Confirm the project, then use `checkpoint_put` with the revision you just read. Preserve existing work, add the verified results and leave one concrete next step. Report whether `HANDOFF.md` synced and explain any conflict.
 
+For historical questions use `handoff_pack(project=..., worktree=..., query=...)` or `pack --query "..."`. Only explicit queries look up additional board lines and active decisions or pitfalls (including path rules, verified worktree by default). Up to two excerpts share a quarter of the budget, capped at 240 estimated tokens. Use `recall` for deeper investigation.
+
 ## Troubleshooting and privacy
 
 - **Offline hook failed after a cache reset?** Run `uvx --refresh workspace-memory --help` once, restart the client and run `uvx workspace-memory doctor --plain`.

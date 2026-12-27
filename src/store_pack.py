@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date
 import json
 import os
+import re
 from typing import Any
 
 import card as card_mod
@@ -13,6 +14,14 @@ import schema
 
 # 进 pack 的「长期事实」类型；handoff/checkpoint/session 由各自通道处理
 FACT_KINDS = ("decision", "pitfall", "fact", "todo")
+
+
+def _current(meta, today):
+    try:
+        return all(date.fromisoformat(str(meta[key])[:10]) >= today
+                   for key in ("expires_at", "review_by") if meta.get(key))
+    except ValueError:
+        return False
 
 
 class PackMixin:
@@ -358,7 +367,9 @@ class PackMixin:
                 f"""SELECT * FROM memories
                     WHERE project=? AND status='active' AND kind IN ({kinds})
                       AND (?=0 OR source='manual')
-                    ORDER BY id DESC""",
+                    ORDER BY CASE WHEN json_valid(meta_json) THEN
+                        CASE WHEN json_extract(meta_json, '$.priority')='guardrail' THEN 1 ELSE 0 END
+                        ELSE 0 END DESC, id DESC""",
                 (project, *allowed, int(automatic)),
             )
             try:
@@ -368,27 +379,73 @@ class PackMixin:
                     if automatic and (meta.get("paths") or meta.get("scope", "project") != "project"
                                       or meta.get("inferred")):
                         continue
-                    try:
-                        if any(date.fromisoformat(str(meta[key])[:10]) < today
-                               for key in ("expires_at", "review_by") if meta.get(key)):
-                            continue
-                    except ValueError:
+                    if not _current(meta, today):
                         continue
                     facts.append(item)
                     if len(facts) == limit:
                         break
             finally:
                 rows.close()
-        return list(reversed(facts))
+        return sorted(facts, key=lambda m: m.id)
+
+    def _query_excerpts(self, project, query, card, visible, authority, budget):
+        """Explicit lookup only. Never count a candidate as used or scan other projects."""
+        from store_search import tokenize_zh
+
+        terms = {t for t in tokenize_zh(query).split() if len(t) > 1}
+        if not terms or budget < 40:
+            return ""
+        phrases = set(re.findall(r"(?=(\w{4}))", query.casefold()))
+        candidates = []
+
+        def consider(source, line, evidence=""):
+            line = line.strip()
+            if not line or len(line) > 600 or line in visible:
+                return
+            evidence = evidence or line
+            hits = len(terms.intersection(tokenize_zh(evidence).split()))
+            # Scattered bigrams alone are weak evidence for a long question.
+            if len(terms) >= 8 and 2 <= hits < 6 and not phrases.intersection(re.findall(r"(?=(\w{4}))", evidence.casefold())):
+                return
+            if hits >= min(2, len(terms)):
+                candidates.append((hits, f"[{source}] {line}"))
+
+        for line in (card or "").splitlines():
+            if not line.startswith("#"):
+                consider("HANDOFF.md", line)
+        if authority:
+            for m in self.recall(query, project=project, kinds=["decision", "pitfall"],
+                                 limit=8, record_usage=False):
+                meta = m.meta or {}
+                if (m.source != "manual" or meta.get("inferred") or meta.get("scope", "project") != "project"
+                        or not _current(meta, date.today()) or m.content in visible):
+                    continue
+                brief = card_mod.memory_brief(m.content, meta, m.id)
+                if brief in visible:
+                    continue
+                line = f"{m.title} — {brief}"
+                if len(line) > 600 or card_mod.est_tokens(line) + 10 > budget:
+                    if len(terms) > 2 and not terms.intersection(tokenize_zh(m.title).split()):
+                        continue
+                    line = f"{m.title} (recall #{m.id})"
+                consider(f"{m.kind} #{m.id} · {m.created_at[:10]}", line, f"{m.title} {m.content[:4096]}")
+        result = ""
+        for _, line in sorted(candidates, key=lambda pair: -pair[0]):
+            if line not in result and card_mod.est_tokens(result + line + "\n") <= budget:
+                result += line + "\n"
+                if result.count("\n") >= 2:
+                    break
+        return result
 
     @projects_mod.pack_reads()
     def handoff_pack(
         self,
         project: str,
-        budget_tokens: int = 3000,
+        budget_tokens: int = 1000,
         with_meta: bool = False,
         fact_limit: int = 40,
         *,
+        query: str | None = None,
         worktree: str | None = None,
     ) -> dict[str, Any]:
         project = self.normalize_project(project)
@@ -407,11 +464,30 @@ class PackMixin:
                 baseline, card = parts
                 checkpoint = {"baseline": baseline}
 
+        # Keep the opening focused. Explicit larger budgets retain the full eligible set.
+        if verified and card and budget_tokens <= 1000:
+            guards = [m for m in facts if m.meta.get("priority") == "guardrail"]
+            recent = [m for m in facts if m.meta.get("priority") != "guardrail"]
+            # Long unsummarized history belongs in recall, never slice an arbitrary prefix.
+            if recent and card_mod.est_tokens(card_mod.memory_brief(
+                    recent[-1].content, recent[-1].meta, recent[-1].id)) > min(160, budget_tokens // 5):
+                recent = []
+            facts = sorted(guards + recent[-1:], key=lambda m: m.id)
         fact_dicts = [m.as_dict() for m in facts]
         pack = card_mod.build_pack(
             project, card=card, checkpoint=checkpoint,
             facts=fact_dicts, budget_tokens=budget_tokens, with_meta=with_meta,
         )
+        if isinstance(query, str) and query.strip():
+            extra = self._query_excerpts(project, query.strip()[:512], card, pack["text"],
+                                         authority, min(240, budget_tokens // 4))
+            if extra:
+                # Mixed CJK/Latin packs can already exceed the approximate character budget.
+                adjusted = min(budget_tokens, budget_tokens ** 2 // pack["estTokens"])
+                pack = card_mod.build_pack(
+                    project, card=card, checkpoint=checkpoint, facts=fact_dicts,
+                    budget_tokens=adjusted, with_meta=with_meta, excerpts=extra,
+                )
         sess = self.latest_session(project)
         if sess and projects_mod.project_from_cwd(sess.get("cwd")) != project:
             sess = None
@@ -485,7 +561,7 @@ class PackMixin:
         project = self.normalize_project(project)
         pub = self.publish_state(project)
         published, rev = self.published_handoff(project)
-        mcp_pack = self.handoff_pack(project, budget_tokens=3000, worktree=worktree)
+        mcp_pack = self.handoff_pack(project, budget_tokens=1000, worktree=worktree)
         sess_pack = self.handoff_pack(project, budget_tokens=max(100, min(10000, int(budget_tokens))), worktree=worktree)
         snap = self.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None
         target_dir = projects_mod.resolve_worktree_dir(project, worktree)
@@ -512,7 +588,7 @@ class PackMixin:
         lines.append("")
         lines.append("接手入口预览" if zh else "Entrypoint coverage")
         lines.append(
-            f"  MCP handoff_pack (~3000 tok): {mcp_pack['estTokens']} tok"
+            f"  MCP handoff_pack (~1000 tok): {mcp_pack['estTokens']} tok"
             + (f" | dropped: {', '.join(dropped_mcp[:4])}" if dropped_mcp else " | all headings kept")
         )
         lines.append(

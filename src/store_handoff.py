@@ -296,6 +296,8 @@ class HandoffMixin:
             meta["recent_commits"] = patch["recent_commits"][:5]
         else:
             meta.pop("recent_commits", None)
+        if patch.get("stage") is not None:
+            patch = dict(patch, goal=card_mod.staged_goal(patch.get("goal"), patch["stage"]))
         for key in ("baseline", "goal"):
             if key in patch and patch[key] is not None:
                 meta[key] = str(patch[key]).strip()

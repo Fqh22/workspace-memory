@@ -5,6 +5,9 @@
 
 ## Current State
 
+- **[completed] Local changes on 1.5.1** · Two stages implemented for real project handoffs. Keep durable evidence separate from progress. A recorded decision or next step grants no permission to execute. Check the current request and checkout first.
+- **Opening context** · Default 1000 estimated tokens. Verified auto packs with a board keep eligible guardrails and at most one recent ordinary decision or pitfall. Pass a question for relevant history or use recall for full evidence.
+
 - **`v1.5.1` (2026-12-27)**:
   - **Stateless Streamable HTTP default**: `initialize` no longer requires sticky `Mcp-Session-Id` state, and `POST`/`DELETE /mcp` never return `404 Session not found` after server restarts (opt-in strict sessions via `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1`).
   - **Runtime & codebase slimming**: kept 4 lightweight runtime dependencies (`filelock`, `loguru`, `starlette`, `uvicorn`). Removed the DSH plugin (`plugin/`), `src/engine/`, `src/adapters/`, optional vector embeddings (`embed.py`, `store_embed.py`, `numpy`, `httpx`), `bundle.py`, `ledger.py`, `pages.py`, `changelog.py`, `archive.py`, `insight.py`, `handbook_search.py`, and the duplicate stdlib HTTP fallback (`transport_http/stdlib.py`). Single ASGI transport (`Starlette + uvicorn`). Schema v8 tables remain backward-compatible with existing `memory.db` files.
@@ -29,6 +32,11 @@ These protect trust without locking down future shapes of the project:
 3. **Default isolation, explicit cross-boundary sharing**: Prevent cross-project/topic pollution by default, without tying isolation permanently to Git directories alone.
 4. **Opt-in, cleanly removable extensions**: Keep the core small and let vertical domains (such as art, learning, or exploratory workflows) grow as external DLCs/skills/tools that can be enabled or removed without leaving core baggage.
 
+## Retrieval history
+
+- 旧检索评测（2026-11，向量开启，来源 2d0e0dc 的 HANDOFF.md）：原词 100% top-3，改说法 33% top-1。无关问题也会强制返回第一名，不能直接采信最高分。这不是当前 FTS5 的成绩。
+- Explicit `handoff_pack(query=..., worktree=...)` supplements truncated boards with relevant lines and active project decisions/pitfalls. 上轮记忆注入实验比较三组（无记忆、默认包、按需补读），观察首步正确率和重复解释次数。
+
 ## Current Deferrals (Re-evaluate When Conditions Change)
 
 These are current-stage trade-offs, not permanent bans:
@@ -40,6 +48,5 @@ These are current-stage trade-offs, not permanent bans:
 
 ## Next
 
-1. Observe `v1.5.1` in real daily usage across Antigravity, Codex, and Claude Code for a stabilization window before adding new core features (future bumps require explicit maintainer approval per [docs/product-charter.md](docs/product-charter.md)).
-2. Optionally prototype one lightweight external DLC (e.g., an art or learning skill/template outside this repo) to test whether exploratory workflows feel clean without changing the core.
-3. Optionally wire `cli.py backup` into local scheduled maintenance for periodic backups of `memory.db` and project metadata.
+1. Review handoff quality in daily work. Check whether first actions match the current request and count repeated explanations. Keep version changes and releases subject to maintainer approval.
+2. Leave new project types and automatic rewriting of old records out of scope.

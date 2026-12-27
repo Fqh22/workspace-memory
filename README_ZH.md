@@ -142,6 +142,8 @@ uvx workspace-memory resume --path src/pay.py
 
 > 读取当前工作树的 `handoff_pack`，核对项目名。用刚读到的 `expected_revision` 调用 `checkpoint_put`，保留已有成果，追加实际验证结果，留下一条具体的下一步。告诉我 `HANDOFF.md` 是否已同步，遇到冲突请说明原因。
 
+遇到历史问题可用 `handoff_pack(project=..., worktree=..., query=...)` 或 `pack --query "..."`。仅显式提问时补读看板及项目决策、踩坑（含路径绑定），默认需核实工作目录才检索记忆。最多补两条、约占预算的四分之一且不超过 240 个估算 token。未命中时可用 `recall` 检查原始证据。
+
 ## 常见问题与隐私
 
 - **清缓存后离线 Hook 报错**。执行 `uvx --refresh workspace-memory --help`，重启客户端，再运行 `uvx workspace-memory doctor --plain`。

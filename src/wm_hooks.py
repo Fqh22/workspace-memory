@@ -13,6 +13,7 @@ from datetime import datetime
 from itertools import islice
 from pathlib import Path
 
+import card as card_mod
 import envcfg
 import freshness
 import projects
@@ -154,6 +155,7 @@ def context(store, project, root, budget=1000, *, human=False):
         publish_state=pack.get("publishState"),
         expired_claims=expired_claims,
     )
+    lines.append(card_mod.resume_note())
     if fresh["state"] != "fresh":
         lines.append("Verify this handoff against the current checkout before relying on it.")
     expiring = pack.get("expiring") or []
@@ -199,7 +201,7 @@ def preview_path(store, project, root, filename):
     for item in items:
         note = " ".join(x for x in (_stale_note(root, item, path), _expiry_note(item)) if x)
         patterns = ", ".join(item.meta.get("paths", []))
-        lines.append(f"- {item.title[:120]}: {item.content[:500]}\n  {patterns} {note}".rstrip())
+        lines.append(f"- {item.title[:120]}: {card_mod.memory_brief(item.content[:500], item.meta, item.id)}\n  {patterns} {note}".rstrip())
     return "\n".join(lines)
 
 
@@ -365,7 +367,7 @@ def _resolve_pending(route, root, project, ids):
             ) if x]
             suffix = f" {' '.join(notes)}" if notes else ""
             head = f"{m.project} / {label_path}{suffix}" if label_path else f"{m.project}{suffix}"
-            lines.append(f"{head}\n- {m.title[:120]}: {m.content[:500]}")
+            lines.append(f"{head}\n- {m.title[:120]}: {card_mod.memory_brief(m.content[:500], m.meta, m.id)}")
             items.append(m)
             if len(lines) >= 3:
                 break
@@ -598,7 +600,7 @@ def hook_output(event, client="claude"):
                 lines.append(f"{path}{suffix}\n{m}")
             else:
                 owner = m.project if getattr(m, "project", None) else project
-                lines.append(f"{owner} / {path}{suffix}\n- {m.title[:120]}: {m.content[:500]}")
+                lines.append(f"{owner} / {path}{suffix}\n- {m.title[:120]}: {card_mod.memory_brief(m.content[:500], m.meta, m.id)}")
         text = "\n".join(lines)
     if not text:
         return {}

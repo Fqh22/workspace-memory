@@ -56,6 +56,7 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_m.add_argument("--supersedes-id", type=int, default=None, help="Mark an older memory id as superseded")
     p_m.add_argument("--expires-at", default=None, help="Optional review/expiry date (YYYY-MM-DD)")
     p_m.add_argument("--revisit-when", default=None, help="Optional condition for reconsidering this decision")
+    p_m.add_argument("--summary", help="Optional short takeaway (up to 240 characters)")
     p_m.add_argument("--scope", choices=("project", "workspace"), default=None, help="Rule scope")
     p_m.add_argument("--priority", choices=("normal", "guardrail"), default=None, help="Rule priority")
     p_m.add_argument("--title", required=True)
@@ -93,7 +94,8 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_pk = sub.add_parser("pack")
     p_pk.add_argument("--project", required=True)
     p_pk.add_argument("--worktree", help="Absolute worktree for verified project facts")
-    p_pk.add_argument("--budget", type=int, default=3000)
+    p_pk.add_argument("--budget", type=int, default=1000)
+    p_pk.add_argument("--query", help="Look up relevant board lines and project rules")
     p_pk.add_argument("--meta", action="store_true")
 
     p_cp = sub.add_parser("checkpoint")

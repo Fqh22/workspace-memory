@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import envcfg
+from card import staged_goal
 import projects as projects_mod
 from freshness import tracked_files_from_cp
 from projects import resolve_worktree_dir
@@ -79,6 +80,48 @@ def publish_result(message: str, publication: dict[str, str]) -> dict[str, Any]:
         **result(text),
         "structuredContent": {"publication": publication},
     }
+
+
+def memory_options(args: dict[str, Any], default_kind: str = "fact") -> dict[str, Any]:
+    """Shared durable fields. The caller determines project scope."""
+    from store import _parse_expiry_date
+
+    kind = str(args.get("kind") or default_kind).strip()
+    title, content = args.get("title"), args.get("content")
+    if not all(isinstance(x, str) and x.strip() for x in (title, content)):
+        raise ValueError(_t("Title and content are required.", "标题和正文不能为空。"))
+    if kind not in ("decision", "pitfall", "fact", "todo", "note"):
+        raise ValueError("Invalid memory kind")
+    meta = {}
+    for key, allowed in (("priority", ("normal", "guardrail")), ("scope", ("project", "workspace"))):
+        value = str(args.get(key) or "").strip().lower()
+        if value and value not in allowed:
+            raise ValueError(f"{key} must be one of {allowed}")
+        if value:
+            meta[key] = value
+    for key in ("summary", "revisit_when"):
+        value = str(args.get(key) or "").strip()
+        if len(value) > 240:
+            raise ValueError(f"{key} exceeds 240 characters")
+        if value:
+            meta[key] = value
+    paths = args.get("paths") or []
+    replace = args.get("replace_paths") is True
+    if (not isinstance(paths, list) or len(paths) > 12 or (replace and not paths)
+            or any(not isinstance(x, str) or not x.strip() for x in paths)):
+        raise ValueError("Supply up to 12 non-empty relative paths. Replacement needs the complete list.")
+    if paths:
+        meta["paths"] = [x.strip() for x in paths]
+    expiry = args.get("expires_at")
+    if expiry is None:
+        expiry = args.get("review_by")
+    if str(expiry or "").strip():
+        meta["expires_at"] = _parse_expiry_date(str(expiry))
+    sup = args.get("supersedes_id")
+    if sup is not None and (not str(sup).isdecimal() or int(sup) < 1):
+        raise ValueError("Invalid supersedes_id")
+    return dict(kind=kind, title=title.strip(), content=content.strip(), meta=meta,
+                supersedes_id=int(sup) if sup is not None else None, replace_paths=replace)
 
 
 def make_handoff_handlers(
@@ -174,14 +217,14 @@ def make_handoff_handlers(
                 "缺少 project（也可传 worktree 绝对路径自动识别）",
             ))
         try:
-            budget = int(args.get("budget_tokens") or 3000)
+            budget = int(args.get("budget_tokens") or 1000)
         except (TypeError, ValueError):
-            budget = 3000
+            budget = 1000
         import card as card_mod
 
         zh = envcfg.lang() == "zh"
         pack = store.handoff_pack(
-            project, budget_tokens=budget, with_meta=bool(args.get("with_meta")), worktree=args.get("worktree"),
+            project, budget_tokens=budget, query=args.get("query"), with_meta=bool(args.get("with_meta")), worktree=args.get("worktree"),
         )
         hdr = card_mod.describe_pack_header(pack)
         srv_line = (
@@ -194,6 +237,7 @@ def make_handoff_handlers(
             "---",
             f"（{hdr}）" if zh else f"({hdr})",
             f"（{srv_line}）" if zh else f"({srv_line})",
+            card_mod.resume_note(),
         ]
         if not pack.get("projectAuthority", True):
             tail.append(
@@ -291,6 +335,25 @@ def make_handoff_handlers(
         for key in ("baseline", "goal", "done", "doing", "next", "open_questions", "files", "validation", "source_refs"):
             if key in args and args[key] is not None:
                 patch[key] = args[key]
+        if args.get("stage") is not None:
+            try:
+                patch["goal"] = staged_goal(patch.get("goal"), args["stage"])
+            except ValueError as exc:
+                return err(str(exc))
+        pins, skipped = [], []
+        raw_pins = args.get("pin_decisions") or []
+        if not isinstance(raw_pins, list):
+            return err("pin_decisions must be an array")
+        for index, item in enumerate(raw_pins, 1):
+            try:
+                if index > 8 or not isinstance(item, dict) or item.get("replace_paths"):
+                    raise ValueError("invalid pin")
+                options = memory_options(item, default_kind="decision")
+                if options["meta"].get("scope") == "workspace" and project not in ("workspace", "工作区"):
+                    raise ValueError("workspace rules require explicit remember")
+                pins.append((index, options))
+            except ValueError:
+                skipped.append(index)
         if not patch:
             return err(_t("Provide at least one structured state field.", "至少要提交一个结构化状态字段"))
 
@@ -337,56 +400,24 @@ def make_handoff_handlers(
             claim_id = str(args.get("claim_id") or "").strip()
             if claim_id:
                 released = store.release_work(claim_id=claim_id)
-            raw_pins = args.get("pin_decisions")
-            if isinstance(raw_pins, list):
-                for item in raw_pins[:8]:
-                    if not isinstance(item, dict):
-                        continue
-                    ptitle = str(item.get("title") or "").strip()
-                    pcontent = str(item.get("content") or "").strip()
-                    if not ptitle or not pcontent:
-                        continue
-                    pkind = str(item.get("kind") or "decision").strip() or "decision"
-                    raw_ppaths = item.get("paths")
-                    ppaths = (
-                        [str(x).strip() for x in raw_ppaths if str(x).strip()][:12]
-                        if isinstance(raw_ppaths, list) else []
-                    )
-                    pmeta: dict[str, Any] = {}
-                    if ppaths:
-                        pmeta["paths"] = ppaths
-                    raw_pexp = item.get("expires_at")
-                    if raw_pexp is None:
-                        raw_pexp = item.get("review_by")
-                    if raw_pexp is not None and str(raw_pexp).strip() != "":
-                        from store import _parse_expiry_date
-
-                        try:
-                            pmeta["expires_at"] = _parse_expiry_date(str(raw_pexp))
-                        except ValueError:
-                            log_fn(f"checkpoint_put pin_decisions invalid expires_at: {raw_pexp!r}")
-                    raw_sup = item.get("supersedes_id")
-                    psup = (
-                        int(raw_sup)
-                        if (isinstance(raw_sup, int) and not isinstance(raw_sup, bool))
-                        or (isinstance(raw_sup, str) and raw_sup.isdigit())
-                        else None
-                    )
-                    try:
-                        pmid, _pcreated = store.remember(
-                            project=project,
-                            kind=pkind,
-                            title=ptitle,
-                            content=pcontent,
-                            meta=pmeta or None,
-                            supersedes_id=psup,
-                        )
+            for index, options in pins:
+                try:
+                    pmid, _ = store.remember(project=project, **options)
+                    saved = store.get_memory(pmid)
+                    if (saved.status == "active" and saved.kind == options["kind"]
+                            and all(saved.meta.get(k) == v for k, v in options["meta"].items())):
                         pinned_ids.append(pmid)
-                    except Exception:  # noqa: BLE001
-                        log_fn("checkpoint_put pin_decisions failed:\n" + traceback.format_exc())
+                    else:
+                        skipped.append(index)
+                except Exception:  # noqa: BLE001
+                    skipped.append(index)
+                    log_fn("checkpoint_put pin_decisions failed:\n" + traceback.format_exc())
 
         zh = envcfg.lang() == "zh"
         extras: list[str] = []
+        if skipped:
+            extras.append(_t(f"Skipped pin(s) {skipped}. Check fields or existing status.",
+                             f"未保存第 {skipped} 条，请检查字段或原记录状态。"))
         if auto_merged_fields:
             extras.append(
                 ("已三路自动合并：" + "、".join(auto_merged_fields))
@@ -418,6 +449,8 @@ def make_handoff_handlers(
             f"handoff card rendered ({len(card_text)} chars){extra_s}.{hint}"
         )
         res = publish_result(msg, publication)
+        if skipped:
+            res["structuredContent"]["skipped_pins"] = skipped
         if auto_merged_fields:
             res["structuredContent"]["auto_merged"] = True
             res["structuredContent"]["merged_fields"] = auto_merged_fields

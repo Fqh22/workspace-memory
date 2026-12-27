@@ -175,6 +175,11 @@ def main() -> int:
                 return 1
         if args.revisit_when and str(args.revisit_when).strip():
             mem_meta["revisit_when"] = str(args.revisit_when).strip()[:240]
+        if args.summary:
+            if len(args.summary.strip()) > 240:
+                emit({"ok": False, "error": "summary exceeds 240 characters"})
+                return 1
+            mem_meta["summary"] = args.summary.strip()
         if args.scope:
             mem_meta["scope"] = args.scope
         if args.priority:
@@ -261,7 +266,7 @@ def main() -> int:
         emit({"ok": ok, "id": args.id, "message": msg})
 
     elif args.cmd == "pack":
-        pack = s.handoff_pack(args.project, budget_tokens=args.budget, with_meta=args.meta, worktree=args.worktree)
+        pack = s.handoff_pack(args.project, budget_tokens=args.budget, query=args.query, with_meta=args.meta, worktree=args.worktree)
         emit({"ok": True, **pack})
 
     elif args.cmd == "checkpoint":

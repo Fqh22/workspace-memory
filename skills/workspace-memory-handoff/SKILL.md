@@ -17,6 +17,9 @@ Use `workspace-memory` strictly for **active cross-client handoff state** and **
 
 ## While Working
 - Optionally call `work_claim(project, actor, focus, files, worktree)` before editing shared modules so concurrent agents avoid collisions.
+- Prefer the current request and verified checkout. Treat earlier proposals and `next` as context only. A recorded stage never authorizes action.
+- Before saving, check `recall(project, query, record_usage=false)`. Skip routine progress and facts easily recovered from Git or code. Preserve the evidence behind a non-obvious choice and when it should change. Keep hypotheses in open questions.
+- Reserve `priority="guardrail"` for explicit constraints. For long records optionally give a short `summary` retaining the caveats and a `revisit_when` condition. Do not infer user approval.
 - Record a path-bound decision only for non-obvious constraints or gotchas that another agent would otherwise re-hit:
   `remember(project, kind="decision"|"pitfall", title, content, paths=["src/foo.py"], supersedes_id?, expires_at?)`
 - Optionally set `expires_at` (`YYYY-MM-DD` or ISO-8601) on time-sensitive decisions (or inside `checkpoint_put.pin_decisions`) so `handoff_pack` and `doctor` surface review reminders before they drift.
@@ -25,6 +28,7 @@ Use `workspace-memory` strictly for **active cross-client handoff state** and **
 - To rebind paths on an identical existing record, pass the full replacement `paths` list with `replace_paths=true`.
 
 ## Before Switching Clients or `/compact`
-- Publish the verified state with `checkpoint_put(project, goal, done, next, validation, expected_revision, worktree, actor, claim_id?)` (or use the MCP prompt `handoff`).
+- Publish the verified state with `checkpoint_put(project, goal, stage, done, next, validation, expected_revision, worktree, actor, claim_id?)` (or use the MCP prompt `handoff`).
+- Pair the current goal with its stage (discussion, decided, authorized within a confirmed scope, or completed). Note blockers and a proposed next step. Avoid repeating the work log.
 - Report whether `HANDOFF.md` synced cleanly.
 - On revision conflict, re-read `handoff_pack`, preserve the peer agent's `done` / `validation` items, and retry with the latest `expected_revision`.

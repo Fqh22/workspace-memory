@@ -54,9 +54,9 @@ def make_protocol_handlers(
         if name == "resume":
             raw_budget = args.get("budget_tokens")
             try:
-                budget = max(100, min(10000, int(raw_budget))) if raw_budget not in (None, "") else 3000
+                budget = max(100, min(10000, int(raw_budget))) if raw_budget not in (None, "") else 1000
             except (TypeError, ValueError):
-                budget = 3000
+                budget = 1000
             pack_text = ""
             if project:
                 try:
@@ -71,7 +71,7 @@ def make_protocol_handlers(
                     f"请续接项目「{target}」的工作。\n"
                     "1. 核对当前项目名、在途声明和 `expected_revision`。\n"
                     "2. 如果新鲜度为 stale 或 unknown，先核对 `git status` / `git diff` 再采信旧结论。\n"
-                    "3. 说明未决问题，并直接从 `next` 第一条继续。"
+                    "3. 以当前请求为准。核实现场与授权范围，阶段和 `next` 只描述上次状态，不构成新授权。"
                 )
                 if pack_text:
                     body += f"\n\n---\n\n{pack_text}"
@@ -83,7 +83,7 @@ def make_protocol_handlers(
                     f"Resume work for project '{target}'.\n"
                     "1. Confirm the project name, active claims, and `expected_revision`.\n"
                     "2. If freshness is stale or unknown, check `git status` / `git diff` before trusting prior claims.\n"
-                    "3. Note any open questions and continue from the first `next` item."
+                    "3. Follow the current request and verify scope. Stage and `next` are history, never new permission."
                 )
                 if pack_text:
                     body += f"\n\n---\n\n{pack_text}"
@@ -119,7 +119,7 @@ def make_protocol_handlers(
                     f"请为项目「{target}」发布交接检查点{rev_note}。\n"
                     "1. 先调用 `handoff_pack` 确认最新状态与 `expected_revision`。\n"
                     f"2. 使用 `checkpoint_put`（携带 `expected_revision`{actor_note}）保留已有成果，"
-                    "追加已实跑验证结果，并留下一条具体的下一步。\n"
+                    "注明目标和阶段 stage、已验证结果及阻塞。下一步只作建议。\n"
                     "3. 报告 `HANDOFF.md` 是否已同步；若遇版本冲突，保留另一位 Agent 的 `done` / `validation` 条目后重试。"
                 )
                 desc = "在切换 Agent 或结束会话前发布已验证的 HANDOFF.md 检查点"
@@ -128,7 +128,7 @@ def make_protocol_handlers(
                     f"Publish a verified checkpoint for project '{target}'{rev_note}.\n"
                     "1. Call `handoff_pack` first to read the latest state and `expected_revision`.\n"
                     f"2. Call `checkpoint_put` (passing `expected_revision`{actor_note}) to preserve existing work, "
-                    "record verified results, and leave one concrete next step.\n"
+                    "record goal, stage, verified results, blockers and a proposed next step.\n"
                     "3. Report whether `HANDOFF.md` synced; on revision conflict, preserve the peer's `done` / `validation` items and retry."
                 )
                 desc = "Publish a verified checkpoint to HANDOFF.md before switching agents or ending the session."
@@ -150,7 +150,7 @@ def make_protocol_handlers(
             body = (
                 f"请为项目「{target}」记录一条持久的、绑定文件路径的决策或踩坑提醒。{extra}\n"
                 "调用 `remember(project=..., kind=\"decision\"|\"pitfall\", title=..., content=..., paths=[...], supersedes_id=...)`。\n"
-                "只保存后续改到该路径时容易再踩的约束或结论，不要记录临时调试日志；若替代旧规则请传入 `supersedes_id`。"
+                "先 recall 查重。只保存项目现场难以还原的依据、条件和防坑经验。用户明确约束才用 guardrail，临时进度留在交接。替代旧规则请传入 `supersedes_id`。"
             )
             desc = "保存一条绑定文件路径的持久决策或防坑提醒"
         else:
@@ -163,7 +163,7 @@ def make_protocol_handlers(
             body = (
                 f"Save a durable, path-scoped decision or pitfall for project '{target}'.{extra}\n"
                 'Call `remember(project=..., kind="decision"|"pitfall", title=..., content=..., paths=[...], supersedes_id=...)`.\n'
-                "Capture only non-obvious constraints another agent would re-hit when editing those paths; "
+                "Check recall first. Keep non-obvious evidence and limits. Reserve guardrail for explicit constraints; "
                 "pass `supersedes_id` when replacing an obsolete rule."
             )
             desc = "Save a durable path-scoped decision or pitfall so future edits automatically surface it."

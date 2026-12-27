@@ -411,6 +411,14 @@ def test_manual_board_direction_is_not_inferred(tmp_path: Path, monkeypatch):
         monkeypatch.setenv("WORKSPACE_MEMORY_LANG", "zh")
         assert "无法判断" in freshness.format_publish_status(pub)
         assert "new task" in board.read_text(encoding="utf-8")
+        old = store.get_checkpoint("board")
+        snapshot = store.snapshot_handoff("board", worktree=str(ws / "board"), clear_unpublished=True)
+        assert snapshot["snapshotSaved"] and snapshot["clearedUnpublished"] == 1
+        assert snapshot["publishState"]["state"] == "manual_file_only"
+        assert store.get_memory(old.id).status == "superseded"
+        assert store.get_memory(old.id).content == old.content
+        assert store.get_snapshot("board", snapshot["revision"])
+        assert "new task" in board.read_text(encoding="utf-8")
     finally:
         store.close()
 
@@ -522,5 +530,76 @@ def test_resolution_lifecycle(tmp_path, monkeypatch):
                "--id", str(bound), "--evidence", "reproduced"]
         assert json.loads(subprocess.check_output(cmd, env=env))["ok"]
         assert store.recall("", project="demo", path="src/a.py")[0].id == bound
+    finally:
+        store.close()
+
+
+def test_explicit_pack_query(tmp_path, monkeypatch):
+    _, db, ws, _ = _setup_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("WORKSPACE_MEMORY_PROJECT_AUTHORITY", "auto")
+    repo = ws / "demo"
+    _init_repo(repo)
+    (repo / "HANDOFF.md").write_text("## Next\n" + "current tasks\n" * 500 +
+        "旧检索评测中原词 100% top-3，改说法 33% top-1，无关问题也有强制排名。", encoding="utf8")
+    store = Store(db)
+    try:
+        tools = _make_handlers(store)
+        args = dict(project="demo", worktree=str(repo), budget_tokens=1000)
+        query = "只看当时的模型单轮排名就改主聊模型可靠吗？上次多轮复核有什么具体现象？"
+        mid, _ = store.remember("demo", "pitfall", "主聊模型", "多轮耗时 55–115s",
+                                meta={"paths": ["model.py"]})
+        store.remember("other", "pitfall", "主聊模型", "多轮 secret")
+        store.remember("demo", "pitfall", "主聊模型", "多轮 expired", meta={"expires_at": "2001-01-01"})
+        plain = store.handoff_pack(**args)
+        assert "33%" not in plain["text"] and "55–115" not in plain["text"]
+        assert store.handoff_pack(**args, query=" ") == plain
+        assert store.handoff_pack(**args, query="zzzznotfound") == plain
+        assert store.handoff_pack(**args, query="模型多轮之外哪些条件值得重新检查？") == plain
+        assert "55–115" not in store.handoff_pack("demo", query=query)["text"]
+        with patch.object(store, "_touch_usage", side_effect=AssertionError):
+            text = tools["handoff_pack"]({**args, "query": query})["content"][0]["text"]
+        assert "55–115" in text and "secret" not in text and "多轮 expired" not in text
+        result = store.handoff_pack(**args, query="旧检索评测中原词和改说法各有什么数字、统计口径？")
+        assert "33% top-1" in result["text"] and "current tasks" in result["text"]
+        assert result["estTokens"] <= 1000
+        tools["memory_update"](dict(project="demo", id=mid, resolution="resolve", evidence="tested"))
+        assert "55–115" not in store.handoff_pack(**args, query=query)["text"]
+    finally:
+        store.close()
+
+
+def test_focused_handoff_and_shared_writes(tmp_path, monkeypatch):
+    _, db, ws, _ = _setup_env(tmp_path, monkeypatch)
+    repo = ws / "demo"
+    _init_repo(repo)
+    store = Store(db)
+    try:
+        tools = _make_handlers(store)
+        args = dict(project="demo", worktree=str(repo))
+        rule = dict(title="deploy gate", content="original evidence " * 60, priority="guardrail",
+                    summary="only after approval", revisit_when="policy changes", kind="decision")
+        invalid = dict(title="do not pin", content="temporary", expires_at="invalid")
+        assert tools["checkpoint_put"]({**args, "stage": "authorized", "next": ["ship"]})["isError"]
+        result = tools["checkpoint_put"]({**args, "stage": "discussion", "goal": "release",
+                                          "pin_decisions": [rule, invalid, dict(rule, scope="workspace")]})
+        assert result["structuredContent"]["skipped_pins"] == [2, 3]
+        mid, = result["structuredContent"]["pinned_decisions"]
+        assert store.get_memory(mid).content == rule["content"].strip()
+        assert not store.recall("temporary", project="demo")
+        assert tools["remember"]({**invalid, "project": "demo"})["isError"]
+        assert not tools["remember"]({**rule, "project": "demo", "title": "direct"}).get("isError")
+        assert store.recent(project="demo", limit=1)[0].meta == store.get_memory(mid).meta
+        for n in range(43):
+            store.remember("demo", "decision", f"history {n}", f"ordinary note {n}")
+        text = store.handoff_pack(**args)["text"]
+        for term in ("[discussion] release", "[guardrail]", "only after approval", "policy changes", "history 42"):
+            assert term in text
+        assert "original evidence" not in text and "history 41" not in text
+        assert "history 41" in store.handoff_pack(**args, budget_tokens=3000)["text"]
+        rev = store.handoff_pack(**args)["handoffRevision"]
+        tools["checkpoint_put"]({**args, "expected_revision": rev, "goal": "different task"})
+        assert "[discussion]" not in store.handoff_pack(**args)["text"]
+        old, _ = store.remember("demo", "pitfall", "old lesson", "longkeyword " * 100, meta={"paths": ["a.py"]})
+        assert f"recall #{old}" in store.handoff_pack(**args, query="longkeyword")["text"]
     finally:
         store.close()

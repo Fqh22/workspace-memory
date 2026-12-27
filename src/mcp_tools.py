@@ -12,6 +12,7 @@ from mcp_handoff_tools import (  # noqa: F401 (re-exported public helpers)
     _t,
     err,
     make_handoff_handlers,
+    memory_options,
     ok,
     orphan_project_hint,
     publish_result,
@@ -147,65 +148,19 @@ def make_handlers(
     def tool_remember(args: dict[str, Any]) -> dict[str, Any]:
         store = get_store()
         default_proj = "未归类" if envcfg.lang() == "zh" else "uncategorized"
-        scope_arg = (args.get("scope") or "").strip().lower()
-        if scope_arg and scope_arg not in ("project", "workspace"):
-            return err(_t("scope must be 'project' or 'workspace'.", "scope 只能是 project 或 workspace"))
-        prio_arg = (args.get("priority") or "").strip().lower()
-        if prio_arg and prio_arg not in ("normal", "guardrail"):
-            return err(_t("priority must be 'normal' or 'guardrail'.", "priority 只能是 normal 或 guardrail"))
+        try:
+            options = memory_options(args)
+        except ValueError as exc:
+            return err(str(exc))
+        scope_arg = options["meta"].get("scope")
         raw_proj = (args.get("project") or "").strip()
         if scope_arg == "workspace" and raw_proj not in ("工作区", "workspace"):
             project = "工作区" if envcfg.lang() == "zh" else "workspace"
         else:
             project = raw_proj or default_proj
-        raw_paths = args.get("paths")
-        replace_paths = args.get("replace_paths") is True
-        if replace_paths and (not isinstance(raw_paths, list) or not 1 <= len(raw_paths) <= 12
-                              or any(not isinstance(p, str) or not p.strip() for p in raw_paths)):
-            return err(_t(
-                "replace_paths requires a complete paths list of 1 to 12 project-relative paths.",
-                "重绑需要提供完整的 paths 列表，包含 1 至 12 个项目相对路径。",
-            ))
-        clean_paths = (
-            [str(p).strip() for p in raw_paths if str(p).strip()][:12]
-            if isinstance(raw_paths, list) else []
-        )
-        meta: dict[str, Any] = {}
-        if clean_paths:
-            meta["paths"] = clean_paths
-        if scope_arg:
-            meta["scope"] = scope_arg
-        if prio_arg:
-            meta["priority"] = prio_arg
-        revisit_when = str(args.get("revisit_when") or "").strip()
-        if revisit_when:
-            meta["revisit_when"] = revisit_when[:240]
-        raw_exp = args.get("expires_at")
-        if raw_exp is None:
-            raw_exp = args.get("review_by")
-        if raw_exp is not None and str(raw_exp).strip() != "":
-            from store import _parse_expiry_date
-
-            try:
-                meta["expires_at"] = _parse_expiry_date(str(raw_exp))
-            except ValueError as exc:
-                return err(str(exc))
-        raw_sup = args.get("supersedes_id")
-        sup_id = (
-            int(raw_sup)
-            if (isinstance(raw_sup, int) and not isinstance(raw_sup, bool))
-            or (isinstance(raw_sup, str) and raw_sup.isdigit())
-            else None
-        )
-        mid, created = store.remember(
-            project=project,
-            kind=args.get("kind") or "fact",
-            title=args.get("title") or "",
-            content=args.get("content") or "",
-            meta=meta or None,
-            supersedes_id=sup_id,
-            replace_paths=replace_paths,
-        )
+        clean_paths = options["meta"].get("paths")
+        replace_paths = options["replace_paths"]
+        mid, created = store.remember(project=project, **options)
         hint = orphan_project_hint(project)
         if not created:
             existing = store.get_memory(mid)
@@ -221,8 +176,10 @@ def make_handlers(
                     f"相同内容已存在（id={mid}，状态 {existing.status}），未重新启用。{hint}",
                 ))
             note = ""
+            if existing and any(existing.meta.get(k) != v for k, v in options["meta"].items() if k != "paths"):
+                note = _t(" Metadata unchanged. Review the existing record.", "元数据未修改，请核对原记录。")
             if clean_paths and clean_paths != bound:
-                note = _t(
+                note += _t(
                     " Paths unchanged. Pass the complete paths list with replace_paths=true to rebind.",
                     "路径未改变。确认替换时请提供完整的 paths 并设置 replace_paths=true。",
                 )
