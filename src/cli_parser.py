@@ -14,9 +14,9 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "More commands (use COMMAND --help for options)\n"
-            "  Inspect      state  projects  overview  recent  get  schema  sessions\n"
-            "  Handoffs     handoff  handoff_put  pack  checkpoint  draft  relay  sync-from-file  snapshot\n"
-            "  Maintenance  update  prune  cleanup  restore  backup  backup-restore  decisions  reopen  cache  hook  ingest\n\n"
+            "  Inspect      state  projects  overview  recent  get  schema\n"
+            "  Handoffs     handoff  handoff_put  pack  checkpoint  draft  sync-from-file  snapshot\n"
+            "  Maintenance  update  prune  cleanup  restore  backup  backup-restore  feedback  pitfall  hook\n\n"
             "Run workspace-memory without arguments to serve MCP on stdio.\n"
             "Use uvx workspace-memory --lite for a five-tool stdio server."
         ),
@@ -71,19 +71,16 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_publish.add_argument("--file", type=Path, required=True, help="Reviewed UTF-8 Markdown summary file")
     p_publish.add_argument("--expected-revision", help="SHA-256 of existing HANDOFF.md")
 
+    p_fix = sub.add_parser("pitfall", help="Resolve or reopen a verified project pitfall")
+    p_fix.add_argument("action", choices=("resolve", "reopen"))
+    p_fix.add_argument("--project", required=True)
+    p_fix.add_argument("--id", type=int, required=True)
+    p_fix.add_argument("--evidence", required=True)
+
     p_u = sub.add_parser("update")
     p_u.add_argument("--id", type=int, required=True)
     p_u.add_argument("--title", default=None)
     p_u.add_argument("--content", default=None)
-
-    # ---- 页面层（长文档：目录 + 块） ----
-    p_pg = sub.add_parser("pages", help="Long-document page layer: index/list/search/stats")
-    p_pg.add_argument("--project", required=True)
-    p_pg.add_argument("--dir", default=None, help="Directory to index")
-    p_pg.add_argument("--pattern", default="*.md")
-    p_pg.add_argument("--query", default=None)
-    p_pg.add_argument("--limit", type=int, default=20)
-    p_pg.add_argument("--reindex", action="store_true", help="Re-index unconditionally (ignore SHA)")
 
     p_g = sub.add_parser("get")
     p_g.add_argument("--id", type=int, required=True)
@@ -95,6 +92,7 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     # ---- v0.5：上下文包 / 结构化状态 / 缓存度量 ----
     p_pk = sub.add_parser("pack")
     p_pk.add_argument("--project", required=True)
+    p_pk.add_argument("--worktree", help="Absolute worktree for verified project facts")
     p_pk.add_argument("--budget", type=int, default=3000)
     p_pk.add_argument("--meta", action="store_true")
 
@@ -105,24 +103,11 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_cp.add_argument("--expected-revision")
     p_cp.add_argument("--realign", action="store_true", help="Realign an externally edited managed HANDOFF.md from full fields")
 
-    p_ca = sub.add_parser("cache")
-    p_ca.add_argument("--project", default=None)
-    p_ca.add_argument("--limit", type=int, default=20)
-
-    p_rl = sub.add_parser("relay")
-    p_rl.add_argument("--project", default=None)
-    p_rl.add_argument("--limit", type=int, default=100)
-
-    p_se = sub.add_parser("sessions")
-    p_se.add_argument("--project", default=None)
-    p_se.add_argument("--limit", type=int, default=20)
-
     sub.add_parser("schema")
 
     # ---- v0.6：体检 / 清理 / 恢复 / 草稿 ----
     p_doc = sub.add_parser("doctor", help="Verify local configuration and store routing with --plain")
     p_doc.add_argument("--plain", action="store_true", help="Show local client setup and diagnostic checks")
-    p_doc.add_argument("--probe", type=int, help="Opt in to inspecting N local DSH session logs")
 
     p_cl = sub.add_parser("cleanup")
     p_cl.add_argument("--apply", action="store_true", help="Apply soft-archival (default is dry-run plan)")
@@ -142,20 +127,6 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_fb = sub.add_parser("feedback", help="Record retrieval quality feedback for a memory")
     p_fb.add_argument("--id", type=int, required=True)
     p_fb.add_argument("--rating", choices=("helpful", "stale"), required=True)
-
-    p_exp = sub.add_parser("export", help="Export a portable project memory bundle (JSON)")
-    p_exp.add_argument("--project", required=True)
-    p_exp.add_argument("--output", type=Path, required=True)
-    p_exp.add_argument("--no-redact", action="store_true", help="Keep raw home paths and secret-like tokens")
-    p_exp.add_argument("--include-superseded", action="store_true", help="Include superseded memory records")
-
-    p_imp = sub.add_parser("import", help="Import a portable project memory bundle (JSON)")
-    p_imp.add_argument("--file", type=Path, required=True)
-    p_imp.add_argument("--project", default=None, help="Override target project name")
-    p_imp.add_argument("--write-handoff", action="store_true", help="Write/sync HANDOFF.md on import")
-    p_imp.add_argument("--dry-run", action="store_true", help="Preview import counts without writing")
-    p_imp.add_argument("--force", action="store_true", help="Overwrite a different existing HANDOFF.md")
-    p_imp.add_argument("--expected-revision", default=None, help="Overwrite only if current HANDOFF.md matches revision")
 
     p_bak = sub.add_parser("backup", help="Create a verified local backup of memory.db and project metadata")
     p_bak.add_argument("--output-dir", type=Path, default=None, help="Backup snapshots directory")
@@ -178,19 +149,6 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_snap.add_argument("--project", default="")
     p_snap.add_argument("--worktree", default="")
     p_snap.add_argument("--clear-unpublished", action="store_true", help="Supersede stale DB checkpoint for manual boards")
-
-    p_dec = sub.add_parser("decisions", help="Show decision/pitfall evolution ledger and revisit conditions")
-    p_dec.add_argument("--project", default="")
-    p_dec.add_argument("--active-only", action="store_true")
-    p_dec.add_argument("--only-revisit", action="store_true")
-    p_dec.add_argument("--limit", type=int, default=50)
-    p_dec.add_argument("--plain", action="store_true")
-
-    p_reo = sub.add_parser("reopen", help="Assemble a reopen brief for resuming a paused project")
-    p_reo.add_argument("--project", default="")
-    p_reo.add_argument("--worktree", default="")
-    p_reo.add_argument("--budget", type=int, default=1500)
-    p_reo.add_argument("--plain", action="store_true")
 
     p_rs = sub.add_parser("restore")
     p_rs.add_argument("--id", type=int, required=True)
@@ -218,15 +176,6 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_pv.add_argument("--worktree", default="")
     p_pv.add_argument("--budget", type=int, default=1000)
     p_pv.add_argument("--plain", action="store_true")
-
-    # 变更记录 → 记忆（增量、不调模型）
-    p_ing = sub.add_parser("ingest")
-    p_ing.add_argument("--project", default="")
-    p_ing.add_argument("--file", default="")
-    p_ing.add_argument("--root", default="")
-    p_ing.add_argument("--limit", type=int, default=0)
-    p_ing.add_argument("--all-entries", action="store_true")
-    p_ing.add_argument("--dry-run", action="store_true")
 
     # 项目注册与合并
     p_proj = sub.add_parser("project", help="Register subdirectory projects or merge renamed projects")

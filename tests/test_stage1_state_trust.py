@@ -1,4 +1,4 @@
-"""Stage 1 state-trust regression tests: identity, drift guard, manual honesty, bundles, and backups."""
+"""Stage 1 state-trust regression tests: identity, drift guard, manual honesty, and backups."""
 from __future__ import annotations
 
 import importlib
@@ -19,8 +19,6 @@ CLI = SRC / "cli.py"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-import bundle as bundle_mod  # noqa: E402
-import embed as embed_mod  # noqa: E402
 import mcp_tools  # noqa: E402
 import paths as paths_mod  # noqa: E402
 import projects as projects_mod  # noqa: E402
@@ -66,7 +64,6 @@ def _setup_env(tmp_path: Path, monkeypatch, *, lang: str = "en") -> tuple[dict[s
         monkeypatch.setenv(k, v)
     importlib.reload(paths_mod)
     importlib.reload(projects_mod)
-    importlib.reload(embed_mod)
     projects_mod._CACHE["at"] = 0.0
     projects_mod._CACHE["dirs"] = []
     full_env = os.environ.copy()
@@ -176,7 +173,7 @@ def test_nodir_revision_guard_and_register_migration(tmp_path: Path, monkeypatch
     _env, db_path, ws, ho = _setup_env(tmp_path, monkeypatch, lang="en")
     store = Store(db_path)
     try:
-        store.checkpoint_put("ghost-proj", {"goal": "v1"}, render_handoff=True, reembed=False)
+        store.checkpoint_put("ghost-proj", {"goal": "v1"}, render_handoff=True)
         fallback = ho / "ghost-proj.md"
         assert fallback.is_file()
 
@@ -309,7 +306,7 @@ def test_file_first_crash_safety_and_manual_honesty(tmp_path: Path, monkeypatch)
         handlers = _make_handlers(store)
 
         # 1. File-first crash safety with rollback: DB failure after file write restores v1 & avoids disk_drifted lock
-        store.checkpoint_put("crash-proj", {"goal": "v1"}, render_handoff=True, reembed=False)
+        store.checkpoint_put("crash-proj", {"goal": "v1"}, render_handoff=True)
         _, rev1 = store.published_handoff("crash-proj")
         with patch.object(store, "_touch_project", side_effect=sqlite3.OperationalError("simulated crash")):
             with pytest.raises(sqlite3.OperationalError):
@@ -345,119 +342,6 @@ def test_file_first_crash_safety_and_manual_honesty(tmp_path: Path, monkeypatch)
         assert store.get_checkpoint("crash-proj") is None
     finally:
         store.close()
-
-
-def test_bundle_faithful_restore_conflict_and_snapshot_alignment(tmp_path: Path, monkeypatch):
-    _env, db_path, ws, _ho = _setup_env(tmp_path, monkeypatch, lang="en")
-    src_dir = ws / "src-proj"
-    _init_repo(src_dir)
-    dst_dir = ws / "dst-proj"
-    _init_repo(dst_dir)
-
-    src = Store(tmp_path / "src.db")
-    dst = Store(tmp_path / "dst.db")
-    try:
-        # Case A: Manual board diverged from DB checkpoint -> exact manual content restored, stays manual
-        src.checkpoint_put("src-proj", {"goal": "ONLY_DB"}, render_handoff=False, reembed=False)
-        manual_text = "# Manual Truth\nONLY_FILE\n"
-        (src_dir / "HANDOFF.md").write_text(manual_text, encoding="utf-8")
-        b_manual = tmp_path / "manual.json"
-        bundle_mod.export_project(src, "src-proj", b_manual, redact=False)
-
-        imp_m = bundle_mod.import_project(dst, b_manual, target_project="dst-proj", write_handoff=True)
-        assert imp_m["handoffWritten"] is True
-        restored_m = (dst_dir / "HANDOFF.md").read_text(encoding="utf-8")
-        assert restored_m == manual_text
-        assert not restored_m.startswith("<!--")
-        assert "published_revision" not in dst.get_checkpoint("dst-proj").meta
-
-        # Case B1: Existing different manual HANDOFF.md is preserved untouched without force/expected_revision
-        (dst_dir / "HANDOFF.md").write_text("# Newer Target\nDO NOT OVERWRITE\n", encoding="utf-8")
-        _, newer_rev = dst.published_handoff("dst-proj")
-        imp_keep = bundle_mod.import_project(dst, b_manual, target_project="dst-proj", write_handoff=True)
-        assert imp_keep["handoffWritten"] is False
-        assert imp_keep.get("handoffStatus") == "manual"
-        assert "DO NOT OVERWRITE" in (dst_dir / "HANDOFF.md").read_text(encoding="utf-8")
-
-        # Matching expected_revision explicitly overwrites manual target
-        imp_ok = bundle_mod.import_project(
-            dst, b_manual, target_project="dst-proj", write_handoff=True, expected_revision=newer_rev,
-        )
-        assert imp_ok["handoffWritten"] is True
-        assert (dst_dir / "HANDOFF.md").read_text(encoding="utf-8") == manual_text
-
-        # Case B2: Existing different managed HANDOFF.md raises HandoffConflict unless force or matching rev
-        dst_m_conf = ws / "dst-managed-conflict"
-        _init_repo(dst_m_conf)
-        pub_c: dict[str, str] = {}
-        dst.checkpoint_put(
-            "dst-managed-conflict", {"goal": "Newer managed goal"},
-            render_handoff=True, reembed=False, publication=pub_c,
-        )
-        assert pub_c["status"] == "synced"
-        _, managed_rev = dst.published_handoff("dst-managed-conflict")
-        with pytest.raises(projects_mod.HandoffConflict):
-            bundle_mod.import_project(dst, b_manual, target_project="dst-managed-conflict", write_handoff=True)
-        assert "Newer managed goal" in (dst_m_conf / "HANDOFF.md").read_text(encoding="utf-8")
-
-        imp_force = bundle_mod.import_project(
-            dst, b_manual, target_project="dst-managed-conflict", write_handoff=True, force=True,
-        )
-        assert imp_force["handoffWritten"] is True
-        assert (dst_m_conf / "HANDOFF.md").read_text(encoding="utf-8") == manual_text
-
-        # Matching expected_revision also succeeds on managed target (starting from a fresh managed file)
-        dst_m_rev = ws / "dst-managed-rev"
-        _init_repo(dst_m_rev)
-        pub_r: dict[str, str] = {}
-        dst.checkpoint_put(
-            "dst-managed-rev", {"goal": "Another managed goal"},
-            render_handoff=True, reembed=False, publication=pub_r,
-        )
-        assert pub_r["status"] == "synced"
-        _, managed_rev2 = dst.published_handoff("dst-managed-rev")
-        assert managed_rev2 != managed_rev
-        imp_rev = bundle_mod.import_project(
-            dst, b_manual, target_project="dst-managed-rev", write_handoff=True, expected_revision=managed_rev2,
-        )
-        assert imp_rev["handoffWritten"] is True
-        assert (dst_m_rev / "HANDOFF.md").read_text(encoding="utf-8") == manual_text
-
-        # Case C: Managed board hand-edited -> verbatim restore without double markers + drift guard intact
-        clean_dir = ws / "clean-managed"
-        _init_repo(clean_dir)
-        dst_managed = ws / "dst-managed"
-        _init_repo(dst_managed)
-        src.checkpoint_put("clean-managed", {"goal": "Plan A"}, render_handoff=True, reembed=False)
-        edited_managed = (clean_dir / "HANDOFF.md").read_text(encoding="utf-8").replace("Plan A", "Plan B")
-        (clean_dir / "HANDOFF.md").write_text(edited_managed, encoding="utf-8")
-        b_edited = tmp_path / "edited.json"
-        bundle_mod.export_project(src, "clean-managed", b_edited, redact=False)
-        bundle_mod.import_project(dst, b_edited, target_project="dst-managed", write_handoff=True)
-        got_edited = (dst_managed / "HANDOFF.md").read_text(encoding="utf-8")
-        assert got_edited == edited_managed
-        assert got_edited.count(projects_mod.HANDOFF_MARKER) == 1
-        assert "published_revision" not in dst.get_checkpoint("dst-managed").meta
-
-        # Case D: Unredacted managed round-trip preserves SHA-256 revision matching imported snapshot
-        round_src = ws / "round-src"
-        _init_repo(round_src)
-        round_dst = ws / "round-dst"
-        _init_repo(round_dst)
-        src.checkpoint_put("round-src", {"goal": "Aligned"}, render_handoff=True, reembed=False)
-        src.save_publish_snapshot("round-src", actor="tester", include_checkpoint_meta=True)
-        _, orig_rev = src.published_handoff("round-src")
-        b_round = tmp_path / "round.json"
-        bundle_mod.export_project(src, "round-src", b_round, redact=False)
-        imp_r = bundle_mod.import_project(dst, b_round, target_project="round-dst", write_handoff=True)
-        assert imp_r["handoffWritten"] is True and imp_r["snapshotsImported"] == 1
-        _, dst_rev = dst.published_handoff("round-dst")
-        assert dst_rev == orig_rev
-        assert dst.get_snapshot("round-dst", dst_rev) is not None
-        assert dst.get_checkpoint("round-dst").meta["published_revision"] == dst_rev
-    finally:
-        src.close()
-        dst.close()
 
 
 def test_backup_workspace_data_and_cli_rotation(tmp_path: Path, monkeypatch):
@@ -502,3 +386,141 @@ def test_backup_workspace_data_and_cli_rotation(tmp_path: Path, monkeypatch):
         assert json.loads(r.stdout)["ok"] is True
     remaining = sorted(p.name for p in out_dir.iterdir() if p.is_dir() and p.name.startswith("wm-backup-"))
     assert len(remaining) == 2
+
+
+def test_manual_board_direction_is_not_inferred(tmp_path: Path, monkeypatch):
+    import freshness
+
+    _, db, ws, _ = _setup_env(tmp_path, monkeypatch)
+    (ws / "board").mkdir()
+    store = Store(db)
+    try:
+        store.checkpoint_put("board", {"goal": "old"})
+        assert store.publish_state("board")["state"] == "synced"
+        board = ws / "board" / "HANDOFF.md"
+        board.write_text("# Manual\n## Next\nnew task\n", encoding="utf-8")
+        pub = store.snapshot_handoff("board")["publishState"]
+        assert pub["state"] == "manual_diverged" and not pub["has_unpublished_checkpoint"]
+        assert "last published revision" in freshness.format_publish_status(pub)
+        assert "new task" in store.handoff_pack("board")["text"]
+        store.checkpoint_put("board", {"goal": "db only"})
+        pub = store.publish_state("board")
+        assert pub["state"] == "manual_unpublished"
+        assert "Recency unknown" in freshness.format_publish_status(pub)
+        assert "newer" not in pub["detail"]
+        monkeypatch.setenv("WORKSPACE_MEMORY_LANG", "zh")
+        assert "无法判断" in freshness.format_publish_status(pub)
+        assert "new task" in board.read_text(encoding="utf-8")
+    finally:
+        store.close()
+
+
+def test_verified_pack_across_entrypoints(tmp_path: Path, monkeypatch):
+    import wm_hooks
+
+    env, db, ws, _ = _setup_env(tmp_path, monkeypatch)
+    for key in ("WORKSPACE_MEMORY_PROJECT_AUTHORITY", "DSH_RAG_PROJECT_AUTHORITY", "RAG_PROJECT_AUTHORITY"):
+        monkeypatch.delenv(key, raising=False)
+        env.pop(key, None)
+    repo = ws / "repo"
+    _init_repo(repo)
+    nested = repo / "nested"
+    _init_repo(nested)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "--detach", str(linked))
+    store = Store(db)
+    try:
+        store.remember("repo", "decision", "KEEP_ME", "always check")
+        store.remember("repo", "pitfall", "OLD_RULE", "expired", meta={"expires_at": "2000-01-01"})
+        store.remember("repo", "decision", "PATH_RULE", "bound", meta={"paths": ["src/a.py"]})
+        store.remember("repo", "fact", "EXPLICIT", "ordinary")
+        store.remember("repo", "decision", "ARCHIVED_SOURCE", "unverified", source="archive")
+        store.remember("repo", "decision", "INFERRED", "legacy", meta={"inferred": True})
+        assert "KEEP_ME" in store.handoff_pack("repo", worktree=str(repo), fact_limit=1)["text"]
+        store.remember("repo", "decision", "RETIRED", "old", status="superseded")
+        for worktree in (None, ".", str(ws), str(nested), str(tmp_path / "missing")):
+            pack = store.handoff_pack("repo", worktree=worktree)
+            assert not pack["projectAuthority"] and "KEEP_ME" not in pack["text"]
+        for root in (repo, linked):
+            pack = store.handoff_pack("repo", worktree=str(root))
+            assert pack["factCount"] == 1 and "KEEP_ME" in pack["text"]
+            assert "KEEP_ME" in wm_hooks.context(store, "repo", root)
+            result = _make_handlers(store)["handoff_pack"]({"project": "repo", "worktree": str(root)})
+            assert "KEEP_ME" in result["content"][0]["text"]
+        run = subprocess.run([sys.executable, "-B", str(CLI), "pack", "--project", "repo",
+                              "--worktree", str(repo)], env=env, capture_output=True, check=True)
+        assert "KEEP_ME" in json.loads(run.stdout)["text"]
+        projects_mod.register_project("child", nested)
+        store.remember("child", "decision", "CHILD_ONLY", "registered")
+        assert "KEEP_ME" not in store.handoff_pack("repo", worktree=str(nested))["text"]
+        assert "CHILD_ONLY" in store.handoff_pack("child", worktree=str(nested))["text"]
+        monkeypatch.setenv("RAG_PROJECT_AUTHORITY", "on")
+        monkeypatch.setenv("WORKSPACE_MEMORY_PROJECT_AUTHORITY", "off")
+        assert not store.handoff_pack("repo", worktree=str(repo))["projectAuthority"]
+        monkeypatch.setenv("WORKSPACE_MEMORY_PROJECT_AUTHORITY", "on")
+        pack = store.handoff_pack("repo")
+        assert "EXPLICIT" in pack["text"] and "OLD_RULE" not in pack["text"]
+    finally:
+        store.close()
+
+
+def test_pack_skips_oversize_records_and_reserves_decisions():
+    import card
+
+    facts = [
+        {"kind": "decision", "title": "IMPORTANT", "content": "rule A\n\nrule B"},
+        {"kind": "fact", "title": "LARGE", "content": "x" * 5000 + "\n\norphan paragraph"},
+    ]
+    for board in ("## Next\nresume", "## Next\nresume\n\n## History\n" + "word " * 2000):
+        pack = card.build_pack("p", board, {}, facts, budget_tokens=1000)
+        assert "IMPORTANT" in pack["text"] and "rule A\n\nrule B" in pack["text"]
+        assert "orphan paragraph" not in pack["text"] and "LARGE" not in pack["text"]
+        assert "resume" in pack["text"] and "facts" in pack["truncated"]
+        assert pack["estTokens"] <= 1000
+
+
+def test_resolution_lifecycle(tmp_path, monkeypatch):
+    env, db, ws, _ = _setup_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("WORKSPACE_MEMORY_PROJECT_AUTHORITY", "auto")
+    env["WORKSPACE_MEMORY_PROJECT_AUTHORITY"] = "auto"
+    repo = ws / "demo"
+    _init_repo(repo)
+    other = ws / "other"
+    _init_repo(other)
+    store = Store(db)
+    try:
+        tools = _make_handlers(store)
+        mid, _ = store.remember("demo", "pitfall", "phantomerror", "previous defect")
+        bound, _ = store.remember("demo", "pitfall", "bounderror", "rule", meta={"paths": ["src/a.py"]})
+        rule, _ = store.remember("demo", "decision", "guard", "keep")
+        req = {"id": mid, "project": "demo", "resolution": "resolve", "evidence": "regression case passed"}
+        update = tools["memory_update"]
+        for bad in ({"id": rule}, {"project": "other"}, {"evidence": ""}, {"content": "rewrite"},
+                    {"resolution": "reopen"}, {"id": True}):
+            assert update({**req, **bad}).get("isError")
+        assert "phantomerror" in store.handoff_pack("demo", worktree=str(repo), budget_tokens=6000)["text"]
+        assert store.recall("", project="demo", path="src/a.py")
+        for identifier in (mid, bound, mid):
+            assert not update({**req, "id": identifier}).get("isError")
+        assert not store.recall("", project="demo", path="src/a.py")
+        assert not store.recall("phantomerror", project="demo")
+        assert "phantomerror" not in store.handoff_pack("demo", worktree=str(repo), budget_tokens=6000)["text"]
+        assert not store.get_memories_by_ids("demo", [mid, bound])
+        assert store.recall("phantomerror", project="demo", include_superseded=True)[0].id == mid
+        old = tools["recall"]({"project": "demo", "ids": [mid], "include_superseded": True})
+        assert "regression case passed" in old["content"][0]["text"]
+        assert len(store.get_memory(mid).meta["resolution_history"]) == 1
+        assert store.get_memory(mid).content == "previous defect"
+        assert store.remember("demo", "pitfall", "phantomerror", "previous defect") == (mid, False)
+        assert store.get_memory(mid).status == "superseded"
+        with pytest.raises(ValueError):
+            store.remember("demo", "pitfall", "phantomerror", "previous defect", revive=True)
+        assert not update({**req, "resolution": "reopen", "evidence": "failed again"}).get("isError")
+        assert store.recall("phantomerror", project="demo")[0].id == mid
+        assert len(store.get_memory(mid).meta["resolution_history"]) == 2
+        cmd = [sys.executable, "-B", str(CLI), "pitfall", "reopen", "--project", "demo",
+               "--id", str(bound), "--evidence", "reproduced"]
+        assert json.loads(subprocess.check_output(cmd, env=env))["ok"]
+        assert store.recall("", project="demo", path="src/a.py")[0].id == bound
+    finally:
+        store.close()

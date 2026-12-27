@@ -50,8 +50,6 @@ REQUESTS = [
          "files": [{"path": "src/store.py", "why": "核心"}]}}},
     {"jsonrpc": "2.0", "id": 11, "method": "tools/call",
      "params": {"name": "handoff_pack", "arguments": {"project": "dsh-rag"}}},
-    {"jsonrpc": "2.0", "id": 12, "method": "tools/call",
-     "params": {"name": "cache_stats", "arguments": {"limit": 2}}},
 ]
 
 
@@ -117,7 +115,7 @@ def main() -> int:
     names = [t["name"] for t in responses[2]["result"]["tools"]]
     print("  ", names)
     ok &= {"recall", "remember", "handoff_get", "handoff_put",
-           "handoff_pack", "checkpoint_put", "cache_stats"} <= set(names)
+           "handoff_pack", "checkpoint_put"} <= set(names)
 
     print("== 3 remember ==")
     t3 = text_of(3)
@@ -162,11 +160,6 @@ def main() -> int:
     t11 = text_of(11)
     print("  ", t11[:200])
     ok &= ("基线" in t11 and "当前状态" in t11 and "pack v" in t11)
-
-    print("== 12 cache_stats ==")
-    t12 = text_of(12)
-    print("  ", t12[:160])
-    ok &= ("缓存命中" in t12 or "没有可解析" in t12)
 
     print()
     print("结果:", "全部通过" if ok else "有断言失败")

@@ -60,7 +60,6 @@ def main(argv: list[str]) -> int:
         os.environ["DSH_RAG_LANG"] = "zh"
 
         sys.path.insert(0, str(ROOT / "src"))
-        import bundle as bundle_mod
         import cleanup as cleanup_mod
         import doctor as doctor_mod
         from store import Store
@@ -88,11 +87,9 @@ def main(argv: list[str]) -> int:
                 top_proj,
                 {"goal": f"Rehearsal checkpoint for {top_proj}"},
                 render_handoff=True,
-                reembed=False,
             )
             print(f"[rehearse] checkpoint_put({top_proj}) -> id={mid}, created={created}")
 
-            # Exercise v1.5 expiry, feedback, and portable bundle round-trip on real data copy
             due_now = s.expiring_memories(within_days=7)
             print(f"[rehearse] expiring_memories(7d): {len(due_now)}")
             fb_target = s._conn.execute(
@@ -103,20 +100,6 @@ def main(argv: list[str]) -> int:
             if fb_target:
                 fb_res = s.record_feedback(int(fb_target["id"]), "stale")
                 print(f"[rehearse] record_feedback({fb_target['id']}, 'stale') -> {fb_res['feedback']}")
-
-            bundle_path = tmp / f"{top_proj}.bundle.json"
-            exp = bundle_mod.export_project(s, top_proj, bundle_path, redact=True)
-            print(f"[rehearse] bundle export: {exp['memories']} memories, snaps={exp['snapshots']}")
-            fresh_db = data_dir / "bundle-check.db"
-            fresh_store = Store(fresh_db)
-            try:
-                dry = bundle_mod.import_project(fresh_store, bundle_path, dry_run=True)
-                imp1 = bundle_mod.import_project(fresh_store, bundle_path, write_handoff=False)
-                imp2 = bundle_mod.import_project(fresh_store, bundle_path, write_handoff=False)
-                print(f"[rehearse] bundle import dry={dry['wouldCreate']} imp1={imp1['created']} imp2={imp2['created']}")
-                assert dry["wouldCreate"] == imp1["created"] and imp2["created"] == 0
-            finally:
-                fresh_store.close()
 
             pl = cleanup_mod.plan(s, include_stale_feedback=True)
             print(

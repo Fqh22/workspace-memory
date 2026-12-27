@@ -2,13 +2,10 @@
 
 Usage:
     python -B scripts/run_selftests.py
-    python -B scripts/run_selftests.py --plugin
 """
 from __future__ import annotations
 
-import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,20 +18,12 @@ PYTHON_SCRIPTS = (
     "scripts/selftests/selftest_defaults.py",
     "scripts/selftests/selftest_mainstream.py",
     "scripts/selftests/selftest_ecosystem.py",
-    "scripts/selftests/selftest_contracts.py",
-    "scripts/selftests/selftest_session_source.py",
-    "scripts/selftests/selftest_session_markdown.py",
-    "scripts/selftests/selftest_repository.py",
-    "scripts/selftests/selftest_cleanup_rules.py",
-    "scripts/selftests/selftest_doctor_inject.py",
     "scripts/selftests/selftest_replay.py",
     "scripts/selftests/selftest_pack.py",
-    "scripts/selftests/selftest_srcdigest.py",
     "scripts/selftests/selftest_v5.py",
     "scripts/selftests/selftest_v6.py",
     "scripts/selftests/selftest_store.py",
     "scripts/selftests/selftest_update.py",
-    "scripts/selftests/selftest_archive.py",
     "scripts/selftests/selftest_projects.py",
     "scripts/selftests/selftest_collab.py",
     "scripts/selftests/selftest_v1.py",
@@ -57,13 +46,7 @@ def run(cmd: list[str], env: dict[str, str]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run offline Workspace Memory self-tests.")
-    parser.add_argument("--plugin", action="store_true", help="Also run the Node plugin self-test")
-    args = parser.parse_args()
-
     env = os.environ.copy()
-    env["DSH_RAG_EMBED"] = "off"
-    env["WORKSPACE_MEMORY_EMBED"] = "off"
     env.setdefault("PYTHONIOENCODING", "utf-8")
 
     tmp_parent = ROOT / "build" / "selftest-tmp"
@@ -75,13 +58,6 @@ def main() -> int:
         env["TMPDIR"] = tmp_dir
         for script in PYTHON_SCRIPTS:
             run([python, "-B", script], env)
-
-        if args.plugin:
-            node = shutil.which("node")
-            if not node:
-                print("node is required for --plugin", file=sys.stderr)
-                return 1
-            run([node, "scripts/selftest_plugin.mjs"], env)
 
     print("\n全部离线自测通过")
     return 0

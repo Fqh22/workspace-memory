@@ -20,7 +20,7 @@ scratch.mkdir(parents=True, exist_ok=True)
 base = Path(tempfile.mkdtemp(dir=scratch, prefix="release-"))
 with zipfile.ZipFile(w) as z:
     assert not z.testzip()
-    assert {"wm_clients.py", "wm_hooks.py", "wm_onboard.py", "bundle.py"} <= set(z.namelist())
+    assert {"wm_clients.py", "wm_hooks.py", "wm_onboard.py"} <= set(z.namelist())
 with tarfile.open(w.parent / f"workspace_memory-{version}.tar.gz") as tar:
     assert not any(
         s.endswith((".db", ".sqlite3", "HANDOFF.md", "AGENTS.md", ".env")) for s in tar.getnames()
@@ -116,7 +116,7 @@ assert server["args"] == ["workspace-memory"], server
 default_res = call(server["command"], *server["args"], data="".join(json.dumps(m) + "\n" for m in messages))
 da, db = map(json.loads, default_res.splitlines())
 assert da["result"]["serverInfo"]["version"] == version and len(db["result"]["tools"]) == 13
-for profile, count in [("full", 19), ("core", 13), ("lite", 5)]:
+for profile, count in [("full", 15), ("core", 13), ("lite", 5)]:
     env["DSH_RAG_TOOL_PROFILE"] = profile
     server = json.loads((root / ".mcp.json").read_text())["mcpServers"]["workspace-memory"]
     result = call(server["command"], *server["args"], data="".join(json.dumps(m) + "\n" for m in messages))

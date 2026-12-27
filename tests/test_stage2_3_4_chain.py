@@ -20,7 +20,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 import card as card_mod  # noqa: E402
-import embed as embed_mod  # noqa: E402
 import freshness as freshness_mod  # noqa: E402
 import mcp_tools  # noqa: E402
 import paths as paths_mod  # noqa: E402
@@ -68,7 +67,6 @@ def _setup_env(tmp_path: Path, monkeypatch, *, lang: str = "en") -> tuple[dict[s
         monkeypatch.setenv(k, v)
     importlib.reload(paths_mod)
     importlib.reload(projects_mod)
-    importlib.reload(embed_mod)
     import store as store_mod
 
     store_mod.DB_PATH = db_path
@@ -208,7 +206,7 @@ def test_two_lamps_nongit_tracked_interruption_and_preview(tmp_path: Path, monke
         manual_p = ws / "manual-lamp"
         manual_p.mkdir(parents=True)
         (manual_p / "HANDOFF.md").write_text("# Manual\nHuman notes.\n", encoding="utf-8")
-        store.checkpoint_put("manual-lamp", {"goal": "DB only"}, render_handoff=True, reembed=False)
+        store.checkpoint_put("manual-lamp", {"goal": "DB only"}, render_handoff=True)
         assert store.publish_state("manual-lamp")["state"] == "manual_unpublished"
 
         # CLI preview (JSON and --plain)
@@ -327,7 +325,7 @@ def test_http_stop_autodraft_when_store_id_matches(tmp_path: Path, monkeypatch):
     store = Store(db_path)
     try:
         sid = store.store_id()
-        store.checkpoint_put("http-stop-proj", {"goal": "Initial", "next": ["Keep going"]}, render_handoff=True, reembed=False)
+        store.checkpoint_put("http-stop-proj", {"goal": "Initial", "next": ["Keep going"]}, render_handoff=True)
         store.save_publish_snapshot("http-stop-proj", actor="tester", include_checkpoint_meta=True)
         (proj / "work.py").write_text("x = 42\n", encoding="utf-8")
 

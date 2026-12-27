@@ -140,11 +140,9 @@
    "handoff": 1,
    "pitfall": 1
   },
-  "missing_vectors": 4,
   "projects": 1,
   "schema_version": 8,
   "sessions": 0,
-  "total": 6,
-  "vectors": 0
+  "total": 6
  }
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,18 @@ MAX_STORED_DIRTY_FILES = 40
 MAX_HASH_BYTES = 512 * 1024
 FS_SCAN_LIMIT = 200
 _IGNORE_NAMES = {".git", "__pycache__", "node_modules", ".venv"}
+
+
+def tracked_files_from_cp(cp_meta: dict[str, Any] | None) -> list[str]:
+    if not isinstance(cp_meta, dict):
+        return []
+    out: list[str] = []
+    for item in (cp_meta.get("files") or []):
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
+            out.append(item["path"].strip())
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
 
 
 def _norm_path(p: Path | str) -> str:
@@ -51,7 +64,7 @@ def _git(cwd: Path, *args: str, strip: bool = True) -> tuple[int, str]:
     try:
         proc = subprocess.run(
             ["git", "-C", str(cwd), *args],
-            capture_output=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -63,32 +76,19 @@ def _git(cwd: Path, *args: str, strip: bool = True) -> tuple[int, str]:
         return -1, ""
 
 
-def _file_short_hash(path: Path) -> str:
+def _dirty_signature(path: Path, *, content: bool) -> str:
+    """Preserve snapshot signatures, including links, without repeated stat calls."""
     try:
-        if path.is_symlink():
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode):
             return "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()[:12]
-        st = path.stat()
-        if not path.is_file():
+        if not stat.S_ISREG(st.st_mode):
             return "missing"
+        if not content:
+            return f"st:{st.st_size}:{int(st.st_mtime_ns)}"
         if st.st_size > MAX_HASH_BYTES:
             return f"sz:{st.st_size}:{int(st.st_mtime_ns)}"
-        h = hashlib.sha256()
-        h.update(path.read_bytes())
-        return h.hexdigest()[:12]
-    except FileNotFoundError:
-        return "missing"
-    except OSError:
-        return "err"
-
-
-def _file_stat_sig(path: Path) -> str:
-    try:
-        if path.is_symlink():
-            return "link:" + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()[:12]
-        st = path.stat()
-        if not path.is_file():
-            return "missing"
-        return f"st:{st.st_size}:{int(st.st_mtime_ns)}"
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
     except FileNotFoundError:
         return "missing"
     except OSError:
@@ -137,11 +137,9 @@ def _dirty_digest(
     file_hashes: dict[str, str] = {}
     # Sampling priority must not affect the order of the digest.
     ordered = sorted(entries, key=lambda x: (0 if x[1] in tracked_set else 1, x[1]))
-    for _, rel in ordered[:MAX_HASH_FILES]:
-        file_hashes[rel] = _file_short_hash(repo_root / rel)
-    for _, rel in ordered[MAX_HASH_FILES:MAX_STAT_FILES]:
-        file_hashes[rel] = _file_stat_sig(repo_root / rel)
-    for code, rel in sorted(entries, key=lambda x: (x[1], x[0])):
+    for i, (_, rel) in enumerate(ordered[:MAX_STAT_FILES]):
+        file_hashes[rel] = _dirty_signature(repo_root / rel, content=i < MAX_HASH_FILES)
+    for code, rel in entries:  # _git_dirty_entries already orders by path and status
         fhash = file_hashes.get(rel, "")
         h.update(f"{code}|{rel}|{fhash}\n".encode("utf-8"))
     partial = len(entries) > MAX_STAT_FILES or "err" in file_hashes.values()
@@ -242,8 +240,12 @@ def capture_snapshot(
     """采集目录当前现场快照（Git 优先，非 Git 退回弱文件系统摘要）。"""
     ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     resolved = target_dir.resolve()
-    rc_top, top = _git(resolved, "rev-parse", "--show-toplevel")
-    if rc_top == 0 and top:
+    # One rev-parse for root, commit and branch. Split from the right so a newline
+    # in a directory name cannot shift the commit or branch fields.
+    rc, refs = _git(resolved, "rev-parse", "--show-toplevel", "HEAD", "--abbrev-ref", "HEAD", strip=False)
+    fields = refs.rsplit("\n", 2)
+    if rc == 0 and len(fields) == 3 and fields[0]:
+        top, head, branch = fields
         repo_root = Path(top).resolve()
         try:
             sub_prefix = resolved.relative_to(repo_root).as_posix()
@@ -252,10 +254,8 @@ def capture_snapshot(
         if sub_prefix == ".":
             sub_prefix = ""
         eff_handoff_rel = f"{sub_prefix}/{handoff_rel}" if (sub_prefix and handoff_rel == "HANDOFF.md") else handoff_rel
-        rc_head, head = _git(repo_root, "rev-parse", "HEAD")
-        _, branch = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
         entries, ok_status = _git_dirty_entries(repo_root, eff_handoff_rel, scope_prefix=sub_prefix)
-        if rc_head == 0 and head and ok_status:
+        if head and ok_status:
             digest, file_hashes, partial = _dirty_digest(repo_root, entries, tracked_files)
             tracked_set = {f.replace("\\", "/").removeprefix("./") for f in (tracked_files or []) if f}
             prioritized = sorted(entries, key=lambda x: (0 if x[1] in tracked_set else 1, x[1]))
@@ -493,11 +493,17 @@ def format_publish_status(pub_state: dict[str, Any] | None) -> str | None:
             if zh else
             "Publish status: ⚠️ managed HANDOFF.md edited externally (differs from last DB sync; realign required)"
         )
+    if st == "manual_diverged":
+        return (
+            "发布状态：△ 手工 HANDOFF.md 与上次发布版本不同。当前读取手工文件，请核对差异。"
+            if zh else
+            "Publish status: △ manual HANDOFF.md differs from the last published revision. Reading the file. Review differences."
+        )
     if st == "manual_unpublished":
         return (
-            "发布状态：△ SQLite 有未发布的更新（当前读到的仍是手工 HANDOFF.md）"
+            "发布状态：△ SQLite 检查点缺少对应的发布记录。当前读取手工 HANDOFF.md，无法判断哪份更新。"
             if zh else
-            "Publish status: △ unpublished DB update exists (readers still see the manual HANDOFF.md)"
+            "Publish status: △ DB checkpoint lacks a matching publication record. Reading manual HANDOFF.md. Recency unknown."
         )
     if st == "unpublished_db":
         return (

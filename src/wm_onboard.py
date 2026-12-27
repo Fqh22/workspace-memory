@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,8 +17,6 @@ from pathlib import Path
 import card
 import freshness
 import projects
-import wm_clients
-import wm_hooks
 from store import Store
 
 COMMANDS = ("demo", "init", "resume", "setup", "uninstall")
@@ -173,7 +172,6 @@ def initialize(name, root, dry, *, goal=None, next_step=None, question=None, git
             name,
             patch,
             source="init",
-            reembed=False,
             expected_revision=projects.MISSING_REVISION,
             publication=publication,
         )
@@ -207,6 +205,8 @@ def run(args):
                 git_exclude=args.git_exclude,
             )
         elif args.cmd == "resume":
+            import wm_hooks
+
             store = Store()
             with closing(store._conn):
                 if store.normalize_project(name).lower() != name.lower():
@@ -217,6 +217,8 @@ def run(args):
                 if args.path:
                     print(wm_hooks.preview_path(store, name, root, args.path))
         else:
+            import wm_clients
+
             changes = wm_clients.setup(root, args.client, args.cmd == "uninstall", args.dry_run)
             print(("Preview" if args.dry_run else args.cmd) + f" · {root.name}")
             print("\n".join(changes) or "No changes.")
@@ -238,6 +240,9 @@ def run(args):
 
 
 def report(store=None):
+    import wm_clients
+    import wm_hooks
+
     try:
         name, root = current()
     except ValueError as exc:
@@ -366,12 +371,10 @@ def demo():
             GIT_CEILING_DIRECTORIES=str(base),
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
-            DSH_RAG_PROJECTS_ROOT=str(shop.parent),
-            DSH_RAG_DATA=str(base / "data"),
-            DSH_RAG_DB=str(base / "demo.db"),
-            DSH_RAG_HANDOFFS_ROOT=str(base / "cards"),
-            DSH_RAG_STARTUP_ARCHIVE="0",
-            DSH_RAG_EMBED="off",
+            WORKSPACE_MEMORY_PROJECTS_ROOT=str(shop.parent),
+            WORKSPACE_MEMORY_DATA=str(base / "data"),
+            WORKSPACE_MEMORY_DB=str(base / "demo.db"),
+            WORKSPACE_MEMORY_HANDOFFS_ROOT=str(base / "cards"),
             PYTHONIOENCODING="utf-8",
         )
 
@@ -416,7 +419,7 @@ def demo():
         ]
         for tool, payload in [
             ("checkpoint_put", {"goal": "Avoid duplicate charges.", "next": [task],
-                                "open_questions": [question], "actor": "codex-demo"}),
+                                "open_questions": [question], "worktree": str(shop), "actor": "codex-demo"}),
             ("remember", {"kind": "decision", "title": "Payments", "content": rule, "paths": ["src/pay*.py"]}),
         ]:
             requests.append({"jsonrpc": "2.0", "id": len(requests), "method": "tools/call",
@@ -424,6 +427,8 @@ def demo():
         replies = [json.loads(line) for line in invoke(requests=requests).splitlines()]
         if len(replies) != 3 or any("error" in r or r.get("result", {}).get("isError") for r in replies):
             raise ValueError("Demo MCP handshake or write failed.")
+        handoff_file = shop / "HANDOFF.md"
+        rev1 = hashlib.sha256(handoff_file.read_bytes()).hexdigest()
 
         def hook(name, session="demo"):
             return invoke("antigravity-hook", event={
@@ -441,6 +446,61 @@ def demo():
         changed = str(hook("SessionStart", "new-session"))
         if "Verify this handoff" not in changed or (has_git and "src/pay.py" not in changed):
             raise ValueError("Demo did not flag the edited checkout.")
+        merge_requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "merge-demo", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "checkpoint_put",
+                "arguments": {
+                    "project": "shop", "worktree": str(shop), "expected_revision": rev1,
+                    "done": ["Reused payment_key in src/pay.py"], "actor": "antigravity-demo",
+                }}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                "name": "checkpoint_put",
+                "arguments": {
+                    "project": "shop", "worktree": str(shop), "expected_revision": rev1,
+                    "validation": ["pytest tests/test_pay.py passed"], "actor": "claude-demo",
+                }}},
+        ]
+        merge_replies = [json.loads(line) for line in invoke(requests=merge_requests).splitlines()]
+        if len(merge_replies) != 3 or any("error" in r or r.get("result", {}).get("isError") for r in merge_replies):
+            raise ValueError("Demo concurrent checkpoint write failed.")
+        merged_sc = merge_replies[2].get("result", {}).get("structuredContent", {})
+        merged_text = handoff_file.read_text(encoding="utf8")
+        if (
+            merged_sc.get("auto_merged") is not True
+            or "Reused payment_key in src/pay.py" not in merged_text
+            or "pytest tests/test_pay.py passed" not in merged_text
+        ):
+            raise ValueError("Demo 3-way auto-merge check failed.")
+        edited = merged_text.replace("Avoid duplicate charges.", "Avoid duplicate charges (human review).")
+        if edited == merged_text:
+            raise ValueError("Demo handoff goal missing before manual edit check.")
+        handoff_file.write_text(edited, encoding="utf8")
+        rev_human = hashlib.sha256(handoff_file.read_bytes()).hexdigest()
+        drift_requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "codex-demo", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "checkpoint_put",
+                "arguments": {
+                    "project": "shop", "worktree": str(shop), "expected_revision": rev_human,
+                    "done": ["Late partial write"], "actor": "codex-demo",
+                }}},
+        ]
+        drift_replies = [json.loads(line) for line in invoke(requests=drift_requests).splitlines()]
+        drift_reply = drift_replies[1] if len(drift_replies) == 2 else {}
+        after_drift = handoff_file.read_text(encoding="utf8")
+        if (
+            not ("error" in drift_reply or drift_reply.get("result", {}).get("isError"))
+            or "Avoid duplicate charges (human review)." not in after_drift
+            or "Late partial write" in after_drift
+        ):
+            raise ValueError("Demo manual edit protection check failed.")
         print(
             "shop  /  simulated clients · real MCP + hooks",
             "1  Codex saved a handoff and a rule for src/pay*.py.",
@@ -449,6 +509,8 @@ def demo():
             f"3  Edit src/pay.py → next model turn: {rule}",
             "4  Repeat edit: duplicate suppressed. 0 extra context bytes.",
             "5  New session: review src/pay.py. It changed after the handoff.",
+            "6  Concurrent update: Claude sent validation on the old revision → 3-way auto-merge kept both agents' updates.",
+            "7  Manual edit to HANDOFF.md: stale partial agent write blocked; human edit preserved.",
             "\nTry your own project: uvx workspace-memory setup --dry-run",
             sep="\n",
         )

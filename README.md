@@ -9,9 +9,9 @@
 
 **Switch agents. Keep the decisions behind your code.**
 
-Works across Codex, Antigravity, Claude Code, Cursor, VS Code, Gemini CLI, OpenCode, and any stdio or Streamable HTTP MCP client. Save a verified handoff in one session, resume the exact next step in another, and surface file-specific rules only when editing matching paths.
+Works across Codex, Antigravity, Claude Code, Cursor, VS Code, Gemini CLI, OpenCode, and any stdio or Streamable HTTP MCP client. Save a verified handoff in one session, resume the exact next step in another, and surface file-specific rules when editing matching paths (path binding enhances coding workflows without limiting handoffs to code).
 
-With [uv](https://docs.astral.sh/uv/) installed, try a 20-second simulated Codex → Antigravity handoff in a disposable repository (runs the real MCP server and hooks, needs no API key, leaves your repo untouched):
+With [uv](https://docs.astral.sh/uv/) installed, try a quick simulated multi-agent handoff in a disposable repository—covering handoff, path reminders, duplicate suppression, freshness warning, 3-way auto-merge, and manual-edit protection (runs the real MCP server and hooks, needs no API key, leaves your repo untouched):
 
 ```sh
 uvx workspace-memory demo
@@ -19,7 +19,28 @@ uvx workspace-memory demo
 
 For an MCP client, configure `uvx workspace-memory` (the bare command waits for JSON-RPC on stdin).
 
-![20-second demo of Codex handing off a retry fix to Antigravity, a repeated edit staying quiet and a later code change triggering a freshness warning](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
+![Demo of Codex handing off a retry fix to Antigravity, a repeated edit staying quiet and a later code change triggering a freshness warning](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
+
+<sub>The GIF above shows the core handoff loop (steps 1–5). Expand below for the full 7-step <code>uvx workspace-memory demo</code> output including concurrent 3-way merge and manual-edit protection.</sub>
+
+<details>
+<summary>See real <code>uvx workspace-memory demo</code> output (7 steps)</summary>
+
+```text
+shop  /  simulated clients · real MCP + hooks
+1  Codex saved a handoff and a rule for src/pay*.py.
+2  Antigravity picked up the next step: Test checkout retries after a timeout.
+   Open question: Who confirms the retry timeout threshold?
+3  Edit src/pay.py → next model turn: Reuse the idempotency key on every retry.
+4  Repeat edit: duplicate suppressed. 0 extra context bytes.
+5  New session: review src/pay.py. It changed after the handoff.
+6  Concurrent update: Claude sent validation on the old revision → 3-way auto-merge kept both agents' updates.
+7  Manual edit to HANDOFF.md: stale partial agent write blocked; human edit preserved.
+
+Try your own project: uvx workspace-memory setup --dry-run
+```
+
+</details>
 
 <details>
 <summary>See real <code>uvx workspace-memory resume --path src/pay.py</code> output</summary>
@@ -50,11 +71,19 @@ src/pay.py · 1 matching decision(s) · local preview
 
 </details>
 
+## Verified scenarios
+
+Beyond the quick demo, automated tests in `tests/` cover real-world failure modes:
+
+- **Human + agent concurrent edits**: Editing `HANDOFF.md` by hand and calling `checkpoint_put` on the latest revision blocks partial overwrites (`disk_drifted`) until explicitly realigned; disjoint concurrent agent updates auto-merge cleanly via three-way merge ([`tests/test_stage1_state_trust.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_stage1_state_trust.py)).
+- **Pitfall lifecycle & expiry review**: Verified pitfalls can be resolved with evidence (`resolve`) so they stop surfacing and reopened (`reopen`) if they regress; time-sensitive decisions accept `expires_at` / `review_by` reminders ([`tests/test_stage1_state_trust.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_stage1_state_trust.py), [`tests/test_features_v15.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_features_v15.py)).
+- **Concurrency, fuzzing & stateless HTTP restarts**: Four-process SQLite contention, 8-thread `uvicorn` requests, Hypothesis stateful fuzzing, and stateless Streamable HTTP restarts that never strand long-lived clients on `404 Session not found` ([`tests/test_multiprocess_stress.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_multiprocess_stress.py), [`tests/test_stateful_hypothesis.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_stateful_hypothesis.py), [`tests/test_audit_fixes.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_audit_fixes.py)).
+
 ## How it compares
 
 | | Markdown files | Background model memory | Workspace Memory (defaults) |
 |---|---|---|---|
-| Dependencies | Text editor | Model runtime or API, sometimes a vector index | Python 3.10+ with SQLite and 5 lightweight packages (no external server or vector DB) |
+| Dependencies | Text editor | Model runtime or API, sometimes a vector index | Python 3.10+ with SQLite and 4 lightweight packages (no external server or vector DB) |
 | Token use | Loaded sections count toward the prompt | Summarization and retrieved context | No background model calls. A bounded handoff and up to 3 deduplicated rules per edit or turn |
 | Privacy | Files follow repository access | Depends on where the model and index run | Local SQLite and `HANDOFF.md`. Returned text follows your client's model settings |
 | Concurrent agents | Manual or Git merge | Depends on the backend | Revision checks and three-way merges for compatible checkpoint edits. Optional work claims leave source files unlocked |
@@ -82,7 +111,7 @@ Hookless clients (Cursor, VS Code, Gemini CLI, OpenCode, etc.) do not auto-injec
 2. **Edit**: Matching file edits surface up to 3 deduplicated rules via hooks (or query `recall(path=...)` / save new gotchas with `remember`).
 3. **Switch / wrap up**: Publish verified progress with `checkpoint_put` (or MCP prompt `handoff`), preserving peer items and passing `expected_revision`.
 
-`setup both` connects Codex and Claude Code. Managed MCP servers default to the clean 13-tool `core` profile (with MCP `annotations`). Use `uvx workspace-memory --lite` for 5 tools or `WORKSPACE_MEMORY_TOOL_PROFILE=full` for all 19 tools.
+`setup both` connects Codex and Claude Code. Managed MCP servers default to the clean 13-tool `core` profile (with MCP `annotations`). Use `uvx workspace-memory --lite` for 5 tools or `WORKSPACE_MEMORY_TOOL_PROFILE=full` for all 15 tools.
 
 ### Start with your own repository
 
@@ -117,11 +146,9 @@ For the next handoff, give your agent this prompt.
 
 - **Offline hook failed after a cache reset?** Run `uvx --refresh workspace-memory --help` once, restart the client and run `uvx workspace-memory doctor --plain`.
 - **Sharing a local server?** From the project root, run `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`. Configure clients for `http://127.0.0.1:8765/mcp` and check their store IDs with `doctor --plain`. If the server is disabled in client config or unreachable, hooks skip injection and leave edits unblocked.
-- **Upgrading from 1.3 (or 1.2)?** From `1.4`, output defaults to English (`WORKSPACE_MEMORY_LANG=zh` restores Chinese), stdio defaults to the 13-tool `core` profile, vectors stay `off` with OpenAI-compatible `/embeddings` as the sole opt-in format, and managed MCP configs omit `--offline` (legacy configs remain compatible). Upgrading from `1.2`? `recall` now scopes to the current stdio project (HTTP callers pass `project` or `all_projects=true`), and single `*` stays within one path component—use `**` for nested directories ([examples](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/tools.md)).
+- **Upgrading from 1.3 (or 1.2)?** From `1.4`, output defaults to English (`WORKSPACE_MEMORY_LANG=zh` restores Chinese), stdio defaults to the 13-tool `core` profile, and managed MCP configs omit `--offline` (legacy configs remain compatible). Retrieval is purely local (SQLite FTS5 + deterministic path/glob matching). Upgrading from `1.2`? `recall` now scopes to the current stdio project (HTTP callers pass `project` or `all_projects=true`), and single `*` stays within one path component—use `**` for nested directories ([examples](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/tools.md)).
 - **Keeping `HANDOFF.md` local?** Pass `--git-exclude` to `uvx workspace-memory init` to add `HANDOFF.md` to `.git/info/exclude` without touching `.gitignore`. Set `WORKSPACE_MEMORY_LANG=zh` for Chinese cards and freshness output (default is English).
-- **What stays local?** The installed CLI keeps memory, hook state and setup receipts under `~/.workspace-memory/<hash>/` (grouped by a hash of the repository's parent directory; linked Git worktrees automatically share the main repository's store). Project cards and client configuration live in the repository. Vectors are off by default, with zero external embedding requests. For optional semantic recall, only OpenAI-compatible `/embeddings` endpoints are supported (enable with `WORKSPACE_MEMORY_EMBED=openai`; see [install guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md)). A client can send returned context to its model provider. The optional `last_pack.txt` debug copy requires `WORKSPACE_MEMORY_SAVE_LAST_PACK=1` (or legacy `DSH_RAG_SAVE_LAST_PACK=1`) in the installed server.
-- **Keyword + path vs. hybrid vectors?** Default `EMBED=off` uses local SQLite FTS5 + deterministic path matching (offline, exact, clean empty results on unrelated queries). Optional `EMBED=openai` fuses OpenAI-compatible embeddings with FTS5 via RRF (`k=60`) to handle paraphrased `recall` / `pages_search` queries, while hooks and `path=`/`ids=` lookups remain identical. See the [full comparison](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/design.md#retrieval-modes-keyword-vs-vector).
-- **DeepSeek Harness (DSH)?** Use `WORKSPACE_MEMORY_TOOL_PROFILE=full` for DSH tools; see the [installation guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md) and [optional panel](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md).
+- **What stays local?** The installed CLI keeps memory, hook state and setup receipts under `~/.workspace-memory/<hash>/` (grouped by a hash of the repository's parent directory; linked Git worktrees automatically share the main repository's store). Project cards and client configuration live in the repository. Retrieval is purely local (SQLite FTS5 + deterministic path/glob matching) with zero external embedding requests. A client can send returned context to its model provider. The optional `last_pack.txt` debug copy requires `WORKSPACE_MEMORY_SAVE_LAST_PACK=1` (or legacy `DSH_RAG_SAVE_LAST_PACK=1`) in the installed server.
 - **Leaving a project?** Preview `uvx workspace-memory uninstall --dry-run`, then run `uvx workspace-memory uninstall` to remove managed integration entries. Your handoff and memory remain. One data directory may serve several projects. Review [backup and cleanup](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/ops.md) before deleting data.
 
 ## Documentation

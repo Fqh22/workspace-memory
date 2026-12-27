@@ -1,7 +1,6 @@
 """MCP tool handlers decoupled from the JSON-RPC transport layer."""
 from __future__ import annotations
 
-import traceback
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +30,10 @@ def fmt_memory(m: Any) -> str:
     bind = ""
     meta = getattr(m, "meta", None)
     if isinstance(meta, dict):
+        history = meta.get("resolution_history")
+        if isinstance(history, list) and history and isinstance(history[-1], dict):
+            last = history[-1]
+            bind += f" | resolution: {last.get('action')} @ {last.get('at')} | {last.get('evidence')}"
         if meta.get("paths"):
             bind += f" | paths: {', '.join(str(x) for x in meta['paths'])}"
         if meta.get("source_commit"):
@@ -231,42 +234,10 @@ def make_handlers(
             f" (paths: {', '.join(clean_paths)})" if clean_paths else "",
             f"（已绑定路径：{', '.join(clean_paths)}）" if clean_paths else "",
         )
-        try:
-            import embed as embed_mod
-
-            async_on = envcfg.get("ASYNC_EMBED", "1").strip().lower() not in ("0", "false", "no", "off")
-            title_s = args.get("title") or ""
-            content_s = args.get("content") or ""
-            if embed_mod.BACKEND != "off" and async_on:
-                queued = store.schedule_reembed(mid, title_s, content_s)
-                if queued:
-                    return ok(_t(
-                        f"Saved memory id={mid} (embedding queued){path_note}.{hint}",
-                        f"已写入记忆 id={mid}（已入队后台向量化）{path_note}。{hint}",
-                    ))
-            vecs = embed_mod.embed([f"{title_s}\n{content_s}"])
-            if vecs:
-                store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
-                return ok(_t(
-                    f"Saved memory id={mid} (with vector){path_note}.{hint}",
-                    f"已写入记忆 id={mid}（含向量）{path_note}。{hint}",
-                ))
-            detail = _t(
-                "local search" if embed_mod.BACKEND == "off" else "local search; check doctor for vector status",
-                "本地检索" if embed_mod.BACKEND == "off" else "本地检索，向量状态见 doctor",
-            )
-            return ok(_t(
-                f"Saved memory id={mid} ({detail}){path_note}.{hint}",
-                f"已写入记忆 id={mid}（{detail}）{path_note}。{hint}",
-            ))
-        except Exception as exc:  # noqa: BLE001
-            log_fn(
-                f"Embedding failed mid={mid}: {type(exc).__name__}: {exc}\n{traceback.format_exc()}"
-            )
-            return ok(_t(
-                f"Saved memory id={mid} (embedding failed: {exc}){path_note}.{hint}",
-                f"已写入记忆 id={mid}（向量化失败：{exc}）{path_note}。{hint}",
-            ))
+        return ok(_t(
+            f"Saved memory id={mid} (local search){path_note}.{hint}",
+            f"已写入记忆 id={mid}（本地检索）{path_note}。{hint}",
+        ))
 
     def tool_memory_recent(args: dict[str, Any]) -> dict[str, Any]:
         ms = get_store().recent(args.get("project") or None, int(args.get("limit") or 20))
@@ -284,6 +255,13 @@ def make_handlers(
             return err(_t("id is required.", "id 必填"))
         title = args.get("title")
         content = args.get("content")
+        if "resolution" in args or "evidence" in args:
+            if set(args) - {"project", "id", "resolution", "evidence"} or type(args.get("id")) is not int:
+                return err("Use a separate resolution request with project and integer id.")
+            success, message = get_store().resolve_pitfall(
+                args.get("project"), mid, args.get("resolution"), args.get("evidence")
+            )
+            return ok(f"id={mid}: {message}") if success else err(message)
         exp_arg = args.get("expires_at") if "expires_at" in args else args.get("review_by")
         fb_arg = args.get("feedback")
         if title is None and content is None and exp_arg is None and fb_arg is None:
@@ -300,95 +278,32 @@ def make_handlers(
 
     def tool_memory_stats(_: dict[str, Any]) -> dict[str, Any]:
         rt = get_runtime()
-        import embed as embed_mod
-
-        store = get_store()
-        vec_off = embed_mod.BACKEND == "off"
-        s = store.stats(None if vec_off else embed_mod.MODEL_NAME)
-        embed_err = embed_mod.error()
-        missing_vec = s.get("missing_vectors", 0)
-        pending_embed = store.embed_queue_size()
+        s = get_store().stats()
         if envcfg.lang() == "zh":
             lines = [
                 f"记忆总数: {s['total']}",
                 f"生效中: {s['active']}",
-                f"已向量化: {s['vectors']}",
-                (
-                    "缺向量: 0（向量已关闭）"
-                    if vec_off
-                    else f"缺向量: {missing_vec}"
-                    + ("（跑 scripts/backfill_vectors.py 补）" if missing_vec else "")
-                ),
                 f"项目数: {s['projects']}",
                 f"会话台账: {s.get('sessions', 0)}",
                 "按类型: " + ("，".join(f"{k}={v}" for k, v in (s.get("kinds") or {}).items()) or "（空）"),
                 f"数据库: {rt['db_path']}",
                 f"结构版本: v{(s.get('schema') or {}).get('version', '?')}"
                 + ("（有迁移备份表 _v4_*）" if (s.get("schema") or {}).get("leftovers") else ""),
-                (
-                    (f"向量模型: 已关闭（{embed_err}）" if embed_err else "向量模型: 已关闭（本地检索）")
-                    if vec_off
-                    else f"向量模型: {embed_mod.MODEL_NAME}" + (f"（不可用: {embed_err}）" if embed_err else "（正常）")
-                ),
+                "检索模式: 本地 FTS5 + 路径匹配",
             ]
-            if pending_embed > 0:
-                lines.append(f"后台向量队列: {pending_embed} 条待处理")
         else:
             lines = [
                 f"Total memories: {s['total']}",
                 f"Active: {s['active']}",
-                f"Embedded: {s['vectors']}",
-                (
-                    "Missing vectors: 0 (vectors disabled)"
-                    if vec_off
-                    else f"Missing vectors: {missing_vec}"
-                    + (" (run scripts/backfill_vectors.py)" if missing_vec else "")
-                ),
                 f"Projects: {s['projects']}",
                 f"Sessions: {s.get('sessions', 0)}",
                 "By kind: " + (", ".join(f"{k}={v}" for k, v in (s.get("kinds") or {}).items()) or "(empty)"),
                 f"Database: {rt['db_path']}",
                 f"Schema version: v{(s.get('schema') or {}).get('version', '?')}"
                 + (" (legacy _v4_* backup tables present)" if (s.get("schema") or {}).get("leftovers") else ""),
-                (
-                    (f"Embeddings: disabled ({embed_err})" if embed_err else "Embeddings: disabled (local search)")
-                    if vec_off
-                    else f"Embeddings: {embed_mod.MODEL_NAME}" + (f" (error: {embed_err})" if embed_err else " (ok)")
-                ),
+                "Retrieval: local FTS5 + path matching",
             ]
-            if pending_embed > 0:
-                lines.append(f"Pending embedding queue: {pending_embed} item(s)")
         return ok("\n".join(lines))
-
-    def tool_archive_sessions(args: dict[str, Any]) -> dict[str, Any]:
-        import archive
-
-        return ok(
-            archive.run(
-                store=get_store(),
-                project_filter=args.get("project") or None,
-                limit=int(args.get("limit") or 10),
-            )
-        )
-
-    def tool_cache_stats(args: dict[str, Any]) -> dict[str, Any]:
-        import insight
-
-        store = get_store()
-        project = args.get("project") or None
-        limit = int(args.get("limit") or 20)
-
-        def resolver(sid: str) -> str | None:
-            for s in store.sessions(limit=500):
-                if s["session_id"] == sid:
-                    return s.get("project")
-            return None
-
-        rep = insight.report(limit=limit, project=project, resolver=resolver)
-        relay = insight.relay_report(store, project=project)
-        if not rep["sessions"]:
-            return ok(_t("No parseable session logs found.", "没有可解析的会话日志。"))
-        return ok(insight.format_report(rep) + "\n\n" + insight.format_relay(relay))
 
     def tool_doctor(_: dict[str, Any]) -> dict[str, Any]:
         import doctor
@@ -415,48 +330,6 @@ def make_handlers(
             f"（备份：{done['backup']}）。用 restore id 可以恢复。",
         ))
 
-    def tool_pages_search(args: dict[str, Any]) -> dict[str, Any]:
-        q = (args.get("query") or "").strip()
-        if not q:
-            return err(_t("query cannot be empty.", "query 不能为空"))
-        import pages as pages_mod
-
-        store = get_store()
-        with store._lock:
-            pages_mod.ensure(store)
-            hits = pages_mod.search_chunks(
-                store._conn, q, args.get("project") or None, int(args.get("limit") or 3),
-            )
-        if not hits:
-            return ok(_t(
-                f"No document excerpts found matching '{q}'.",
-                f"页面层里没检索到与「{q}」相关的段落。",
-            ))
-        lines = []
-        for h in hits:
-            flag = _t(" (may be stale)", "（可能过时）") if h["stale"] else ""
-            lines.append(_t(
-                f"[{h['title']}{flag}] score={h['score']}\n{h['text']}",
-                f"【{h['title']}{flag}】score={h['score']}\n{h['text']}",
-            ))
-        return ok("\n\n".join(lines))
-
-    def tool_pages_index(args: dict[str, Any]) -> dict[str, Any]:
-        import pages as pages_mod
-
-        store = get_store()
-        with store._lock:
-            pages_mod.ensure(store)
-            rows = pages_mod.index_list(
-                store._conn, args.get("project") or None, int(args.get("limit") or 40),
-            )
-        if not rows:
-            return ok(_t(
-                "Page layer is empty (run `workspace-memory pages --dir <dir> --project <project>`).",
-                "页面层还是空的（用 `cli.py pages --dir <目录> --project <项目>` 灌）。",
-            ))
-        return ok(pages_mod.render_index(rows))
-
     out = make_handoff_handlers(
         get_store=get_store,
         get_runtime=get_runtime,
@@ -468,12 +341,8 @@ def make_handlers(
         "memory_recent": tool_memory_recent,
         "memory_update": tool_memory_update,
         "memory_stats": tool_memory_stats,
-        "archive_sessions": tool_archive_sessions,
-        "cache_stats": tool_cache_stats,
         "doctor": tool_doctor,
         "cleanup": tool_cleanup,
-        "pages_search": tool_pages_search,
-        "pages_index": tool_pages_index,
     })
     return out
 

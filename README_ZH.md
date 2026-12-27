@@ -9,9 +9,9 @@
 
 **换个 Agent，接着上次的决定往下做。**
 
-支持 Codex、Antigravity、Claude Code、Cursor、VS Code、Gemini CLI、OpenCode 及任意 stdio / Streamable HTTP MCP 客户端。在一个会话留下已验证交接，在另一个客户端直接接手下一步，只在改到对应路径时弹出文件级防坑规则。
+支持 Codex、Antigravity、Claude Code、Cursor、VS Code、Gemini CLI、OpenCode 及任意 stdio / Streamable HTTP MCP 客户端。在一个会话留下已验证交接，在另一个客户端直接接手下一步，在改到对应路径时弹出文件级防坑规则（路径绑定是代码场景的增强，核心交接本身不限于代码）。
 
-装好 [uv](https://docs.astral.sh/uv/) 后，在任意目录试跑一次 20 秒的 Codex → Antigravity 交接演示（运行真实 MCP 服务与 Hook，无需 API 密钥，不改当前仓库）：
+装好 [uv](https://docs.astral.sh/uv/) 后，在任意目录试跑一次多 Agent 交接演示——串联交接、路径提醒、重复抑制、新鲜度告警、三路自动合并与人工编辑防覆盖（运行真实 MCP 服务与 Hook，无需 API 密钥，不改当前仓库）：
 
 ```sh
 uvx workspace-memory demo
@@ -19,7 +19,28 @@ uvx workspace-memory demo
 
 给 MCP 客户端配置的启动命令是 `uvx workspace-memory`（手动直接执行时会等待标准输入里的 JSON-RPC 请求）。
 
-![20 秒演示，Codex 交接给 Antigravity，重复编辑保持安静，代码变化后提醒复核](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
+![演示 Codex 交接给 Antigravity，重复编辑保持安静，代码变化后提醒复核](https://raw.githubusercontent.com/Fqh22/workspace-memory/main/docs/demo.gif)
+
+<sub>上方 GIF 展示核心交接闭环（第 1–5 步）；展开下方可查看完整 7 步 <code>uvx workspace-memory demo</code> 输出（含并发三路合并与人工编辑防覆盖）。</sub>
+
+<details>
+<summary>查看真实 <code>uvx workspace-memory demo</code> 输出（7 步）</summary>
+
+```text
+shop  /  simulated clients · real MCP + hooks
+1  Codex saved a handoff and a rule for src/pay*.py.
+2  Antigravity picked up the next step: Test checkout retries after a timeout.
+   Open question: Who confirms the retry timeout threshold?
+3  Edit src/pay.py → next model turn: Reuse the idempotency key on every retry.
+4  Repeat edit: duplicate suppressed. 0 extra context bytes.
+5  New session: review src/pay.py. It changed after the handoff.
+6  Concurrent update: Claude sent validation on the old revision → 3-way auto-merge kept both agents' updates.
+7  Manual edit to HANDOFF.md: stale partial agent write blocked; human edit preserved.
+
+Try your own project: uvx workspace-memory setup --dry-run
+```
+
+</details>
 
 <details>
 <summary>查看真实 <code>uvx workspace-memory resume --path src/pay.py</code> 输出</summary>
@@ -50,11 +71,19 @@ src/pay.py · 1 matching decision(s) · local preview
 
 </details>
 
+## 已验证的关键场景
+
+除快速演示外，`tests/` 自动化测试直接覆盖了以下核心故障场景：
+
+- **人机同改 `HANDOFF.md` 不丢稿**：人工编辑看板后，Agent 哪怕带最新 `expected_revision` 做局部写入也会触发 `disk_drifted` 保护（拒绝覆盖，需显式重新对齐）；两个 Agent 并发改互不重叠的字段则自动三路合并（[`tests/test_stage1_state_trust.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_stage1_state_trust.py)）。
+- **踩坑闭环与到期复审**：已验证修复的 pitfall 可带证据标记 `resolve`（退出默认召回与路径规则），复发可 `reopen`；有时效性的决策支持 `expires_at` / `review_by` 到期提醒（[`tests/test_stage1_state_trust.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_stage1_state_trust.py)、[`tests/test_features_v15.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_features_v15.py)）。
+- **多进程并发、模糊测试与 HTTP 重启不断链**：4 进程并发写 SQLite、8 线程并发 `uvicorn`、Hypothesis 状态机模糊测试，以及默认无状态 Streamable HTTP 重启后不让长连接客户端卡死在 `404 Session not found`（[`tests/test_multiprocess_stress.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_multiprocess_stress.py)、[`tests/test_stateful_hypothesis.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_stateful_hypothesis.py)、[`tests/test_audit_fixes.py`](https://github.com/Fqh22/workspace-memory/blob/main/tests/test_audit_fixes.py)）。
+
 ## 三种做法怎么选
 
 |  | 纯 Markdown | 后台模型型记忆 | Workspace Memory 默认配置 |
 |---|---|---|---|
-| 运行依赖 | 文本编辑器 | 模型运行环境或 API，部分方案另需向量索引 | Python 3.10+ 自带 SQLite + 5 个轻量运行依赖（无需外部服务或独立向量库） |
+| 运行依赖 | 文本编辑器 | 模型运行环境或 API，部分方案另需向量索引 | Python 3.10+ 自带 SQLite + 4 个轻量运行依赖（无需外部服务或独立向量库） |
 | Token 成本 | 读入多少内容就占多少上下文 | 摘要生成和检索结果均可能消耗 Token | 无后台模型调用。交接包有预算，单次编辑或每轮最多返回 3 条规则，同会话去重 |
 | 隐私 | 取决于仓库共享范围 | 取决于模型和索引部署位置 | 本地 SQLite 与 `HANDOFF.md`，客户端可能将返回内容转交模型服务商 |
 | 多 Agent 并发 | 手工或 Git 合并 | 取决于存储实现 | 交接版本校验，可兼容的字段改动自动三路合并。可声明在做的工作，不锁源码 |
@@ -82,7 +111,7 @@ src/pay.py · 1 matching decision(s) · local preview
 2. **改动**：编辑命中路径规则时自动弹出最多 3 条去重提醒（也可手动调 `recall(path=...)` 或用 `remember` 沉淀新防坑）。
 3. **交接 / 收尾**：用 `checkpoint_put`（或 Prompt `handoff`）带 `expected_revision` 发布已验证进度，保留他人成果。
 
-同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 19 工具可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。
+同时使用 Codex 与 Claude Code 可执行 `setup both`。stdio 与 HTTP 默认均启用简洁的 `core` 13 工具档（并带 MCP `annotations`）。需要更少工具可用 `uvx workspace-memory --lite`（5 工具），需要全部 15 工具可设 `WORKSPACE_MEMORY_TOOL_PROFILE=full`。
 
 ### 在自己的仓库建第一张卡
 
@@ -117,11 +146,9 @@ uvx workspace-memory resume --path src/pay.py
 
 - **清缓存后离线 Hook 报错**。执行 `uvx --refresh workspace-memory --help`，重启客户端，再运行 `uvx workspace-memory doctor --plain`。
 - **多端共用本机服务**。在项目根目录运行 `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`，让客户端连接 `http://127.0.0.1:8765/mcp`。用 `doctor --plain` 核对各端的数据库标识。若客户端配置中禁用了该服务，或本机 HTTP 服务不可达，Hook 会跳过注入，编辑照常进行。
-- **从 1.3（或 1.2）升级**。`1.4` 起默认输出改为英文（设 `WORKSPACE_MEMORY_LANG=zh` 恢复中文），stdio 默认启用 13 工具 `core` 档，向量默认 `off` 且仅保留 OpenAI 兼容 `/embeddings` 可选格式，托管 MCP 配置去掉 `--offline`（兼容旧配置）。若从 `1.2` 升级：`recall` 默认限定当前 stdio 项目（HTTP 需传 `project` 或 `all_projects=true`），单个 `*` 只匹配一级路径，跨目录请用 `**`（详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)）。
+- **从 1.3（或 1.2）升级**。`1.4` 起默认输出改为英文（设 `WORKSPACE_MEMORY_LANG=zh` 恢复中文），stdio 默认启用 13 工具 `core` 档，托管 MCP 配置去掉 `--offline`（兼容旧配置）。检索纯走本地 SQLite FTS5 + 确定性路径/通配符匹配。若从 `1.2` 升级：`recall` 默认限定当前 stdio 项目（HTTP 需传 `project` 或 `all_projects=true`），单个 `*` 只匹配一级路径，跨目录请用 `**`（详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)）。
 - **仅在本地保留 `HANDOFF.md` / 切换中文输出**。执行 `uvx workspace-memory init --git-exclude` 可将 `HANDOFF.md` 幂等写入 `.git/info/exclude`，不污染 `.gitignore`。看板与新鲜度默认英文输出，设 `WORKSPACE_MEMORY_LANG=zh` 切换中文（兼容旧版 `<!-- dsh-rag: ... -->` 中文看板）。
-- **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/<hash>/`（按仓库父目录哈希隔离，linked Git worktree 自动共享主仓库数据目录）。交接卡和项目配置留在仓库里，分享前请审阅。默认关闭向量，零外部向量请求；如需可选语义检索，仅支持 OpenAI 兼容 `/embeddings` 接口（设 `WORKSPACE_MEMORY_EMBED=openai` 开启，详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)）。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。
-- **纯关键词+路径 vs 混合向量怎么选**。默认 `EMBED=off` 走本地 SQLite FTS5 + 确定性路径匹配（纯离线、精确命中、无关查询干净返回空）。可选 `EMBED=openai` 会把 OpenAI 兼容向量与 FTS5 经 `RRF`（`k=60`）融合，适合自然语言换说法搜 `recall` / `pages_search`，Hook 与纯 `path=`/`ids=` 召回两端完全一致。完整对比见[设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md#检索模式对比纯关键词与混合向量)。
-- **DeepSeek Harness（DSH）用户**。设置 `WORKSPACE_MEMORY_TOOL_PROFILE=full` 可启用 DSH 专属工具；详见[安装指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md)与[可选面板](https://github.com/Fqh22/workspace-memory/blob/main/plugin/README.md)。
+- **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/<hash>/`（按仓库父目录哈希隔离，linked Git worktree 自动共享主仓库数据目录）。交接卡和项目配置留在仓库里，分享前请审阅。检索纯走本地 SQLite FTS5 + 确定性路径/通配符匹配，零外部向量请求。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。
 - **撤销项目接入**。先执行 `uvx workspace-memory uninstall --dry-run`，确认后运行 `uvx workspace-memory uninstall`。这会保留交接卡和历史记忆。一个数据目录可能包含多个项目，删除数据前请阅读[备份与清理指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md)。
 
 ## 文档导航
@@ -131,7 +158,7 @@ uvx workspace-memory resume --path src/pay.py
 | 安装、全客户端接入、Hook、环境变量与隐私 | [安装与接入](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md) |
 | 客户端兼容矩阵、一键安装与 Prompts/Resources | [客户端兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md) |
 | 跨客户端轻交接 Agent Skill | [skills/workspace-memory-handoff/SKILL.md](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
-| MCP 工具清单、三路合并与离线发布 | [工具与页面层](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md) |
+| MCP 工具清单、三路合并与离线发布 | [工具与 CLI](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md) |
 | 架构分层与 SQLite 数据模型 | [设计与数据结构](https://github.com/Fqh22/workspace-memory/blob/main/docs/design.md) |
 | 备份、清理、体检与升级回滚 | [日常运维](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md) |
 | 上下文包段序与预算裁剪 | [上下文包格式](https://github.com/Fqh22/workspace-memory/blob/main/docs/pack-format.md) |

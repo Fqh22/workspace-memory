@@ -49,22 +49,21 @@ jobs:
           python -m twine check --strict dist/*
           python scripts/selftest_wheel.py dist
 
-  plugin:
+  lint:
     runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v7
 
-      # 插件的 /api/state 会 spawn `python3 src/cli.py`，所以这里也要有 Python 依赖
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: install python deps
-        run: pip install -r requirements.txt
+      - name: install ruff
+        run: pip install ruff
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "20"
-
-      - name: plugin static selftest
-        run: node scripts/selftest_plugin.mjs
+      - name: lint and import boundaries
+        run: |
+          ruff check src
+          python -B scripts/check_imports.py

@@ -1,9 +1,5 @@
-# Runtime + optional acceleration and DSH archive dependencies for workspace-memory.
-# Matches `pip install -e .[all]`.
+# Runtime dependencies for workspace-memory.
 filelock>=3.12
-httpx>=0.27
 loguru>=0.7
 starlette>=0.38
 uvicorn>=0.30
-numpy>=1.26
-zstandard>=0.22

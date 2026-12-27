@@ -20,11 +20,9 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 import backup_ops  # noqa: E402
-import bundle as bundle_mod  # noqa: E402
 import card as card_mod  # noqa: E402
 import cleanup as cleanup_mod  # noqa: E402
 import envcfg  # noqa: E402
-import ledger as ledger_mod  # noqa: E402
 import mcp_tools  # noqa: E402
 import paths as paths_mod  # noqa: E402
 import projects as projects_mod  # noqa: E402
@@ -33,7 +31,6 @@ import store_search  # noqa: E402
 import transport_http  # noqa: E402
 import wm_antigravity as ag  # noqa: E402
 import wm_hooks  # noqa: E402
-from engine.contracts import MemoryRecord  # noqa: E402
 from store import Store  # noqa: E402
 
 
@@ -252,31 +249,6 @@ def test_corrupt_db_cli_restore_unc_uri_and_bundle_fixes(tmp_path: Path, monkeyp
                 return "file://nas/share/memory.db"
 
         assert backup_ops._sqlite_ro_uri(_FakeUnc()) == "file:////nas/share/memory.db?mode=ro"
-
-        # Bundle export redacts and updates handoff/snapshot revision together.
-        out_bundle = tmp_path / "b.json"
-        bundle_mod.export_project(store, "bproj", out_bundle, redact=True)
-        bdata = json.loads(out_bundle.read_text(encoding="utf-8"))
-        import hashlib
-        exp_rev = hashlib.sha256(bdata["handoff"]["markdown"].encode("utf-8")).hexdigest()
-        assert bdata["handoff"]["revision"] == exp_rev
-        assert any(s["revision"] == exp_rev for s in bdata["snapshots"])
-
-        # Bilingual _handoff_matches_checkpoint works across zh/en.
-        cp_meta = store.get_checkpoint("bproj").meta
-        zh_md = (p / "HANDOFF.md").read_text(encoding="utf-8")
-        monkeypatch.setenv("WORKSPACE_MEMORY_LANG", "zh")
-        monkeypatch.setenv("DSH_RAG_LANG", "zh")
-        assert bundle_mod._handoff_matches_checkpoint("bproj", zh_md, cp_meta) is True
-        monkeypatch.setenv("WORKSPACE_MEMORY_LANG", "en")
-        monkeypatch.setenv("DSH_RAG_LANG", "en")
-
-        # write_handoff=False protects differing active checkpoint.
-        other_b = tmp_path / "other.json"
-        bdata["checkpoint"]["goal"] = "Different goal"
-        other_b.write_text(json.dumps(bdata), encoding="utf-8")
-        with pytest.raises(projects_mod.HandoffConflict):
-            bundle_mod.import_project(store, other_b, target_project="bproj", write_handoff=False)
     finally:
         store.close()
 
@@ -336,26 +308,16 @@ def test_search_cleanup_ledger_and_hooks_fixes(tmp_path: Path, monkeypatch):
         # 4) draft-expired uses updated_at, not stale created_at.
         fresh_upd = datetime.now().astimezone().isoformat(timespec="seconds")
         old_cre = (datetime.now().astimezone() - timedelta(days=20)).isoformat(timespec="seconds")
+        with store._lock:
+            store._conn.execute(
+                "INSERT INTO memories(project, kind, title, content, meta_json, status, source, created_at, updated_at, content_hash) "
+                "VALUES ('p', 'checkpoint', 'd', 'x', '{}', 'draft', 'manual', ?, ?, 'draft-upd-hash')",
+                (old_cre, fresh_upd),
+            )
+            store._conn.commit()
+        assert all(c["reason"] != "draft-expired" for c in cleanup_mod.plan(store)["candidates"])
 
-        class _Repo:
-            def scan(self, *, kinds=None, status="active", namespace=None):
-                if kinds == ["checkpoint"] and status == "draft":
-                    return [MemoryRecord(1, "p", "checkpoint", "d", "x", "draft", old_cre, fresh_upd)]
-                return []
-
-        assert cleanup_mod.plan(repo=_Repo())["candidates"] == []
-
-        # 5) Ledger counts expired across ALL active heads before limit truncation & prioritizes expired.
-        old_exp, _ = store.remember("ld", "decision", "Expired Old", "e", meta={"expires_at": "2025-01-01"})
-        for i in range(12):
-            store.remember("ld", "decision", f"Revisit {i}", "r", meta={"revisit_when": "later"})
-        led = ledger_mod.decision_ledger(store, "ld", only_revisit=True, limit=3)
-        assert led["expiredCount"] == 1
-        assert led["items"][0]["id"] == old_exp
-        brief = ledger_mod.reopen_brief(store, "ld")
-        assert "Expired Old" in brief["text"] and "Recent decisions & pitfalls" in brief["text"]
-
-        # 6) _stop_draft refuses file-only managed board without active checkpoint.
+        # 5) _stop_draft refuses file-only managed board without active checkpoint.
         fo_dir = ws_dir / "fileonly"
         fo_dir.mkdir()
         (fo_dir / "HANDOFF.md").write_text(
@@ -370,7 +332,7 @@ def test_search_cleanup_ledger_and_hooks_fixes(tmp_path: Path, monkeypatch):
         store.close()
 
 
-def test_transport_http_asgi_and_stdlib_security_parity():
+def test_transport_http_asgi_and_stdlib_security_parity(monkeypatch):
     dispatched: list[dict] = []
 
     def _dispatch(req):
@@ -384,90 +346,7 @@ def test_transport_http_asgi_and_stdlib_security_parity():
     assert transport_http.sanitize_protocol_version("2025-06-18\r\nX-Evil: 1") == "2025-06-18"
     assert transport_http.sanitize_protocol_version("中文") == "2025-06-18"
 
-    # Stdlib server tests: HEAD 405, [] 400, batch init mints session, 404 closes, truncated body 400.
-    port = _free_port()
-    srv_box: list[object] = []
-
-    def _run():
-        class _CapSrv(transport_http.LocalThreadingHTTPServer):
-            def __init__(self, addr, handler):
-                super().__init__(addr, handler)
-                srv_box.append(self)
-
-        transport_http.serve_http(
-            "127.0.0.1", port, dispatch_fn=_dispatch,
-            health_fn=lambda: {"ok": True}, log_fn=lambda _m: None,
-            server_class=_CapSrv,
-        )
-
-    t = threading.Thread(target=_run, daemon=True)
-    t.start()
-    for _ in range(40):
-        if srv_box:
-            break
-        threading.Event().wait(0.05)
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("HEAD", "/mcp")
-        r = conn.getresponse()
-        r.read()
-        assert r.status == 405
-        conn.close()
-
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/mcp", body=b"[]", headers={"Content-Type": "application/json"})
-        r = conn.getresponse()
-        r.read()
-        assert r.status == 400
-        conn.close()
-
-        # CRLF in protocolVersion must not inject X-Injected header.
-        bad_init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18\r\nX-Injected: yes"}})
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/mcp", body=bad_init, headers={"Content-Type": "application/json"})
-        r = conn.getresponse()
-        r.read()
-        assert r.status == 200 and r.getheader("X-Injected") is None
-        conn.close()
-
-        # Batch init mints Mcp-Session-Id; dead sid + non-init batch returns 404.
-        batch = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/mcp", body=batch, headers={"Content-Type": "application/json"})
-        r = conn.getresponse()
-        r.read()
-        assert r.status == 200 and r.getheader("Mcp-Session-Id")
-        conn.close()
-
-        mixed = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "initialize"}, {"jsonrpc": "2.0", "id": 2, "method": "ping"}])
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/mcp", body=mixed, headers={"Content-Type": "application/json", "Mcp-Session-Id": "dead"})
-        r = conn.getresponse()
-        r.read()
-        assert r.status == 404
-        conn.close()
-
-        # 404 POST closes keep-alive connection.
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("POST", "/unknown", body=b"{}", headers={"Content-Type": "application/json"})
-        r = conn.getresponse()
-        r.read()
-        assert r.status == 404 and (r.getheader("Connection") or "").lower() == "close"
-        conn.close()
-
-        # Truncated body returns 400.
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
-        s.sendall(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{}")
-        s.shutdown(socket.SHUT_WR)
-        raw_resp = s.recv(4096).decode("utf-8", "replace")
-        s.close()
-        assert " 400 " in raw_resp.splitlines()[0]
-    finally:
-        if srv_box:
-            srv_box[0].shutdown()
-            srv_box[0].server_close()
-
-    # ASGI server test: HEAD /mcp must return 405 and NEVER invoke dispatch_fn.
+    # ASGI server tests: HEAD 405, [] 400, CRLF sanitize, stateless/strict session parity, 404 closes, truncated body 400.
     import uvicorn
     dispatched.clear()
     aport = _free_port()
@@ -488,6 +367,78 @@ def test_transport_http_asgi_and_stdlib_security_parity():
         assert r.status == 405
         assert dispatched == []
         conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+        conn.request("POST", "/mcp", body=b"[]", headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        r.read()
+        assert r.status == 400
+        conn.close()
+
+        # CRLF in protocolVersion must not inject X-Injected header.
+        bad_init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18\r\nX-Injected: yes"}})
+        conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+        conn.request("POST", "/mcp", body=bad_init, headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        r.read()
+        assert r.status == 200 and r.getheader("X-Injected") is None
+        conn.close()
+
+        # Default stateless: batch init omits Mcp-Session-Id; stale sid + mixed batch returns 200.
+        batch = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
+        mixed = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "initialize"}, {"jsonrpc": "2.0", "id": 2, "method": "ping"}])
+        with monkeypatch.context() as mp:
+            mp.delenv("WORKSPACE_MEMORY_HTTP_STRICT_SESSION", raising=False)
+            mp.delenv("DSH_RAG_HTTP_STRICT_SESSION", raising=False)
+            conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+            conn.request("POST", "/mcp", body=batch, headers={"Content-Type": "application/json"})
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 200 and r.getheader("Mcp-Session-Id") is None
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+            conn.request("POST", "/mcp", body=mixed, headers={"Content-Type": "application/json", "Mcp-Session-Id": "dead"})
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 200 and r.getheader("Mcp-Session-Id") is None
+            conn.close()
+
+        # Opt-in strict mode: batch init mints Mcp-Session-Id; dead sid + non-init batch returns 404.
+        with monkeypatch.context() as mp:
+            mp.setenv("WORKSPACE_MEMORY_HTTP_STRICT_SESSION", "1")
+            mp.delenv("DSH_RAG_HTTP_STRICT_SESSION", raising=False)
+            conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+            conn.request("POST", "/mcp", body=batch, headers={"Content-Type": "application/json"})
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 200 and r.getheader("Mcp-Session-Id")
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+            conn.request("POST", "/mcp", body=mixed, headers={"Content-Type": "application/json", "Mcp-Session-Id": "dead"})
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 404
+            conn.close()
+
+        # 404 POST closes keep-alive connection.
+        conn = http.client.HTTPConnection("127.0.0.1", aport, timeout=5)
+        conn.request("POST", "/unknown", body=b"{}", headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        r.read()
+        assert r.status == 404 and (r.getheader("Connection") or "").lower() == "close"
+        conn.close()
+
+        # Truncated body is rejected (h11 closes socket without dispatching, or returns 400).
+        dispatched.clear()
+        s = socket.create_connection(("127.0.0.1", aport), timeout=5)
+        s.sendall(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{}")
+        s.shutdown(socket.SHUT_WR)
+        raw_resp = s.recv(4096).decode("utf-8", "replace")
+        s.close()
+        assert raw_resp == "" or " 400 " in raw_resp.splitlines()[0]
+        assert dispatched == []
     finally:
         us.should_exit = True
         ut.join(timeout=5)

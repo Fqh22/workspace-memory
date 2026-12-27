@@ -429,8 +429,6 @@ def restore_workspace_backup(
 
     projects_mod._CACHE["at"] = 0.0
     projects_mod._CACHE["dirs"] = []
-    if is_store and not replaced_raw:
-        target._invalidate_vec_cache()
     return {
         "ok": True,
         "verified": True,

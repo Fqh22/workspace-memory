@@ -112,9 +112,8 @@ def main() -> int:
             for i in range(5):
                 mid, _ = s.remember(
                     "hyg-p", "session" if i == 1 else "decision",
-                    f"条目{i}", f"向量清理验证正文 {i}", session_id="sess-hyg" if i == 1 else None,
+                    f"条目{i}", f"FTS 清理验证正文 {i}", session_id="sess-hyg" if i == 1 else None,
                 )
-                s.add_vector(mid, [1.0, float(i), 0.0], "test-model")
                 ids.append(mid)
             m_arch, m_sess, m_kind, m_set_sup, m_set_arch = ids
             assert s.archive_memories([m_arch]) == 1
@@ -123,18 +122,14 @@ def main() -> int:
             s.set_status(m_set_sup, "superseded")
             s.set_status(m_set_arch, "archived")
 
-            ph = ",".join("?" * len(ids))
-            left_vecs = s._conn.execute(f"SELECT COUNT(*) FROM vectors WHERE memory_id IN ({ph})", ids).fetchone()[0]
-            assert left_vecs == 0, f"expected 0 leftover vectors, got {left_vecs}"
             left_fts = s._conn.execute(
                 "SELECT COUNT(*) FROM memories_fts WHERE rowid IN (?, ?)", (m_arch, m_set_arch)
             ).fetchone()[0]
             assert left_fts == 0, f"archived rows still in FTS: {left_fts}"
             rep = doctor_mod.run(s, session_probe=0)
-            assert _find_check(rep, "非活跃向量", "Stale vectors")["level"] == "ok", rep
             assert _find_check(rep, "全文索引", "FTS index")["level"] == "ok", rep
 
-    check("T2 archive/supersede/set_status 同步清理向量与 FTS", t_vector_and_fts_hygiene)
+    check("T2 archive/supersede/set_status 同步清理 FTS", t_vector_and_fts_hygiene)
 
     # T3: doctor detects all 4 new invariants
     def t_doctor_new_invariants():
@@ -156,19 +151,19 @@ def main() -> int:
                 s._conn.rollback()
             assert dup_blocked, "expected v8 unique index to reject duplicate active handoff"
 
-            # v8 engine invariants: trigger deletes vector when status becomes superseded
+            # v8 engine invariants: trigger deletes vector row when status becomes superseded
             m_trig, _ = s.remember("doc-p", "fact", "触发器测试", "正文", status="active")
-            s.add_vector(m_trig, [0.2, 0.8, 0.0], "test-model")
+            s._conn.execute(
+                "INSERT INTO vectors(memory_id, model, dim, vec, updated_at) VALUES (?, 't', 1, X'00000000', '2026-01-01')",
+                (m_trig,),
+            )
             s._conn.execute("UPDATE memories SET status='superseded' WHERE id=?", (m_trig,))
             s._conn.commit()
             assert s._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (m_trig,)).fetchone()[0] == 0
 
-            # Drop v8 constraints on throwaway test DB only to verify doctor's legacy anomaly detection
+            # Drop v8 constraint on throwaway test DB only to verify doctor's legacy anomaly detection
             s._conn.execute("DROP INDEX IF EXISTS uniq_mem_active_singleton")
-            s._conn.execute("DROP TRIGGER IF EXISTS trg_memories_inactive_del_vec")
             s.remember("doc-p", "handoff", "交接卡", "活跃卡 B", status="active", source="s2")
-            m_sup, _ = s.remember("doc-p", "fact", "旧事实", "旧内容", status="superseded")
-            s.add_vector(m_sup, [0.5, 0.5, 0.0], "test-model")
             for i in range(25):
                 s.remember("doc-p", "handoff", "交接卡", f"历史旧卡 #{i}", status="superseded", source=f"old#{i}")
             s.sync_projects()
@@ -176,7 +171,6 @@ def main() -> int:
             rep = doctor_mod.run(s, session_probe=0)
             assert rep["errors"] >= 1, rep
             assert _find_check(rep, "活跃状态唯一性", "Active singletons")["level"] == "error", rep
-            assert _find_check(rep, "非活跃向量", "Stale vectors")["level"] == "warn", rep
             assert _find_check(rep, "失效交接卡堆积", "Superseded handoffs")["level"] == "warn", rep
             assert _find_check(rep, "交接快照对齐", "Snapshot coverage")["level"] == "warn", rep
 
@@ -251,128 +245,43 @@ def main() -> int:
 
     check("T4 1100+ 大体量中文 FTS5 清理、硬删与删项目分批 SQL", t_scale_chunked_sql)
 
-    # T5: Live loopback mock OpenAI /embeddings server (happy + dim mismatch + HTTP 500 + proxy bypass)
-    def t_mock_openai_embed():
-        state = {"mode": "ok"}
-
-        class MockEmbedHandler(BaseHTTPRequestHandler):
-            def log_message(self, fmt, *args):
-                return
-
-            def do_POST(self):
-                if self.path != "/v1/embeddings":
-                    self.send_response(404)
-                    self.end_headers()
-                    return
-                n = int(self.headers.get("Content-Length") or "0")
-                payload = json.loads(self.rfile.read(n).decode("utf-8"))
-                inputs = payload.get("input") or []
-                if state["mode"] == "error":
-                    self.send_response(500)
-                    self.end_headers()
-                    self.wfile.write(b'{"error":"boom"}')
-                    return
-                dim = 4 if state["mode"] == "dim_mismatch" else 8
-                data = [
-                    {"index": idx, "embedding": [0.1 * (idx + 1)] + [0.05] * (dim - 1)}
-                    for idx in range(len(inputs))
-                ]
-                body = json.dumps({"data": data}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), MockEmbedHandler)
-        port = httpd.server_address[1]
-        th = threading.Thread(target=httpd.serve_forever, daemon=True)
-        th.start()
-        try:
-            def run_sub(mode: str, code: str) -> subprocess.CompletedProcess:
-                state["mode"] = mode
-                env = os.environ.copy()
-                env.update({
-                    "WORKSPACE_MEMORY_EMBED": "openai",
-                    "DSH_RAG_EMBED": "openai",
-                    "WORKSPACE_MEMORY_EMBED_BASE_URL": f"http://127.0.0.1:{port}/v1",
-                    "WORKSPACE_MEMORY_EMBED_MODEL": "mock-emb",
-                    "WORKSPACE_MEMORY_EMBED_DIM": "8",
-                    "WORKSPACE_MEMORY_DB": str(tmp / "data" / "emb.db"),
-                    "DSH_RAG_DB": str(tmp / "data" / "emb.db"),
-                    "HTTP_PROXY": "http://127.0.0.1:1",
-                    "HTTPS_PROXY": "http://127.0.0.1:1",
-                    "NO_PROXY": "",
-                    "PYTHONIOENCODING": "utf-8",
-                })
-                return subprocess.run(
-                    [sys.executable, "-B", "-c", code],
-                    env=env, capture_output=True, text=True, timeout=15,
-                )
-
-            r_ok = run_sub(
-                "ok",
-                "import sys; sys.path.insert(0, r'" + str(ROOT / "src") + "'); "
-                "from contextlib import closing; import embed; from store import Store; "
-                "v = embed.embed(['hello world']); assert v and len(v[0]) == 8, (v, embed.error()); "
-                "s = Store(); "
-                "exec('with closing(s._conn):\\n mid,_=s.remember(\"ep\",\"fact\",\"t\",\"c\")\\n s.add_vector(mid,v[0],embed.MODEL_NAME)\\n assert s.recall(\"hello\",project=\"ep\")')",
-            )
-            assert r_ok.returncode == 0, f"ok mode failed: {r_ok.stdout}\n{r_ok.stderr}"
-
-            r_dim = run_sub(
-                "dim_mismatch",
-                "import sys; sys.path.insert(0, r'" + str(ROOT / "src") + "'); "
-                "import embed; "
-                "v = embed.embed(['dim test']); assert v is None and embed.error(), (v, embed.error())",
-            )
-            assert r_dim.returncode == 0, f"dim_mismatch failed: {r_dim.stdout}\n{r_dim.stderr}"
-
-            r_err = run_sub(
-                "error",
-                "import sys; sys.path.insert(0, r'" + str(ROOT / "src") + "'); "
-                "import embed; "
-                "v = embed.embed(['err test']); assert v is None and embed.error(), (v, embed.error())",
-            )
-            assert r_err.returncode == 0, f"error mode failed: {r_err.stdout}\n{r_err.stderr}"
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
-            th.join(timeout=2)
-
-    check("T5 本地 mock OpenAI /embeddings（直连绕代理、维度校验、500 降级）", t_mock_openai_embed)
-
-    # T6: HTTP session-not-found log + handoff_lock + _replace_with_retry
+    # T6: HTTP session-not-found log (ASGI) + handoff_lock + _replace_with_retry
     def t_http_session_log_and_windows_file_helpers():
-        srv_box: list[transport_http.LocalThreadingHTTPServer] = []
+        import socket
+        import uvicorn
+
         logs: list[str] = []
-
-        class CaptureServer(transport_http.LocalThreadingHTTPServer):
-            def __init__(self, *a, **kw):
-                super().__init__(*a, **kw)
-                srv_box.append(self)
-
-        th = threading.Thread(
-            target=transport_http.serve_http,
-            kwargs={
-                "host": "127.0.0.1",
-                "port": 0,
-                "dispatch_fn": lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
-                "health_fn": lambda: {"ok": True},
-                "log_fn": logs.append,
-                "server_class": CaptureServer,
-            },
-            daemon=True,
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        app = transport_http.build_asgi_app(
+            "127.0.0.1",
+            dispatch_fn=lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
+            health_fn=lambda: {"ok": True},
+            log_fn=logs.append,
         )
+        uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="critical", access_log=False))
+        th = threading.Thread(target=uv.run, daemon=True)
         th.start()
         for _ in range(50):
-            if srv_box:
+            if uv.started:
                 break
             time.sleep(0.02)
-        httpd = srv_box[0]
-        port = httpd.server_address[1]
+        prev_strict = os.environ.get("WORKSPACE_MEMORY_HTTP_STRICT_SESSION")
+        prev_legacy_strict = os.environ.get("DSH_RAG_HTTP_STRICT_SESSION")
         try:
+            os.environ.pop("WORKSPACE_MEMORY_HTTP_STRICT_SESSION", None)
+            os.environ.pop("DSH_RAG_HTTP_STRICT_SESSION", None)
             body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            c.request("POST", "/mcp", body, {"Content-Type": "application/json", "Mcp-Session-Id": "expired-123"})
+            r = c.getresponse()
+            r.read()
+            c.close()
+            assert r.status == 200, r.status
+            assert not any("session not found" in line.lower() for line in logs), f"unexpected log in {logs}"
+
+            os.environ["WORKSPACE_MEMORY_HTTP_STRICT_SESSION"] = "1"
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             c.request("POST", "/mcp", body, {"Content-Type": "application/json", "Mcp-Session-Id": "expired-123"})
             r = c.getresponse()
@@ -380,9 +289,16 @@ def main() -> int:
             c.close()
             assert r.status == 404, r.status
         finally:
-            httpd.shutdown()
-            httpd.server_close()
-            th.join(timeout=2)
+            if prev_strict is None:
+                os.environ.pop("WORKSPACE_MEMORY_HTTP_STRICT_SESSION", None)
+            else:
+                os.environ["WORKSPACE_MEMORY_HTTP_STRICT_SESSION"] = prev_strict
+            if prev_legacy_strict is None:
+                os.environ.pop("DSH_RAG_HTTP_STRICT_SESSION", None)
+            else:
+                os.environ["DSH_RAG_HTTP_STRICT_SESSION"] = prev_legacy_strict
+            uv.should_exit = True
+            th.join(timeout=5)
         assert any("session not found" in line.lower() for line in logs), f"missing log in {logs}"
 
         lock_target = tmp / "lock-target" / "HANDOFF.md"

@@ -13,7 +13,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +24,7 @@ CLI = SRC / "cli.py"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-import bundle  # noqa: E402
 import doctor  # noqa: E402
-import embed as embed_mod  # noqa: E402
 import mcp_schemas  # noqa: E402
 import mcp_tools  # noqa: E402
 import paths as paths_mod  # noqa: E402
@@ -81,7 +78,6 @@ def _iso_env(tmp_path: Path, monkeypatch, *, lang: str = "en") -> tuple[dict[str
         monkeypatch.setenv(k, v)
     importlib.reload(paths_mod)
     importlib.reload(projects_mod)
-    importlib.reload(embed_mod)
     full_env = os.environ.copy()
     full_env.update(env_map)
     return full_env, db_path, ws_dir, ho_dir
@@ -118,9 +114,10 @@ def test_cli_subcommands_end_to_end(tmp_path: Path, monkeypatch):
     s = Store(db_path)
     try:
         sup_id, _ = s.remember("demo", "note", "Old note", "Deprecated body", status="superseded")
-        cp_id, _, _ = s.checkpoint_put("demo", {"goal": "CLI test goal", "next": ["Ship"]}, render_handoff=True, reembed=False)
+        cp_id, _, _ = s.checkpoint_put("demo", {"goal": "CLI test goal", "next": ["Ship"]}, render_handoff=True)
     finally:
         s.close()
+    assert sup_id > 0
 
     # feedback happy & error paths
     rc, fb1 = _run_cli(["feedback", "--id", str(mid), "--rating", "helpful"], env)
@@ -141,41 +138,6 @@ def test_cli_subcommands_end_to_end(tmp_path: Path, monkeypatch):
     assert isinstance(cl_dry["neverUsedOld"]["items"], list)
     assert any(c["id"] == mid and c["reason"] == "stale-feedback" for c in cl_dry["candidates"])
 
-    # Export redacted, raw, and include-superseded
-    b_red = tmp_path / "b-red.json"
-    b_raw = tmp_path / "b-raw.json"
-    b_sup = tmp_path / "b-sup.json"
-    rc, er = _run_cli(["export", "--project", "demo", "--output", str(b_red)], env)
-    assert rc == 0 and er["memories"] == 1
-    assert dummy_sk not in b_red.read_text(encoding="utf-8")
-
-    rc, eraw = _run_cli(["export", "--project", "demo", "--output", str(b_raw), "--no-redact"], env)
-    assert rc == 0 and dummy_sk in b_raw.read_text(encoding="utf-8")
-
-    rc, esup = _run_cli(["export", "--project", "demo", "--output", str(b_sup), "--include-superseded"], env)
-    assert rc == 0 and esup["memories"] == 2 and sup_id > 0
-
-    # Import dry-run -> import into renamed -> second import idempotent
-    rc, idry = _run_cli(["import", "--file", str(b_red), "--project", "renamed", "--dry-run"], env)
-    assert rc == 0 and idry["dryRun"] is True and idry["wouldCreate"] == 1
-    rc, i1 = _run_cli(["import", "--file", str(b_red), "--project", "renamed", "--write-handoff"], env)
-    assert rc == 0 and i1["created"] == 1 and i1["handoffWritten"] is True
-    assert (ws_dir / "renamed" / "HANDOFF.md").is_file()
-    rc, i2 = _run_cli(["import", "--file", str(b_red), "--project", "renamed", "--write-handoff"], env)
-    assert rc == 0 and i2["created"] == 0 and i2["skipped"] == 1
-
-    # Import error paths
-    rc, bad_missing = _run_cli(["import", "--file", str(tmp_path / "missing.json")], env)
-    assert rc == 1 and bad_missing["ok"] is False
-    bad_json = tmp_path / "bad.json"
-    bad_json.write_text("{not-json", encoding="utf-8")
-    rc, bad_j = _run_cli(["import", "--file", str(bad_json)], env)
-    assert rc == 1 and bad_j["ok"] is False
-    bad_fmt = tmp_path / "fmt.json"
-    bad_fmt.write_text('{"format":"wrong/v99"}', encoding="utf-8")
-    rc, bad_f = _run_cli(["import", "--file", str(bad_fmt)], env)
-    assert rc == 1 and bad_f["ok"] is False
-
     # Other JSON CLI endpoints
     for cmd in (["doctor"], ["pack", "--project", "demo"], ["state"], ["status", "--project", "demo"]):
         rc, out = _run_cli(cmd, env)
@@ -186,156 +148,7 @@ def test_cli_subcommands_end_to_end(tmp_path: Path, monkeypatch):
     assert rc == 0 and cl_app["applied"]["archived"] >= 1
 
 
-def test_async_embed_queue_fault_injection_and_limits(tmp_path: Path, monkeypatch):
-    _env, db_path, _ws, _ho = _iso_env(tmp_path, monkeypatch, lang="en")
-    gate = threading.Event()
-    gate.set()
-    mode_seq: list[str] = []
-    seen_texts: list[list[str]] = []
-
-    class FaultHandler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n).decode("utf-8"))
-            texts = body.get("input") or []
-            seen_texts.append(list(texts))
-            gate.wait(timeout=5.0)
-            mode = mode_seq.pop(0) if mode_seq else "ok"
-            if mode == "500":
-                self.send_response(500)
-                self.end_headers()
-                self.wfile.write(b'{"error":"server"}')
-                return
-            if mode == "429":
-                self.send_response(429)
-                self.end_headers()
-                self.wfile.write(b'{"error":"rate"}')
-                return
-            if mode == "bad_json":
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(b"{truncated")
-                return
-            if mode == "wrong_dim":
-                raw = json.dumps({"data": [{"index": 0, "embedding": [0.1, 0.2]}]}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-                return
-            raw = json.dumps({"data": [{"index": i, "embedding": [0.5, 0.5, 0.5, 0.5]} for i in range(len(texts))]}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def log_message(self, fmt, *args):
-            return
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), FaultHandler)
-    port = httpd.server_address[1]
-    th = threading.Thread(target=httpd.serve_forever, daemon=True)
-    th.start()
-
-    store = Store(db_path)
-    try:
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "openai")
-        monkeypatch.setenv("DSH_RAG_EMBED", "openai")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_BASE_URL", f"http://127.0.0.1:{port}/v1")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_MODEL", "fault-emb")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_DIM", "4")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_API_KEY", "test-key")
-        monkeypatch.setenv("WORKSPACE_MEMORY_ASYNC_EMBED", "0")
-        importlib.reload(embed_mod)
-
-        # 1. Sync fallback when ASYNC_EMBED=0
-        m_sync, _ = store.remember("demo", "fact", "Sync title", "Sync body")
-        assert store.schedule_reembed(m_sync, "Sync title", "Sync body") is True
-        assert store._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (m_sync,)).fetchone()[0] == 1
-
-        # 2. Switch to async + sequential fault injection
-        monkeypatch.setenv("WORKSPACE_MEMORY_ASYNC_EMBED", "1")
-        mode_seq.extend(["500", "429", "bad_json", "wrong_dim", "ok"])
-        ids = []
-        for i in range(5):
-            mid, _ = store.remember("demo", "fact", f"Fault {i}", f"Body {i}")
-            assert store.schedule_reembed(mid, f"Fault {i}", f"Body {i}") is True
-            ids.append(mid)
-        assert store.flush_embed_queue(timeout=5.0) is True
-        assert store.embed_queue_size() == 0
-        # Worker stayed alive across all 4 failures and embedded the 5th item
-        assert store._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (ids[4],)).fetchone()[0] == 1
-        assert store._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (ids[0],)).fetchone()[0] == 0
-
-        # 3. Queue full (maxsize=256), flush timeout=False, tool_memory_stats en/zh pending line
-        gate.clear()
-        blocker_id, _ = store.remember("demo", "fact", "Blocker", "block text")
-        assert store.schedule_reembed(blocker_id, "Blocker", "block text") is True
-        time.sleep(0.05)  # wait until worker dequeues blocker and blocks on gate
-
-        handlers = mcp_tools.make_handlers(
-            get_store=lambda: store,
-            get_runtime=lambda: {"pid": 1, "code_rev": "t", "src_digest": "d", "started_at": "n", "db_path": str(db_path), "transport": "http"},
-            log_fn=lambda _: None,
-        )
-        en_stats = handlers["memory_stats"]({})["content"][0]["text"]
-        assert "Pending embedding queue:" in en_stats
-        assert not _CJK_RE.search(en_stats)
-        monkeypatch.setenv("WORKSPACE_MEMORY_LANG", "zh")
-        monkeypatch.setenv("DSH_RAG_LANG", "zh")
-        zh_stats = handlers["memory_stats"]({})["content"][0]["text"]
-        assert "后台向量队列:" in zh_stats
-        monkeypatch.setenv("WORKSPACE_MEMORY_LANG", "en")
-        monkeypatch.setenv("DSH_RAG_LANG", "en")
-
-        assert store.flush_embed_queue(timeout=0.05) is False
-        accepted = 0
-        for i in range(260):
-            if store.schedule_reembed(blocker_id, "Blocker", f"v{i}"):
-                accepted += 1
-        assert accepted == 256, f"expected queue cap 256, accepted {accepted}"
-        gate.set()
-        assert store.flush_embed_queue(timeout=10.0) is True
-        assert store.embed_queue_size() == 0
-
-        # 4. Rapid double-update on same memory_id embeds latest persisted content
-        seen_texts.clear()
-        gate.clear()
-        m_dup, _ = store.remember("demo", "note", "Dup", "v0")
-        assert store.update_memory(m_dup, content="v1") == (True, "Updated")
-        assert store.update_memory(m_dup, content="v2-latest") == (True, "Updated")
-        gate.set()
-        assert store.flush_embed_queue(timeout=5.0) is True
-        assert any("v2-latest" in t for batch in seen_texts for t in batch)
-
-        # 5. restore_memory and checkpoint_put enqueue into background queue
-        store.archive_memories([m_dup])
-        assert store.restore_memory(m_dup) is True
-        assert store.flush_embed_queue(timeout=5.0) is True
-        assert store._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (m_dup,)).fetchone()[0] == 1
-
-        cp_id, _, _ = store.checkpoint_put("demo", {"goal": "Queued cp"}, render_handoff=False, reembed=True)
-        assert store.flush_embed_queue(timeout=5.0) is True
-        assert store._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (cp_id,)).fetchone()[0] == 1
-
-        # 6. Idempotent close() and schedule after close() returns False
-        store.close()
-        store.close()
-        assert store.schedule_reembed(m_dup, "x", "y") is False
-    finally:
-        gate.set()
-        store.close()
-        httpd.shutdown()
-        httpd.server_close()
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "off")
-        monkeypatch.setenv("DSH_RAG_EMBED", "off")
-        importlib.reload(embed_mod)
-
-
-def test_expiry_feedback_and_bundle_edge_cases(tmp_path: Path, monkeypatch):
+def test_expiry_and_feedback_edge_cases(tmp_path: Path, monkeypatch):
     _env, db_path, ws_dir, _ho = _iso_env(tmp_path, monkeypatch, lang="en")
     store = Store(db_path)
     try:
@@ -406,96 +219,14 @@ def test_expiry_feedback_and_bundle_edge_cases(tmp_path: Path, monkeypatch):
         assert cp_res["isError"] is False
         cp_id = store.get_checkpoint("demo").id
         assert handlers["memory_update"]({"id": cp_id, "feedback": "stale"})["isError"] is True
-
-        # bundle.py extra branches: AIza, Unix homes, lowercase bearer, mixed-case Windows home
-        b_mix = tmp_path / "mix.json"
-        dummy_aiza = "AIza" + "SyDummyKeyValue1234567890"
-        store.remember(
-            "demo", "fact", "More patterns",
-            f"{dummy_aiza} /Users/alice/x /home/bob/y bearer myTokenSecret123 c:\\users\\Bob\\z",
-        )
-        bundle.export_project(store, "demo", b_mix, redact=True)
-        raw_mix = b_mix.read_text(encoding="utf-8")
-        assert dummy_aiza not in raw_mix
-        assert "/Users/alice" not in raw_mix
-        assert "/home/bob" not in raw_mix
-        assert "myTokenSecret123" not in raw_mix
-        assert "c:\\users\\Bob" not in raw_mix.lower()
-
-        # Import checkpoint with write_handoff=False, then re-import with write_handoff=True -> writes HANDOFF.md
-        dst_db = tmp_path / "dst2.db"
-        (ws_dir / "reimp2").mkdir(parents=True, exist_ok=True)
-        dst = Store(dst_db)
-        try:
-            r1 = bundle.import_project(dst, b_mix, target_project="reimp2", write_handoff=False)
-            assert r1["checkpointImported"] is True and r1["handoffWritten"] is False
-            assert not (ws_dir / "reimp2" / "HANDOFF.md").exists()
-            r2 = bundle.import_project(dst, b_mix, target_project="reimp2", write_handoff=True)
-            assert r2["checkpointImported"] is False and r2["handoffWritten"] is True
-            assert (ws_dir / "reimp2" / "HANDOFF.md").is_file()
-        finally:
-            dst.close()
-
-        # Handoff-only bundle (no checkpoint) and manual HANDOFF.md preservation
-        ho_only_dir = ws_dir / "ho-only"
-        ho_only_dir.mkdir(parents=True, exist_ok=True)
-        (ho_only_dir / "HANDOFF.md").write_text("# Manual Board\nKeep me intact.\n", encoding="utf-8")
-        b_ho = tmp_path / "ho.json"
-        bundle.export_project(store, "ho-only", b_ho, redact=True)
-        (ws_dir / "ho-target").mkdir(parents=True, exist_ok=True)
-        ho_dst = Store(tmp_path / "ho-dst.db")
-        try:
-            ri = bundle.import_project(ho_dst, b_ho, target_project="ho-target", write_handoff=True)
-            assert ri["handoffWritten"] is True
-            assert (ws_dir / "ho-target" / "HANDOFF.md").is_file()
-
-            # Existing manual HANDOFF.md must NOT be overwritten by checkpoint bundle import
-            manual_dir = ws_dir / "manual-keep"
-            manual_dir.mkdir(parents=True, exist_ok=True)
-            manual_path = manual_dir / "HANDOFF.md"
-            manual_path.write_text("# Custom Manual Handoff\nDo not touch.\n", encoding="utf-8")
-            rm = bundle.import_project(ho_dst, b_mix, target_project="manual-keep", write_handoff=True)
-            assert rm["handoffWritten"] is False
-            assert "Do not touch." in manual_path.read_text(encoding="utf-8")
-        finally:
-            ho_dst.close()
     finally:
         store.close()
 
 
-def test_eight_thread_concurrent_uvicorn_and_async_embed(tmp_path: Path, monkeypatch):
+def test_eight_thread_concurrent_uvicorn(tmp_path: Path, monkeypatch):
     _env, db_path, _ws, _ho = _iso_env(tmp_path, monkeypatch, lang="en")
-
-    class FastEmbed(BaseHTTPRequestHandler):
-        def do_POST(self):
-            n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n).decode("utf-8"))
-            texts = body.get("input") or []
-            raw = json.dumps({"data": [{"index": i, "embedding": [0.25, 0.25, 0.25, 0.25]} for i in range(len(texts))]}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def log_message(self, fmt, *args):
-            return
-
-    emb_srv = ThreadingHTTPServer(("127.0.0.1", 0), FastEmbed)
-    emb_port = emb_srv.server_address[1]
-    threading.Thread(target=emb_srv.serve_forever, daemon=True).start()
-
-    monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "openai")
-    monkeypatch.setenv("DSH_RAG_EMBED", "openai")
-    monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_BASE_URL", f"http://127.0.0.1:{emb_port}/v1")
-    monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_MODEL", "stress-emb")
-    monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_DIM", "4")
-    monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_API_KEY", "test-key")
-    monkeypatch.setenv("WORKSPACE_MEMORY_ASYNC_EMBED", "1")
-    importlib.reload(embed_mod)
-
     store = Store(db_path)
-    store.checkpoint_put("demo", {"goal": "stress init"}, render_handoff=True, reembed=False)
+    store.checkpoint_put("demo", {"goal": "stress init"}, render_handoff=True)
     handlers = mcp_tools.make_handlers(
         get_store=lambda: store,
         get_runtime=lambda: {"pid": os.getpid(), "code_rev": "t", "src_digest": "d", "started_at": schema_mod.now_iso(), "db_path": str(db_path), "transport": "http"},
@@ -561,7 +292,7 @@ def test_eight_thread_concurrent_uvicorn_and_async_embed(tmp_path: Path, monkeyp
             return r.status, out_sid, json.loads(raw)
 
         st, sid, _ = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": f"w{wid}", "version": "1"}}})
-        assert st == 200 and sid
+        assert st == 200 and sid is None
         for i in range(4):
             st, _, rem = post({"jsonrpc": "2.0", "id": i + 2, "method": "tools/call", "params": {"name": "remember", "arguments": {"project": "demo", "kind": "fact", "title": f"t-{wid}-{i}", "content": f"stress item {wid}-{i}", "expires_at": _iso_days(3)}}}, sid)
             assert st == 200 and not rem["result"]["isError"]
@@ -578,18 +309,17 @@ def test_eight_thread_concurrent_uvicorn_and_async_embed(tmp_path: Path, monkeyp
             post({"jsonrpc": "2.0", "id": 400 + i, "method": "tools/call", "params": {"name": "checkpoint_put", "arguments": cp_args}}, sid)
         post({"jsonrpc": "2.0", "id": 900, "method": "tools/call", "params": {"name": "doctor", "arguments": {}}}, sid)
         c = http.client.HTTPConnection("127.0.0.1", mcp_port, timeout=5)
-        c.request("DELETE", "/mcp", headers={"Host": f"127.0.0.1:{mcp_port}", "Mcp-Session-Id": sid})
+        c.request("DELETE", "/mcp", headers={"Host": f"127.0.0.1:{mcp_port}", "Mcp-Session-Id": "stale-sid"})
         r = c.getresponse()
         r.read()
         c.close()
+        assert r.status == 200
 
     try:
         with ThreadPoolExecutor(max_workers=8) as ex:
             futs = [ex.submit(worker, w) for w in range(8)]
             for f in futs:
                 f.result(timeout=60)
-        assert store.flush_embed_queue(timeout=10.0) is True
-        assert store.embed_queue_size() == 0
         assert not store._conn.in_transaction
         assert [tuple(r) for r in store._conn.execute("PRAGMA quick_check").fetchall()] == [("ok",)]
         assert doctor.run(store, session_probe=0)["errors"] == 0
@@ -597,8 +327,3 @@ def test_eight_thread_concurrent_uvicorn_and_async_embed(tmp_path: Path, monkeyp
         uv_srv.should_exit = True
         th.join(timeout=5)
         store.close()
-        emb_srv.shutdown()
-        emb_srv.server_close()
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "off")
-        monkeypatch.setenv("DSH_RAG_EMBED", "off")
-        importlib.reload(embed_mod)

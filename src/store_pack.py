@@ -1,6 +1,7 @@
 """交接包组装、发布状态（灯一）、接手预览与草稿生命周期 Mixin。"""
 from __future__ import annotations
 
+from datetime import date
 import json
 import os
 from typing import Any
@@ -17,6 +18,7 @@ FACT_KINDS = ("decision", "pitfall", "fact", "todo")
 class PackMixin:
     """Draft lifecycle, context-pack assembly, Lamp 1 publish state, and multi-entry preview."""
 
+    @projects_mod.once_per_pack
     def get_draft(self, project: str) -> Any | None:
         project = self.normalize_project(project)
         with self._lock:
@@ -79,7 +81,6 @@ class PackMixin:
                             (draft_title, text, h, meta_json, ts, source, session_id, mid),
                         )
                     self._fts_put(mid, draft_title, text)
-                    self._invalidate_vec_cache()
                 else:
                     mid, is_new = self.remember(
                         project, "checkpoint", draft_title, text,
@@ -92,7 +93,6 @@ class PackMixin:
                             (draft_title, text, meta_json, ts, source, session_id, mid),
                         )
                         self._fts_put(mid, draft_title, text)
-                        self._invalidate_vec_cache()
                 self._conn.execute(
                     "UPDATE memories SET status='superseded', updated_at=? "
                     "WHERE project=? AND kind='checkpoint' AND status='draft' AND id != ?",
@@ -171,7 +171,6 @@ class PackMixin:
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
             return len(old_ids)
 
     def snapshot_handoff(
@@ -279,7 +278,6 @@ class PackMixin:
                 source="sync-from-file",
                 render_handoff=False,
                 reset_fields=True,
-                reembed=True,
                 trim_report=trim_report,
             )
             aligned_disk = (not trim_report) and (not unrecognized)
@@ -336,39 +334,71 @@ class PackMixin:
             "publishState": self.publish_state(project),
         }
 
-    def project_authority(self) -> bool:
-        """`project` 键是否可信到能拿来决定注入 facts 段（默认关闭）。"""
-        if envcfg.get("PROJECT_AUTHORITY").lower() in ("1", "true", "yes", "on"):
-            return True
-        if os.environ.get("RAG_PROJECT_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on"):
-            return True
-        return False
+    def _authority_mode(self) -> str:
+        setting = envcfg.get("PROJECT_AUTHORITY", os.environ.get("RAG_PROJECT_AUTHORITY", "")).strip().lower()
+        if setting in ("1", "true", "yes", "on"):
+            return "on"
+        return "auto" if setting in ("", "auto") else "off"
 
-    def facts_for_pack(self, project: str, limit: int = 40) -> list[Any]:
+    def project_authority(self) -> bool:
+        """Legacy project-name-only access still requires explicit opt-in."""
+        return self._authority_mode() == "on"
+
+    def facts_for_pack(self, project: str, limit: int = 40, *, automatic: bool = False) -> list[Any]:
         """长期事实：只取 active 的 decision/pitfall/fact/todo，按 id 升序。"""
-        kinds = ",".join("?" * len(FACT_KINDS))
+        allowed = ("decision", "pitfall") if automatic else FACT_KINDS
+        kinds = ",".join("?" * len(allowed))
+        if limit <= 0:
+            return []
+        facts = []
+        today = date.today()
+        # Filter before counting: path rules or expired rows must not crowd out valid decisions.
         with self._lock:
             rows = self._conn.execute(
                 f"""SELECT * FROM memories
                     WHERE project=? AND status='active' AND kind IN ({kinds})
-                    ORDER BY id DESC LIMIT ?""",
-                (project, *FACT_KINDS, int(limit)),
-            ).fetchall()
-        return [self._memory_from_row(r) for r in reversed(rows)]
+                      AND (?=0 OR source='manual')
+                    ORDER BY id DESC""",
+                (project, *allowed, int(automatic)),
+            )
+            try:
+                for row in rows:
+                    item = self._memory_from_row(row)
+                    meta = item.meta or {}
+                    if automatic and (meta.get("paths") or meta.get("scope", "project") != "project"
+                                      or meta.get("inferred")):
+                        continue
+                    try:
+                        if any(date.fromisoformat(str(meta[key])[:10]) < today
+                               for key in ("expires_at", "review_by") if meta.get(key)):
+                            continue
+                    except ValueError:
+                        continue
+                    facts.append(item)
+                    if len(facts) == limit:
+                        break
+            finally:
+                rows.close()
+        return list(reversed(facts))
 
+    @projects_mod.pack_reads()
     def handoff_pack(
         self,
         project: str,
         budget_tokens: int = 3000,
         with_meta: bool = False,
         fact_limit: int = 40,
+        *,
+        worktree: str | None = None,
     ) -> dict[str, Any]:
         project = self.normalize_project(project)
         cp = self.get_checkpoint(project)
-        h = self.get_handoff(project)
         published, revision = self.published_handoff(project)
-        authority = self.project_authority()
-        facts = self.facts_for_pack(project, fact_limit) if authority else []
+        h = self.get_handoff(project) if published is None else None
+        mode = self._authority_mode()
+        verified = mode == "auto" and projects_mod.verified_pack_worktree(project, worktree)
+        authority = mode == "on" or verified
+        facts = self.facts_for_pack(project, fact_limit, automatic=mode == "auto") if authority else []
         card = published if published is not None else h.content if h else None
         checkpoint = cp.meta if cp and published is None else None
         if published is not None:
@@ -376,19 +406,18 @@ class PackMixin:
             if parts is not None:
                 baseline, card = parts
                 checkpoint = {"baseline": baseline}
+
+        fact_dicts = [m.as_dict() for m in facts]
         pack = card_mod.build_pack(
-            project,
-            card=card,
-            checkpoint=checkpoint,
-            facts=[m.as_dict() for m in facts],
-            budget_tokens=budget_tokens,
-            with_meta=with_meta,
+            project, card=card, checkpoint=checkpoint,
+            facts=fact_dicts, budget_tokens=budget_tokens, with_meta=with_meta,
         )
         sess = self.latest_session(project)
         if sess and projects_mod.project_from_cwd(sess.get("cwd")) != project:
             sess = None
         pack["project"] = project
         pack["projectAuthority"] = authority
+        pack["authorityMode"] = mode
         pack["hasHandoff"] = published is not None or bool(h)
         pack["handoffRevision"] = revision
         pack["checkpoint"] = bool(cp)
@@ -409,73 +438,38 @@ class PackMixin:
         project = self.normalize_project(project)
         published, rev = self.published_handoff(project)
         cp = self.get_checkpoint(project)
-        draft = self.get_draft(project)
-        has_draft = draft is not None
+        has_draft = self.get_draft(project) is not None
+
+        def result(state: str, kind: str, detail: str, *, unpublished: bool = False):
+            return {
+                "state": state, "disk_kind": kind, "revision": rev,
+                "has_unpublished_checkpoint": unpublished, "has_draft": has_draft, "detail": detail,
+            }
+
         if published is None:
             if cp is not None:
-                return {
-                    "state": "unpublished_db",
-                    "disk_kind": "missing",
-                    "revision": rev,
-                    "has_unpublished_checkpoint": True,
-                    "has_draft": has_draft,
-                    "detail": "checkpoint stored in SQLite but HANDOFF.md missing",
-                }
+                return result("unpublished_db", "missing", "checkpoint stored in SQLite but HANDOFF.md missing",
+                              unpublished=True)
             if has_draft:
-                return {
-                    "state": "draft_only",
-                    "disk_kind": "missing",
-                    "revision": rev,
-                    "has_unpublished_checkpoint": False,
-                    "has_draft": True,
-                    "detail": "only unpublished draft exists",
-                }
-            return {
-                "state": "missing",
-                "disk_kind": "missing",
-                "revision": rev,
-                "has_unpublished_checkpoint": False,
-                "has_draft": False,
-                "detail": "no handoff or checkpoint yet",
-            }
-        first_line = published.split("\n", 1)[0].strip()
-        if first_line not in projects_mod.HANDOFF_MARKERS:
-            has_unpub = cp is not None and not (isinstance(cp.meta, dict) and cp.meta.get("published_revision") == rev)
-            return {
-                "state": "manual_unpublished" if has_unpub else "manual_file_only",
-                "disk_kind": "manual",
-                "revision": rev,
-                "has_unpublished_checkpoint": has_unpub,
-                "has_draft": has_draft,
-                "detail": "manual HANDOFF.md with newer unpublished DB checkpoint" if has_unpub else "manual HANDOFF.md",
-            }
+                return result("draft_only", "missing", "only unpublished draft exists")
+            return result("missing", "missing", "no handoff or checkpoint yet")
+        if published.partition("\n")[0].strip() not in projects_mod.HANDOFF_MARKERS:
+            prior = cp.meta.get("published_revision") if cp and isinstance(cp.meta, dict) else None
+            if prior and prior != rev:
+                return result("manual_diverged", "manual",
+                              "manual HANDOFF.md differs from the last published checkpoint revision")
+            if cp is not None and not prior:
+                return result("manual_unpublished", "manual",
+                              "manual HANDOFF.md with no matching publication record for the DB checkpoint",
+                              unpublished=True)
+            return result("manual_file_only", "manual", "manual HANDOFF.md")
         if projects_mod.is_file_only_handoff(published):
-            return {
-                "state": "synced",
-                "disk_kind": "file_only",
-                "revision": rev,
-                "has_unpublished_checkpoint": cp is not None,
-                "has_draft": has_draft,
-                "detail": "file-only managed HANDOFF.md",
-            }
+            return result("synced", "file_only", "file-only managed HANDOFF.md", unpublished=cp is not None)
         if self._managed_disk_drifted(published, str(rev or ""), cp):
-            return {
-                "state": "disk_drifted",
-                "disk_kind": "managed",
-                "revision": rev,
-                "has_unpublished_checkpoint": False,
-                "has_draft": has_draft,
-                "detail": "managed HANDOFF.md edited externally since last sync",
-            }
-        return {
-            "state": "synced",
-            "disk_kind": "managed",
-            "revision": rev,
-            "has_unpublished_checkpoint": False,
-            "has_draft": has_draft,
-            "detail": "managed HANDOFF.md matches SQLite checkpoint",
-        }
+            return result("disk_drifted", "managed", "managed HANDOFF.md edited externally since last sync")
+        return result("synced", "managed", "managed HANDOFF.md matches SQLite checkpoint")
 
+    @projects_mod.pack_reads()
     def handoff_preview(
         self,
         project: str,
@@ -491,21 +485,11 @@ class PackMixin:
         project = self.normalize_project(project)
         pub = self.publish_state(project)
         published, rev = self.published_handoff(project)
-        mcp_pack = self.handoff_pack(project, budget_tokens=3000)
-        sess_pack = self.handoff_pack(project, budget_tokens=max(100, min(10000, int(budget_tokens))))
+        mcp_pack = self.handoff_pack(project, budget_tokens=3000, worktree=worktree)
+        sess_pack = self.handoff_pack(project, budget_tokens=max(100, min(10000, int(budget_tokens))), worktree=worktree)
         snap = self.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None
-        target_dir = None
-        if worktree and isinstance(worktree, str) and worktree.strip():
-            resolved = projects_mod.resolve_project(project, worktree, strict_nested_git=False)
-            if resolved["status"] == "ok" and resolved["worktree"] is not None:
-                target_dir = resolved["worktree"]
-        if target_dir is None:
-            target_dir = projects_mod.project_dir(project)
-        tracked = [
-            (it.get("path") if isinstance(it, dict) else str(it)).strip()
-            for it in (((snap or {}).get("checkpoint_meta") or {}).get("files") or [])
-            if (it.get("path") if isinstance(it, dict) else str(it)).strip()
-        ]
+        target_dir = projects_mod.resolve_worktree_dir(project, worktree)
+        tracked = freshness_mod.tracked_files_from_cp((snap or {}).get("checkpoint_meta"))
         fresh = freshness_mod.evaluate_freshness(snap, target_dir, tracked_files=tracked)
         claims = self.active_claims(project, limit=3)
         expired = self.recent_expired_claims(project, limit=2)

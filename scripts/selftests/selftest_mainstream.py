@@ -66,10 +66,10 @@ def main() -> int:
         import mcp_schemas
 
         read_only = {
-            "recall", "pages_search", "pages_index", "handoff_get", "memory_recent",
-            "memory_stats", "handoff_pack", "checkpoint_get", "cache_stats", "doctor",
+            "recall", "handoff_get", "memory_recent",
+            "memory_stats", "handoff_pack", "checkpoint_get", "doctor",
         }
-        assert len(mcp_schemas.TOOLS) == 19
+        assert len(mcp_schemas.TOOLS) == 15
         assert not _CJK_RE.search(mcp_schemas.SERVER_INSTRUCTIONS)
         for tool in mcp_schemas.TOOLS:
             name = tool["name"]
@@ -95,7 +95,7 @@ def main() -> int:
             core = {t["name"] for t in mcp_schemas.visible_tools("core")}
             assert len(core) == 13 and "archive_sessions" not in core and "cache_stats" not in core
             assert len(mcp_schemas.visible_tools("lite")) == 5
-            assert len(mcp_schemas.visible_tools("full")) == 19
+            assert len(mcp_schemas.visible_tools("full")) == 15
 
     check("English schemas, MCP annotations, version match and core default", t_schemas)
 
@@ -405,7 +405,7 @@ def main() -> int:
                     "name": "handoff_pack", "arguments": {},
                 }},
                 {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {
-                    "name": "archive_sessions", "arguments": {},
+                    "name": "cleanup", "arguments": {},
                 }},
                 {"jsonrpc": "2.0", "id": 13, "method": "nonexistent/method"},
             ]
@@ -498,7 +498,7 @@ def main() -> int:
                         time.sleep(0.1)
                 assert ready, "HTTP server failed to start"
 
-                # 1. initialize returns Mcp-Session-Id & MCP-Protocol-Version
+                # 1. Default stateless initialize omits Mcp-Session-Id & returns MCP-Protocol-Version
                 init_body = json.dumps({
                     "jsonrpc": "2.0", "id": 1, "method": "initialize",
                     "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
@@ -510,15 +510,15 @@ def main() -> int:
                 sid = r.getheader("Mcp-Session-Id")
                 proto = r.getheader("MCP-Protocol-Version")
                 c.close()
-                assert r.status == 200 and sid and proto == "2025-06-18", (r.status, sid, proto)
+                assert r.status == 200 and sid is None and proto == "2025-06-18", (r.status, sid, proto)
 
-                # 2. SSE-only Accept returns text/event-stream single event
+                # 2. SSE-only Accept returns text/event-stream single event even with stale Mcp-Session-Id
                 ping_body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
                 c.request("POST", "/mcp", ping_body, {
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream",
-                    "Mcp-Session-Id": sid,
+                    "Mcp-Session-Id": "stale-sid",
                     "MCP-Protocol-Version": "2025-06-18",
                 })
                 r = c.getresponse()
@@ -526,7 +526,7 @@ def main() -> int:
                 ctype = r.getheader("Content-Type") or ""
                 echo_sid = r.getheader("Mcp-Session-Id")
                 c.close()
-                assert r.status == 200 and "text/event-stream" in ctype and echo_sid == sid, (r.status, ctype, echo_sid)
+                assert r.status == 200 and "text/event-stream" in ctype and echo_sid is None, (r.status, ctype, echo_sid)
                 assert sse_raw.startswith("event: message\ndata: ") and sse_raw.endswith("\n\n"), sse_raw
                 parsed_sse = json.loads(sse_raw.split("data: ", 1)[1].strip())
                 assert parsed_sse["id"] == 2 and parsed_sse["result"] == {}
@@ -553,9 +553,9 @@ def main() -> int:
                 c.close()
                 assert r.status == 405 and "POST" in allow and "DELETE" in allow and get_proto == "2025-06-18"
 
-                # 5. DELETE /mcp with session id returns 200
+                # 5. DELETE /mcp with stale session id returns 200 in stateless mode
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-                c.request("DELETE", "/mcp", headers={"Mcp-Session-Id": sid})
+                c.request("DELETE", "/mcp", headers={"Mcp-Session-Id": "stale-sid"})
                 r = c.getresponse()
                 r.read()
                 c.close()

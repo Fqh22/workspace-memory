@@ -61,20 +61,27 @@ def _has_checkpoint(conn: sqlite3.Connection, project: str) -> bool:
     return bool(r)
 
 
-def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
-    """算出候选，不写库。返回 {candidates, stats}。
+def _scan(store, *, kinds: list[str] | None = None, status: str | None = None) -> list[Any]:
+    from store import Memory
 
-    只读路径走 Repository 协议（P2）：不再直接碰 `store._conn`，生命周期规则
-    因此可以脱离 SQLite 复用——`repo=` 直接传任何符合协议的实现即可，
-    规则测试（scripts/selftest_cleanup_rules.py）就是这么做的。
-    写入路径（apply / purge）仍在存储层内部完成。
-    """
-    from adapters.repository import for_store
+    sql = "SELECT * FROM memories WHERE 1=1"
+    params: list[Any] = []
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
+    if kinds:
+        sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+        params.extend(kinds)
+    sql += " ORDER BY updated_at DESC, id DESC"
+    with store._lock:
+        rows = store._conn.execute(sql, params).fetchall()
+    return [Memory.from_row(r) for r in rows]
 
-    if repo is None:
-        if store is None:
-            raise TypeError("plan() 需要 store 或 repo 之一")
-        repo = for_store(store)
+
+def plan(store=None, **overrides: Any) -> dict[str, Any]:
+    """算出候选，不写库。返回 {candidates, stats}。"""
+    if store is None:
+        raise TypeError("plan() 需要 store")
 
     policy = dict(DEFAULT_POLICY)
     policy.update({k: v for k, v in overrides.items() if v is not None})
@@ -83,7 +90,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
     def add(rec, reason: str, detail: str) -> None:
         candidates.append({
             "id": int(rec.id),
-            "project": rec.namespace,
+            "project": rec.project,
             "kind": rec.kind,
             "status": rec.status,
             "title": rec.title,
@@ -96,19 +103,19 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         })
 
     # 1) 会话摘要：先用"项目已有 checkpoint"降级，再用硬时限兜底
-    cp_projects = {r.namespace for r in repo.scan(kinds=["checkpoint"], status="active")}
-    for r in repo.scan(kinds=["session"], status="active"):
+    cp_projects = {r.project for r in _scan(store, kinds=["checkpoint"], status="active")}
+    for r in _scan(store, kinds=["session"], status="active"):
         age = _age_days(r.created_at) or 0
         if age >= policy["hard_days"]:
             add(r, "session-old", _t(f"session summary older than {age:.0f} day(s)", f"{age:.0f} 天前的会话摘要"))
-        elif age >= policy["session_days"] and r.namespace in cp_projects:
+        elif age >= policy["session_days"] and r.project in cp_projects:
             add(r, "session-stale", _t(
                 f"{age:.0f} day(s) old, project already has an active checkpoint",
                 f"{age:.0f} 天前，且项目已有 checkpoint",
             ))
 
     # 1b) changelog 日志：超 hard_days 或超 changelog_days 且零命中 → changelog-old
-    for r in repo.scan(kinds=["changelog"], status="active"):
+    for r in _scan(store, kinds=["changelog"], status="active"):
         age = _age_days(r.created_at) or 0
         if age >= policy["hard_days"]:
             add(r, "changelog-old", _t(f"changelog older than {age:.0f} day(s)", f"{age:.0f} 天前的变更流水"))
@@ -120,30 +127,30 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
 
     # 2) 失效交接卡：每项目只留最近 N 张
     seen: dict[str, int] = {}
-    for r in repo.scan(kinds=["handoff"], status="superseded"):
-        seen[r.namespace] = seen.get(r.namespace, 0) + 1
-        if seen[r.namespace] > policy["keep_handoffs"]:
+    for r in _scan(store, kinds=["handoff"], status="superseded"):
+        seen[r.project] = seen.get(r.project, 0) + 1
+        if seen[r.project] > policy["keep_handoffs"]:
             add(r, "handoff-history", _t(
-                f"superseded handoff #{seen[r.namespace]} (keeping latest {policy['keep_handoffs']})",
-                f"第 {seen[r.namespace]} 张失效卡（保留最近 {policy['keep_handoffs']} 张）",
+                f"superseded handoff #{seen[r.project]} (keeping latest {policy['keep_handoffs']})",
+                f"第 {seen[r.project]} 张失效卡（保留最近 {policy['keep_handoffs']} 张）",
             ))
 
     # 3) 失效 checkpoint：每项目只留最近 N 条（排除草稿历史，避免草稿挤掉正式 checkpoint）
     seen = {}
-    for r in repo.scan(kinds=["checkpoint"], status="superseded"):
+    for r in _scan(store, kinds=["checkpoint"], status="superseded"):
         r_meta = getattr(r, "meta", None) or {}
         r_src = str(getattr(r, "source", "") or "")
         if (isinstance(r_meta, dict) and r_meta.get("draft")) or "draft" in r_src or r_src.endswith("-stop"):
             continue
-        seen[r.namespace] = seen.get(r.namespace, 0) + 1
-        if seen[r.namespace] > policy["keep_superseded"]:
+        seen[r.project] = seen.get(r.project, 0) + 1
+        if seen[r.project] > policy["keep_superseded"]:
             add(r, "checkpoint-history", _t(
-                f"superseded checkpoint #{seen[r.namespace]}",
-                f"第 {seen[r.namespace]} 条失效状态",
+                f"superseded checkpoint #{seen[r.project]}",
+                f"第 {seen[r.project]} 条失效状态",
             ))
 
     # 4) 过期草稿：按最近刷新时间 updated_at 判定
-    for r in repo.scan(kinds=["checkpoint"], status="draft"):
+    for r in _scan(store, kinds=["checkpoint"], status="draft"):
         age = _age_days(r.updated_at or r.created_at) or 0
         if age >= policy["draft_days"]:
             add(r, "draft-expired", _t(
@@ -154,14 +161,14 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
     # 5) 提醒但不自动动：长期零命中的普通记忆
     cutoff = _iso_days_ago(policy["hard_days"])
     never = [
-        r for r in repo.scan(status="active")
+        r for r in _scan(store, status="active")
         if r.kind not in PROTECTED_KINDS and r.use_count == 0 and r.created_at < cutoff
     ]
     never.sort(key=lambda r: (-len(r.content or ""), int(r.id)))
     never_items = [
         {
             "id": int(r.id),
-            "project": r.namespace,
+            "project": r.project,
             "kind": r.kind,
             "title": r.title,
             "chars": len(r.content or ""),
@@ -174,7 +181,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
     # 5b) 负向检索反馈（stale > helpful）：默认只提醒，传 include_stale_feedback=True 纳入候选
     stale_feedback: list[dict[str, Any]] = []
     include_stale_fb = bool(overrides.get("include_stale_feedback"))
-    for r in repo.scan(status="active"):
+    for r in _scan(store, status="active"):
         if r.kind in PROTECTED_KINDS:
             continue
         meta = getattr(r, "meta", None) or {}
@@ -186,7 +193,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         if stale_n > helpful_n:
             stale_feedback.append({
                 "id": int(r.id),
-                "project": r.namespace,
+                "project": r.project,
                 "kind": r.kind,
                 "title": r.title,
                 "helpful": helpful_n,
@@ -203,7 +210,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
 
     stale_paths: list[dict[str, Any]] = []
     include_stale = bool(overrides.get("include_stale_paths"))
-    for r in repo.scan(kinds=["decision", "pitfall"], status="active"):
+    for r in _scan(store, kinds=["decision", "pitfall"], status="active"):
         meta = getattr(r, "meta", None) or {}
         raw_paths = meta.get("paths") if isinstance(meta, dict) else None
         if not isinstance(raw_paths, list) or not raw_paths:
@@ -212,7 +219,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
         globs = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip() and any(c in p for c in "*?[")]
         if not concrete:
             continue
-        root = projects_mod.project_dir(r.namespace)
+        root = projects_mod.project_dir(r.project)
         if root is None or not root.is_dir():
             continue
         root_res = root.resolve()
@@ -251,7 +258,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
                 all_missing = False
                 break
         if all_missing:
-            stale_paths.append({"id": int(r.id), "project": r.namespace, "title": r.title, "paths": concrete})
+            stale_paths.append({"id": int(r.id), "project": r.project, "title": r.title, "paths": concrete})
             if include_stale:
                 add(r, "path-missing", _t(
                     f"bound path(s) no longer exist: {', '.join(concrete[:3])}",
@@ -264,12 +271,12 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
     include_expired = bool(overrides.get("include_expired"))
     include_test_noise = bool(overrides.get("include_test_noise"))
     today_date = datetime.now().astimezone().date()
-    for r in repo.scan(status="active"):
+    for r in _scan(store, status="active"):
         if r.kind in PROTECTED_KINDS:
             continue
         title_s = str(r.title or "").strip()
         if title_s.lower().startswith(_TEST_NOISE_PREFIXES):
-            test_noise.append({"id": int(r.id), "project": r.namespace, "kind": r.kind, "title": title_s})
+            test_noise.append({"id": int(r.id), "project": r.project, "kind": r.kind, "title": title_s})
             if include_test_noise:
                 add(r, "test-noise", _t(
                     "self-test residue left active in memory",
@@ -284,7 +291,7 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
                 if overdue > 30:
                     expired_review.append({
                         "id": int(r.id),
-                        "project": r.namespace,
+                        "project": r.project,
                         "kind": r.kind,
                         "title": title_s,
                         "expiresAt": raw_exp.strip()[:10],
@@ -422,7 +429,6 @@ def apply(store, result: dict[str, Any], drop_vectors: bool = True) -> dict[str,
         except Exception:
             conn.rollback()
             raise
-    store._invalidate_vec_cache()
     return {"archived": len(normal_ids), "draftsDropped": len(draft_ids), "backup": path}
 
 
@@ -454,7 +460,6 @@ def purge(store, days: int | None = None) -> dict[str, Any]:
         except Exception:
             conn.rollback()
             raise
-    store._invalidate_vec_cache()
     return {"deleted": len(ids), "backup": path}
 
 

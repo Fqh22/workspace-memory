@@ -15,7 +15,9 @@ from __future__ import annotations
 import json
 import re
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -67,6 +69,37 @@ def _is_temp_dir_name(name: str) -> bool:
     return name.lower().startswith(_TEMP_DIR_PREFIXES)
 
 
+# Only used by synchronous, read-only pack builders. Never cache Git state or
+# share data between requests, stores or concurrent HTTP workers.
+_READS: ContextVar[dict | None] = ContextVar("pack_reads", default=None)
+
+
+@contextmanager
+def pack_reads():
+    if _READS.get() is not None:
+        yield
+        return
+    token = _READS.set({})
+    try:
+        yield
+    finally:
+        _READS.reset(token)
+
+
+def once_per_pack(fn):
+    @wraps(fn)
+    def read(*args, **kwargs):
+        cache = _READS.get()
+        if cache is None or kwargs:
+            return fn(*args, **kwargs)
+        key = (fn, args)
+        if key not in cache:
+            cache[key] = fn(*args)
+        return cache[key]
+    return read
+
+
+@once_per_pack
 def registry() -> dict[str, Path]:
     """显式登记的非顶层项目路径映射：{project_name: resolved_dir}。
 
@@ -123,6 +156,7 @@ def scan_dirs(force: bool = False) -> list[str]:
     return out
 
 
+@once_per_pack
 def aliases() -> dict[str, str]:
     """可选的人工别名表：{"记忆库": "dsh-rag"}。文件不存在就是空表。"""
     try:
@@ -322,6 +356,36 @@ def nested_git_root(cwd: str | Path, project_root: Path) -> Path | None:
     return None
 
 
+def verified_pack_worktree(project: str, worktree: str | Path | None) -> bool:
+    """Require a concrete project root, not just a caller-supplied project name."""
+    if not worktree:
+        return False
+    try:
+        directory = Path(worktree)
+        root = project_dir(project)
+        if root is None or not directory.is_absolute() or not directory.is_dir():
+            return False
+        directory = directory.resolve(strict=True)
+        root = root.resolve(strict=True)
+        registered = registry()
+        owners = [name for name, path in registered.items() if path == root]
+        if owners and (len(owners) != 1 or owners[0].casefold() != project.casefold()):
+            return False
+        if not owners and not (root / ".git").is_dir():
+            return False
+        if not directory.is_relative_to(root):
+            return _is_linked_worktree_of(directory, root) and _registered_match(directory) is None
+        if (project_from_cwd(str(directory)) or "").casefold() != project.casefold():
+            return False
+        while directory != root:
+            if (directory / ".git").exists():
+                return _is_linked_worktree_of(directory, root)
+            directory = directory.parent
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _nested_git_reason(nested_root: Path, parent_project: str) -> str:
     hint = unregistered_handoff_hint(nested_root)
     if hint:
@@ -452,6 +516,14 @@ def resolve_project(
         "reason": "",
         "candidates": [],
     }
+
+
+def resolve_worktree_dir(project: str, worktree: str | None) -> Path | None:
+    if worktree and isinstance(worktree, str) and worktree.strip():
+        res = resolve_project(project, worktree, strict_nested_git=False)
+        if res["status"] == "ok" and res["worktree"] is not None:
+            return res["worktree"]
+    return project_dir(project)
 
 
 def register_project(name: str, directory: str | Path) -> Path:

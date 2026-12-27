@@ -1,17 +1,16 @@
 """Stateless Streamable HTTP transport package (loopback-guarded, zero business deps)."""
 from __future__ import annotations
 
-from .asgi import build_asgi_app, serve_uvicorn
+from .asgi import build_asgi_app, serve_http, serve_uvicorn
 from .guard import (
     CONN_TIMEOUT_SEC,
     DEFAULT_PROTOCOL_VERSION,
     MAX_BODY_BYTES,
     MAX_SESSIONS,
+    STRICT_SESSION_SUFFIX,
     TOKEN_ENV,
     TOKEN_SUFFIX,
-    LocalThreadingHTTPServer,
     _authorization_ok,
-    _BodyTooLarge,
     _client_is_loopback,
     _is_json_content_type,
     _is_mcp_post,
@@ -19,7 +18,6 @@ from .guard import (
     _LOOPBACK_NAMES,
     _make_session_store,
     _origin_block_reason,
-    _read_chunked,
     _wants_sse_only,
     bind_is_loopback,
     configured_token,
@@ -27,18 +25,17 @@ from .guard import (
     header_hostname,
     parse_http_addr,
     sanitize_protocol_version,
+    strict_sessions_enabled,
 )
-from .stdlib import serve_http
 
 __all__ = [
     "CONN_TIMEOUT_SEC",
     "DEFAULT_PROTOCOL_VERSION",
     "MAX_BODY_BYTES",
     "MAX_SESSIONS",
+    "STRICT_SESSION_SUFFIX",
     "TOKEN_ENV",
     "TOKEN_SUFFIX",
-    "LocalThreadingHTTPServer",
-    "_BodyTooLarge",
     "_LOOPBACK_NAMES",
     "_authorization_ok",
     "_client_is_loopback",
@@ -47,7 +44,6 @@ __all__ = [
     "_is_quiet_probe",
     "_make_session_store",
     "_origin_block_reason",
-    "_read_chunked",
     "_wants_sse_only",
     "bind_is_loopback",
     "build_asgi_app",
@@ -58,4 +54,5 @@ __all__ = [
     "sanitize_protocol_version",
     "serve_http",
     "serve_uvicorn",
+    "strict_sessions_enabled",
 ]

@@ -7,6 +7,8 @@ from typing import Any, Callable
 
 import envcfg
 import projects as projects_mod
+from freshness import tracked_files_from_cp
+from projects import resolve_worktree_dir
 
 
 def _t(en: str, zh: str) -> str:
@@ -30,13 +32,6 @@ def ok(text: str) -> dict[str, Any]:
 def err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
-def resolve_worktree_dir(project: str, worktree: str | None) -> Path | None:
-    if worktree and isinstance(worktree, str) and worktree.strip():
-        res = projects_mod.resolve_project(project, worktree, strict_nested_git=False)
-        if res["status"] == "ok" and res["worktree"] is not None:
-            return res["worktree"]
-    return projects_mod.project_dir(project)
-
 def _resolve_project_checked(args: dict[str, Any], store: Any) -> tuple[str, dict[str, Any] | None]:
     known = store._known_projects() if store is not None and hasattr(store, "_known_projects") else None
     res = projects_mod.resolve_project(
@@ -59,17 +54,6 @@ def resolve_project_arg(args: dict[str, Any]) -> str:
         if detected:
             return detected
     return ""
-
-def tracked_files_from_cp(cp_meta: dict[str, Any] | None) -> list[str]:
-    if not isinstance(cp_meta, dict):
-        return []
-    out: list[str] = []
-    for item in (cp_meta.get("files") or []):
-        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
-            out.append(item["path"].strip())
-        elif isinstance(item, str) and item.strip():
-            out.append(item.strip())
-    return out
 
 def publish_result(message: str, publication: dict[str, str]) -> dict[str, Any]:
     status = publication["status"]
@@ -162,15 +146,6 @@ def make_handoff_handlers(
                 except Exception as exc:  # noqa: BLE001
                     snap_warning = str(exc)
                     log_fn("handoff_put snapshot capture failed:\n" + traceback.format_exc())
-        if mid and publication.get("status") in ("synced", "manual"):
-            try:
-                import embed as embed_mod
-
-                vecs = embed_mod.embed([f"Handoff {project}\n{content}"])
-                if vecs:
-                    store.add_vector(mid, vecs[0], embed_mod.MODEL_NAME)
-            except Exception:  # noqa: BLE001
-                pass
         res = publish_result(
             _t(
                 f"Updated handoff record for project '{project}' (id={mid}).",
@@ -186,6 +161,7 @@ def make_handoff_handlers(
             )
         return res
 
+    @projects_mod.pack_reads()
     def tool_handoff_pack(args: dict[str, Any]) -> dict[str, Any]:
         store = get_store()
         rt = get_runtime()
@@ -205,7 +181,7 @@ def make_handoff_handlers(
 
         zh = envcfg.lang() == "zh"
         pack = store.handoff_pack(
-            project, budget_tokens=budget, with_meta=bool(args.get("with_meta"))
+            project, budget_tokens=budget, with_meta=bool(args.get("with_meta")), worktree=args.get("worktree"),
         )
         hdr = card_mod.describe_pack_header(pack)
         srv_line = (
@@ -221,10 +197,10 @@ def make_handoff_handlers(
         ]
         if not pack.get("projectAuthority", True):
             tail.append(
-                f"（project 归属未校验：facts 段已被闸门拦下，不是没有记忆；"
+                f"（长期事实未自动注入（已关闭或工作目录未核实）；"
                 f"历史决策/踩坑不在 HANDOFF.md 里，要查请调用 recall(project=\"{project}\", query=...)）"
                 if zh
-                else f"(project authority off: long-term decisions/pitfalls are withheld from pack; "
+                else f"(project authority off: automatic facts disabled or worktree unverified. "
                 f"use recall(project=\"{project}\", query=...) to query them)"
             )
         if pack.get("resume", {}).get("advice"):
@@ -363,8 +339,6 @@ def make_handoff_handlers(
                 released = store.release_work(claim_id=claim_id)
             raw_pins = args.get("pin_decisions")
             if isinstance(raw_pins, list):
-                import embed as embed_mod
-
                 for item in raw_pins[:8]:
                     if not isinstance(item, dict):
                         continue
@@ -399,7 +373,7 @@ def make_handoff_handlers(
                         else None
                     )
                     try:
-                        pmid, pcreated = store.remember(
+                        pmid, _pcreated = store.remember(
                             project=project,
                             kind=pkind,
                             title=ptitle,
@@ -408,17 +382,6 @@ def make_handoff_handlers(
                             supersedes_id=psup,
                         )
                         pinned_ids.append(pmid)
-                        if pcreated:
-                            try:
-                                async_on = envcfg.get("ASYNC_EMBED", "1").strip().lower() not in ("0", "false", "no", "off")
-                                if embed_mod.BACKEND != "off" and async_on:
-                                    store.schedule_reembed(pmid, ptitle, pcontent)
-                                else:
-                                    vecs = embed_mod.embed([f"{ptitle}\n{pcontent}"])
-                                    if vecs:
-                                        store.add_vector(pmid, vecs[0], embed_mod.MODEL_NAME)
-                            except Exception:  # noqa: BLE001
-                                pass
                     except Exception:  # noqa: BLE001
                         log_fn("checkpoint_put pin_decisions failed:\n" + traceback.format_exc())
 

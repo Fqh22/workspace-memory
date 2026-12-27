@@ -238,28 +238,27 @@ def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> tuple[str, str]:
     return "", text
 
 
-def _shrink_facts(section: str, budget: int, labels: dict[str, Any] | None = None) -> str:
-    """Trim facts from oldest to newest on entry boundaries."""
-    if not section or budget <= 0:
-        return ""
-    lbl = labels or _labels()
-    _, body = _strip_prefix(section, ALL_FACTS_HEADERS)
-    items = [x.strip() for x in body.split("\n\n") if x.strip()]
-    if not items:
-        return ""
-    kept: list[str] = []
-    used = len(lbl["facts_trunc"])
-    for item in reversed(items):
-        cost = len(item) + 2
-        if used + cost > budget:
-            break
-        kept.append(item)
-        used += cost
+def _shrink_facts(entries: list[tuple[int, str]], budget: int, labels: dict[str, Any], *, important_only: bool = False) -> str:
+    """Select whole records by priority and recency, then restore chronological order."""
+    header = labels["facts_trunc"]
+    if (not important_only or all(rank for rank, _ in entries)) and (
+        len(labels["facts"]) + sum(len(line) + 2 for _, line in entries) <= budget
+    ):
+        return labels["facts"] + "\n\n".join(line for _, line in entries) + "\n\n"
+    remaining = budget - len(header)
+    kept: list[int] = []
+    for idx in sorted(range(len(entries)), key=lambda i: (entries[i][0], i), reverse=True):
+        if important_only and not entries[idx][0]:
+            continue
+        cost = len(entries[idx][1]) + 2
+        if cost <= remaining:
+            kept.append(idx)
+            remaining -= cost
     if not kept:
         return ""
-    if len(kept) == len(items):
-        return section
-    return lbl["facts_trunc"] + "\n\n".join(reversed(kept)) + "\n\n"
+    if min(kept) != len(entries) - len(kept):
+        header = header.replace("更早的被省略", "部分已省略").replace("earlier entries", "some entries")
+    return header + "\n\n".join(entries[i][1] for i in sorted(kept)) + "\n\n"
 
 
 _SENTENCE_BOUNDARY = frozenset("。！？；、.!?; ")
@@ -374,19 +373,19 @@ def build_pack(
         baseline_section = labels["baseline"] + baseline.strip() + "\n\n"
 
     facts_section = ""
-    fact_lines: list[str] = []
+    entries: list[tuple[int, str]] = []
     for f in facts:
         title = str(f.get("title") or "").strip()
         content = str(f.get("content") or "").strip()
         if not title and not content:
             continue
         kind = str(f.get("kind") or "")
-        if with_meta:
-            fact_lines.append(f"[{kind} #{f.get('id')}] {title}\n{content}")
-        else:
-            fact_lines.append(f"[{kind}] {title}\n{content}")
-    if fact_lines:
-        facts_section = labels["facts"] + "\n\n".join(fact_lines) + "\n\n"
+        meta = f.get("meta") or {}
+        priority = 2 if meta.get("priority") == "guardrail" else int(kind in ("decision", "pitfall"))
+        tag = f"{kind} #{f.get('id')}" if with_meta else kind
+        entries.append((priority, f"[{tag}] {title}\n{content}"))
+    if entries:
+        facts_section = labels["facts"] + "\n\n".join(line for _, line in entries) + "\n\n"
 
     card_section = ""
     if card and card.strip():
@@ -414,11 +413,19 @@ def build_pack(
 
     if total() > limit_chars and sections["facts"]:
         budget_for_facts = limit_chars - (total() - len(sections["facts"]))
-        sections["facts"] = _shrink_facts(sections["facts"], budget_for_facts, labels)
-        truncated.append("facts")
+        # Keep a small lane for decisions even when a long manual board fills the pack.
+        reserve = min(480, max(0, limit_chars - len(header)) // 5)
+        if budget_for_facts < reserve and any(rank for rank, _ in entries):
+            sections["facts"] = _shrink_facts(entries, reserve, labels, important_only=True)
+            if not sections["facts"]:
+                sections["facts"] = _shrink_facts(entries, budget_for_facts, labels)
+        else:
+            sections["facts"] = _shrink_facts(entries, budget_for_facts, labels)
+        if sections["facts"] != facts_section:
+            truncated.append("facts")
 
     active = "card" if card_section else "next"
-    available = max(0, limit_chars - len(header))
+    available = max(0, limit_chars - len(header) - len(sections["facts"]))
     if total() > limit_chars and baseline_section:
         reserve = min(len(sections[active]), 640, available * 2 // 3)
         keep = available - reserve - len(labels["baseline"]) - 4

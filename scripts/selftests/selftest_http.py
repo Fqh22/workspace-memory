@@ -210,195 +210,120 @@ def test_guard_matrix() -> None:
             os.environ["WORKSPACE_MEMORY_TOKEN"] = saved_current
 
 
-class _PeerServer(transport_http.LocalThreadingHTTPServer):
-    allow_reuse_address = True
-    peer = ("127.0.0.1", 1)
+def _asgi_call(app, *, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None, client_host: str = "127.0.0.1") -> tuple[int, bytes, dict[str, str]]:
+    import anyio
 
-    def get_request(self):
-        conn, _addr = super().get_request()
-        return conn, self.peer
+    raw_headers = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in (headers or {}).items()]
+    sent = {"done": False}
+    status_box = {"code": 0, "hdrs": {}, "body": bytearray()}
 
+    async def receive():
+        if not sent["done"]:
+            sent["done"] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
 
-def _serve_until(host: str, port: int, dispatch, server_class, holder: dict) -> None:
-    class _Mark(server_class):
-        def server_activate(self):
-            super().server_activate()
-            holder["srv"] = self
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            status_box["code"] = msg["status"]
+            status_box["hdrs"] = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in msg.get("headers", [])}
+        elif msg["type"] == "http.response.body":
+            status_box["body"].extend(msg.get("body") or b"")
 
-    transport_http.serve_http(
-        host,
-        port,
-        dispatch_fn=dispatch,
-        health_fn=lambda: {"ok": True, "server": "test"},
-        log_fn=lambda _msg: None,
-        server_class=_Mark,
-    )
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": raw_headers,
+        "client": (client_host, 12345),
+        "server": ("127.0.0.1", 8765),
+    }
 
+    async def run_one():
+        await app(scope, receive, send)
 
-def _wait_server(holder: dict, port: int) -> bool:
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        if "srv" in holder:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    return True
-            except OSError:
-                pass
-        time.sleep(0.05)
-    return False
-
-
-def _stop_server(holder: dict, thread: threading.Thread) -> None:
-    srv = holder.get("srv")
-    if srv is not None:
-        srv.shutdown()
-        srv.server_close()
-    thread.join(timeout=3)
+    anyio.run(run_one)
+    return status_box["code"], bytes(status_box["body"]), status_box["hdrs"]
 
 
 def test_handler_dispatch_guard() -> None:
-    """进程内服务器：伪造请求不能进 dispatch，非回环对端在回环监听上被拒绝。"""
-    print("\n== 传输层防护（处理器） ==")
+    """进程内 ASGI 应用：伪造请求不能进 dispatch，非回环对端在回环监听上被拒绝。"""
+    print("\n== 传输层防护（ASGI 处理器） ==")
     saved = os.environ.get("DSH_RAG_TOKEN")
     saved_current = os.environ.get("WORKSPACE_MEMORY_TOKEN")
     os.environ.pop("DSH_RAG_TOKEN", None)
     os.environ.pop("WORKSPACE_MEMORY_TOKEN", None)
     ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")
     try:
-        with unittest.mock.patch(
-            "socket.getfqdn", side_effect=AssertionError("must not call getfqdn")
-        ):
-            probe_srv = transport_http.LocalThreadingHTTPServer(
-                ("127.0.0.1", 0), BaseHTTPRequestHandler
-            )
-            probe_srv.server_close()
-        check("LocalThreadingHTTPServer 绑定不调用 socket.getfqdn", True)
-
         calls: list = []
 
         def dispatch(req):
             calls.append(req)
             return {"jsonrpc": "2.0", "id": req.get("id"), "result": {"ok": True}}
 
-        port = free_port()
-        holder: dict = {}
-        _PeerServer.peer = ("127.0.0.1", 1)
-        thread = threading.Thread(
-            target=_serve_until,
-            args=("127.0.0.1", port, dispatch, _PeerServer, holder),
-            daemon=True,
+        app_loop = transport_http.build_asgi_app(
+            "127.0.0.1", dispatch_fn=dispatch, health_fn=lambda: {"ok": True, "server": "test"}, log_fn=lambda _m: None,
         )
-        thread.start()
-        ready = _wait_server(holder, port)
-        check("处理器测试服务就绪", ready)
-        if not ready:
-            _stop_server(holder, thread)
-            return
-        try:
-            host = f"127.0.0.1:{port}"
-            json_headers = {"Host": host, "Content-Type": "application/json"}
-            code, _raw, _ = exchange(port, "POST", "/mcp", ping, json_headers)
-            check("回环对端的 JSON POST 进入 dispatch", code == 200 and len(calls) == 1, str(code))
+        host = "127.0.0.1:8765"
+        json_headers = {"Host": host, "Content-Type": "application/json"}
+        code, _raw, _ = _asgi_call(app_loop, method="POST", path="/mcp", body=ping, headers=json_headers)
+        check("回环对端的 JSON POST 进入 dispatch", code == 200 and len(calls) == 1, str(code))
 
-            before = len(calls)
-            code, raw, hdrs = exchange(
-                port, "POST", "/mcp", b"{not json",
-                {"Host": "evil.example.com", "Content-Type": "application/json"},
-            )
-            check("伪造 Host 在解析前 403", code == 403 and _loads(raw).get("error") == "forbidden",
-                  f"{code} {raw!r}")
-            check("伪造 Host 没有调用 dispatch", len(calls) == before)
-            check("403 不带 CORS 放行头", "access-control-allow-origin" not in hdrs)
+        before = len(calls)
+        code, raw, hdrs = _asgi_call(
+            app_loop, method="POST", path="/mcp", body=b"{not json",
+            headers={"Host": "evil.example.com", "Content-Type": "application/json"},
+        )
+        check("伪造 Host 在解析前 403", code == 403 and _loads(raw).get("error") == "forbidden", f"{code} {raw!r}")
+        check("伪造 Host 没有调用 dispatch", len(calls) == before)
+        check("403 不带 CORS 放行头", "access-control-allow-origin" not in hdrs)
 
-            before = len(calls)
-            code, raw, _ = exchange(
-                port, "POST", "/mcp", ping,
-                {"Host": host, "Content-Type": "text/plain", "Origin": "https://evil.example.com"},
-            )
-            check("text/plain + 外部 Origin 403 且不 dispatch",
-                  code == 403 and len(calls) == before, f"{code} {raw!r}")
+        before = len(calls)
+        code, raw, _ = _asgi_call(
+            app_loop, method="POST", path="/mcp", body=ping,
+            headers={"Host": host, "Content-Type": "text/plain", "Origin": "https://evil.example.com"},
+        )
+        check("text/plain + 外部 Origin 403 且不 dispatch", code == 403 and len(calls) == before, f"{code} {raw!r}")
 
-            before = len(calls)
-            code, _raw, _ = exchange(
-                port, "POST", "/mcp", ping,
-                {"Host": host, "Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
-            )
-            check("Sec-Fetch-Site cross-site 403 且不 dispatch",
-                  code == 403 and len(calls) == before, str(code))
+        before = len(calls)
+        code, _raw, _ = _asgi_call(
+            app_loop, method="POST", path="/mcp", body=ping,
+            headers={"Host": host, "Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+        )
+        check("Sec-Fetch-Site cross-site 403 且不 dispatch", code == 403 and len(calls) == before, str(code))
 
-            code, raw, hdrs = exchange(port, "OPTIONS", "/mcp", None, {"Host": host})
-            check("回环 OPTIONS 204", code == 204, str(code))
-            check("OPTIONS 不回 Access-Control-Allow-Origin",
-                  "access-control-allow-origin" not in hdrs, str(hdrs))
-            code, raw, _ = exchange(port, "OPTIONS", "/mcp", None, {"Host": "evil.example.com"})
-            check("伪造 Host 的 OPTIONS 403", code == 403, f"{code} {raw!r}")
+        code, _raw, hdrs = _asgi_call(app_loop, method="OPTIONS", path="/mcp", headers={"Host": host})
+        check("回环 OPTIONS 204", code == 204, str(code))
+        check("OPTIONS 不回 Access-Control-Allow-Origin", "access-control-allow-origin" not in hdrs, str(hdrs))
+        code, raw, _ = _asgi_call(app_loop, method="OPTIONS", path="/mcp", headers={"Host": "evil.example.com"})
+        check("伪造 Host 的 OPTIONS 403", code == 403, f"{code} {raw!r}")
 
-            code, raw, _ = exchange(port, "DELETE", "/mcp", None, {"Host": "evil.example.com"})
-            check("伪造 Host 的 DELETE 403", code == 403, f"{code} {raw!r}")
-            code, raw, _ = exchange(port, "DELETE", "/mcp", None, {"Host": host})
-            check("回环 DELETE /mcp 200", code == 200 and _loads(raw).get("ok") is True, f"{code} {raw!r}")
+        code, raw, _ = _asgi_call(app_loop, method="DELETE", path="/mcp", headers={"Host": "evil.example.com"})
+        check("伪造 Host 的 DELETE 403", code == 403, f"{code} {raw!r}")
+        code, raw, _ = _asgi_call(app_loop, method="DELETE", path="/mcp", headers={"Host": host})
+        check("回环 DELETE /mcp 200", code == 200 and _loads(raw).get("ok") is True, f"{code} {raw!r}")
 
-            code, raw, _ = exchange(port, "GET", "/healthz", None, {"Host": "evil.example.com"})
-            check("伪造 Host 的 healthz 403", code == 403 and _loads(raw).get("server") != "test",
-                  f"{code} {raw!r}")
-            code, raw, _ = exchange(
-                port, "GET", "/healthz", None,
-                {"Host": host, "Origin": "https://evil.example.com"},
-            )
-            check("跨源 healthz 403", code == 403, f"{code} {raw!r}")
-        finally:
-            _stop_server(holder, thread)
+        code, raw, _ = _asgi_call(app_loop, method="GET", path="/healthz", headers={"Host": "evil.example.com"})
+        check("伪造 Host 的 healthz 403", code == 403 and _loads(raw).get("server") != "test", f"{code} {raw!r}")
+        code, raw, _ = _asgi_call(app_loop, method="GET", path="/healthz", headers={"Host": host, "Origin": "https://evil.example.com"})
+        check("跨源 healthz 403", code == 403, f"{code} {raw!r}")
 
         calls.clear()
-        port = free_port()
-        holder = {}
-        _PeerServer.peer = ("10.9.8.7", 1)
-        thread = threading.Thread(
-            target=_serve_until,
-            args=("127.0.0.1", port, dispatch, _PeerServer, holder),
-            daemon=True,
-        )
-        thread.start()
-        ready = _wait_server(holder, port)
-        check("伪造对端的服务就绪", ready)
-        if not ready:
-            _stop_server(holder, thread)
-            return
-        try:
-            code, raw, _ = exchange(
-                port, "POST", "/mcp", ping,
-                {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"},
-            )
-            check("回环监听拒绝非回环对端", code == 403 and calls == [], f"{code} {raw!r}")
-        finally:
-            _stop_server(holder, thread)
+        code, raw, _ = _asgi_call(app_loop, method="POST", path="/mcp", body=ping, headers=json_headers, client_host="10.9.8.7")
+        check("回环监听拒绝非回环对端", code == 403 and calls == [], f"{code} {raw!r}")
 
         calls.clear()
-        port = free_port()
-        holder = {}
-        _PeerServer.peer = ("10.9.8.7", 1)
-        thread = threading.Thread(
-            target=_serve_until,
-            args=("0.0.0.0", port, dispatch, _PeerServer, holder),
-            daemon=True,
+        app_any = transport_http.build_asgi_app(
+            "0.0.0.0", dispatch_fn=dispatch, health_fn=lambda: {"ok": True, "server": "test"}, log_fn=lambda _m: None,
         )
-        thread.start()
-        ready = _wait_server(holder, port)
-        check("非回环监听测试服务就绪", ready)
-        if not ready:
-            _stop_server(holder, thread)
-            return
-        try:
-            code, raw, _ = exchange(
-                port, "POST", "/mcp", ping,
-                {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"},
-            )
-            body = _loads(raw)
-            check("非回环监听不因对端地址拒绝",
-                  code == 200 and body.get("result", {}).get("ok") is True and len(calls) == 1,
-                  f"{code} {raw!r}")
-        finally:
-            _stop_server(holder, thread)
+        code, raw, _ = _asgi_call(app_any, method="POST", path="/mcp", body=ping, headers=json_headers, client_host="10.9.8.7")
+        body = _loads(raw)
+        check("非回环监听不因对端地址拒绝", code == 200 and body.get("result", {}).get("ok") is True and len(calls) == 1, f"{code} {raw!r}")
     finally:
         if saved is None:
             os.environ.pop("DSH_RAG_TOKEN", None)

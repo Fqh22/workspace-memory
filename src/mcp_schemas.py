@@ -30,7 +30,7 @@ def _resolve_server_version() -> str:
     try:
         return _pkg_version("workspace-memory")
     except PackageNotFoundError:
-        return "1.5.0"
+        return "1.5.1"
 
 
 SERVER_VERSION = _resolve_server_version()
@@ -38,6 +38,7 @@ DEFAULT_PROTOCOL = "2025-06-18"
 
 SERVER_INSTRUCTIONS = (
     "Cross-client workspace memory and multi-agent handoff server. "
+    "After verifying a pitfall is fixed, use memory_update if available with project, id, resolution=resolve and evidence. "
     "Call handoff_pack(project, worktree?) at session start, before editing core code, or after interruption "
     "to check freshness status and active claims. Optionally call work_claim before editing shared modules. "
     "Before wrapping up, call checkpoint_put with expected_revision, worktree, actor and claim_id to save "
@@ -103,7 +104,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "recall",
         "description": (
-            "Search project memory (local FTS5 keyword, optional OpenAI-compatible vector, and path matching). "
+            "Search project memory (local SQLite FTS5 keyword and path matching). "
             "Use when recalling prior decisions, pitfalls, or cross-session context. "
             "Provide query, path, or ids. Defaults to active memories in the current stdio project; "
             "HTTP callers must pass project or explicitly set all_projects=true."
@@ -143,38 +144,6 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Increment recall hit count on returned memories (default true; pass false for internal lookups).",
                 },
-            },
-        },
-    },
-    {
-        "name": "pages_search",
-        "description": (
-            "Search paragraph-level excerpts in indexed long documents (page layer). "
-            "Use recall for concise facts/decisions and pages_search for detailed procedures, commands, or steps."
-        ),
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Natural-language search query."},
-                "project": {"type": "string", "description": "Optional project filter; omit to search all projects."},
-                "limit": {"type": "integer", "description": "Maximum excerpts to return (default 3)."},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "pages_index",
-        "description": (
-            "List indexed long documents with title, summary, and staleness status. "
-            "Cheaper than reading full documents into context."
-        ),
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "project": {"type": "string", "description": "Optional project filter; omit to list all projects."},
-                "limit": {"type": "integer", "description": "Maximum documents to return (default 40)."},
             },
         },
     },
@@ -269,6 +238,10 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "id": {"type": "integer", "description": "Memory ID returned by recall or memory_recent."},
+                "project": {"type": "string", "description": "Owning project, required with resolution."},
+                "resolution": {"type": "string", "enum": ["resolve", "reopen"],
+                               "description": "Pitfalls only. Use with project, id and evidence, without other edits."},
+                "evidence": {"type": "string", "maxLength": 500, "description": "Test result or reproduction supporting this change."},
                 "title": {"type": "string", "description": "New title; omit to keep unchanged."},
                 "content": {"type": "string", "description": "New content; omit to keep unchanged."},
                 "expires_at": {
@@ -298,24 +271,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_stats",
-        "description": "Show database statistics: memory count, vector count, projects, and schema version.",
+        "description": "Show database statistics: memory count, projects, and schema version.",
         "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "archive_sessions",
-        "description": (
-            "Scan DeepSeek Harness (DSH) session logs and store summaries of unarchived sessions. "
-            "Optional project filter."
-        ),
-        "annotations": dict(_WRITE_ANNOTATIONS),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "project": {"type": "string", "description": "Optional project filter; omit for all projects."},
-                "limit": {"type": "integer", "description": "Maximum sessions to process (default 10)."},
-            },
-        },
     },
     {
         "name": "handoff_pack",
@@ -464,20 +422,8 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "cache_stats",
-        "description": "Summarize DeepSeek Harness (DSH) session prompt-cache hit rates and compaction events.",
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "project": {"type": "string", "description": "Optional project filter; omit for all projects."},
-                "limit": {"type": "integer", "description": "Recent sessions to inspect (default 20)."},
-            },
-        },
-    },
-    {
         "name": "doctor",
-        "description": "Run diagnostics on schema version, FTS/vector consistency, orphan projects, and pending drafts.",
+        "description": "Run diagnostics on schema version, FTS consistency, snapshots, orphan projects, and pending drafts.",
         "annotations": dict(_READ_ONLY_ANNOTATIONS),
         "inputSchema": {"type": "object", "properties": {}},
     },

@@ -43,9 +43,7 @@ def _configure():
     key = hashlib.sha256(os.fsencode(os.path.normcase(anchor.resolve()))).hexdigest()[:16]
     data = _set_default("DATA", str(Path.home() / ".workspace-memory" / key))
     _set_default("HANDOFFS_ROOT", str(Path(data) / "handoffs"))
-    _set_default("EMBED", "off")
     _set_default("SAVE_LAST_PACK", "0")
-    _set_default("DOCTOR_DSH", "0")
 
 
 def serve():

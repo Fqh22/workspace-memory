@@ -16,7 +16,7 @@ uvx workspace-memory resume --full
 ```
 
 - `doctor --plain` distinguishes configured-but-unobserved hooks, observed events, disabled routes (e.g. Codex `enabled = false`), duplicate entries, and conflicting configurations.
-- **v8 consistency & split error log**: `doctor` verifies `Active singletons`, `Stale vectors`, `Superseded handoffs`, `Snapshot coverage`, and `Expiring memories` (7-day review window). Warnings and errors are isolated to `logs/errors.log` (2 MB rotating, 3 backups).
+- **v8 consistency & split error log**: `doctor` verifies `Active singletons`, `Superseded handoffs`, `Snapshot coverage`, and `Expiring memories` (7-day review window). Warnings and errors are isolated to `logs/errors.log` (2 MB rotating, 3 backups).
 - Cross-client `store_id` checks compare the CLI store with reachable loopback HTTP endpoints so split-brain setups surface immediately.
 - `status --stats --plain` reports UTC 7-day MCP write outcomes (`synced`, `auto-merged`, `conflicts`) and cumulative hook counts.
 
@@ -53,21 +53,11 @@ Do not blindly delete `~/.workspace-memory/`—it may serve multiple repositorie
 - Files to back up: `memory.db`, `*.hooks.sqlite3`, `integrations/`, `handoffs/`, optional `last_pack.txt`, and each repository's `HANDOFF.md`.
 - SQLite runs in WAL mode: stop writers or use the SQLite online backup API for consistent snapshots.
 - Verify restored databases with `uvx workspace-memory doctor --plain` and `uvx workspace-memory resume`.
-- **Portable project bundles** (redacts home paths and secret-like tokens by default; idempotent import):
+- **Verified local backups & restore** (dry-run by default on restore):
   ```sh
-  python src/cli.py export --project <name> --output project.bundle.json
-  python src/cli.py import --file project.bundle.json --dry-run
-  python src/cli.py import --file project.bundle.json --write-handoff
+  python src/cli.py backup
+  python src/cli.py backup-restore --backup <backup-dir>
   ```
-
-## Optional Vector Index Maintenance
-
-Vectors default to `off` and require zero maintenance. When `WORKSPACE_MEMORY_EMBED=openai` is enabled:
-
-```sh
-python scripts/backfill_vectors.py   # Embed active records missing vectors for the current model
-python scripts/reembed.py            # Recompute all vectors after changing model or dimensions
-```
 
 ## Upgrades & Rollback
 

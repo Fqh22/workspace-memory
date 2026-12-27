@@ -139,8 +139,6 @@ class HandoffMixin:
             except Exception:
                 self._conn.rollback()
                 raise
-            if old_active or old_cp_ids:
-                self._invalidate_vec_cache()
         return mid
 
     @staticmethod
@@ -184,6 +182,7 @@ class HandoffMixin:
                 out.append(it)
         return out
 
+    @projects_mod.once_per_pack
     def get_checkpoint(self, project: str) -> Any | None:
         project = self.normalize_project(project)
         with self._lock:
@@ -242,7 +241,6 @@ class HandoffMixin:
         session_id: str | None = None,
         source: str = "manual",
         render_handoff: bool = True,
-        reembed: bool = True,
         *,
         expected_revision: str | None = None,
         publication: dict[str, str] | None = None,
@@ -256,7 +254,7 @@ class HandoffMixin:
         with projects_mod.handoff_lock(projects_mod.handoff_path(project)):
             return self._checkpoint_put_locked(
                 project, patch, session_id=session_id, source=source,
-                render_handoff=render_handoff, reembed=reembed,
+                render_handoff=render_handoff,
                 expected_revision=expected_revision, publication=publication,
                 reset_fields=reset_fields, trim_report=trim_report, append=append,
                 realign=realign,
@@ -269,7 +267,6 @@ class HandoffMixin:
         session_id: str | None = None,
         source: str = "manual",
         render_handoff: bool = True,
-        reembed: bool = True,
         *,
         expected_revision: str | None = None,
         publication: dict[str, str] | None = None,
@@ -436,8 +433,6 @@ class HandoffMixin:
                 except Exception:
                     self._conn.rollback()
                     raise
-                if body_changed or old_cp:
-                    self._invalidate_vec_cache()
 
             if render_handoff:
                 self.put_handoff(
@@ -451,8 +446,6 @@ class HandoffMixin:
                 projects_mod.restore_raw_bytes(ho_path, prev_disk_bytes)
             raise
 
-        if reembed:
-            self.schedule_reembed(mid, title, card_text)
         if draft and (not render_handoff or outcome.get("status") == "synced"):
             draft_meta = json.dumps(draft.meta, ensure_ascii=False, sort_keys=True)
             with self._lock:
@@ -483,23 +476,13 @@ class HandoffMixin:
         _, new_rev = self.published_handoff(project)
         if not new_rev or new_rev == projects_mod.MISSING_REVISION:
             return False
-        target_dir = None
-        if worktree and isinstance(worktree, str) and worktree.strip():
-            res = projects_mod.resolve_project(project, worktree, strict_nested_git=False)
-            if res["status"] == "ok" and res["worktree"] is not None:
-                target_dir = res["worktree"]
-        if target_dir is None:
-            target_dir = projects_mod.project_dir(project)
+        target_dir = projects_mod.resolve_worktree_dir(project, worktree)
         cp_meta: dict[str, Any] = {}
         tracked: list[str] = []
         if include_checkpoint_meta:
             cp_obj = self.get_checkpoint(project)
             cp_meta = dict(cp_obj.meta) if cp_obj else {}
-            for item in (cp_meta.get("files") or []):
-                if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
-                    tracked.append(item["path"].strip())
-                elif isinstance(item, str) and item.strip():
-                    tracked.append(item.strip())
+            tracked = freshness_mod.tracked_files_from_cp(cp_meta)
         if target_dir is not None:
             snap = freshness_mod.capture_snapshot(target_dir, tracked_files=tracked, actor=actor)
         elif include_checkpoint_meta:
@@ -515,6 +498,7 @@ class HandoffMixin:
         cp = self.get_checkpoint(project)
         return str(cp.meta.get("baseline") or "") if cp else ""
 
+    @projects_mod.once_per_pack
     def published_handoff(self, project: str) -> tuple[str | None, str | None]:
         project = self.normalize_project(project)
         return projects_mod.read_handoff_md(projects_mod.handoff_path(project))

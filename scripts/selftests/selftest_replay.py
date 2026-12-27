@@ -130,8 +130,6 @@ def build():
     out["stats"] = {
         "total": st["total"],
         "active": st["active"],
-        "vectors": st["vectors"],
-        "missing_vectors": st["missing_vectors"],
         "projects": st["projects"],
         "sessions": st["sessions"],
         "kinds": st["kinds"],

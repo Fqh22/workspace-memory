@@ -124,25 +124,17 @@ Prefer `WORKSPACE_MEMORY_*`. Legacy `DSH_RAG_*` names continue to work; when bot
 | Variable | Purpose & Default |
 | --- | --- |
 | `WORKSPACE_MEMORY_LANG` / `DSH_RAG_LANG` | Output language for generated `HANDOFF.md`, context packs, freshness, and claims: `en` (default) or `zh` |
-| `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | Tool profile: `lite` (5 tools), `core` (default for both stdio and HTTP, 13 tools), or `full` (19 tools incl. DSH tools) |
+| `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | Tool profile: `lite` (5 tools), `core` (default for both stdio and HTTP, 13 tools), or `full` (15 tools incl. `checkpoint_promote` and `cleanup`) |
 | `WORKSPACE_MEMORY_PROJECTS_ROOT` / `DSH_RAG_PROJECTS_ROOT` | Parent folder containing project repositories (defaults to the repo's parent directory) |
 | `WORKSPACE_MEMORY_DATA` / `DSH_RAG_DATA` | Data directory for SQLite, locks, and setup receipts (defaults to `~/.workspace-memory/<hash>/` when installed, `data/` in source runs) |
 | `WORKSPACE_MEMORY_DB` / `DSH_RAG_DB` | SQLite path (defaults to `<data>/memory.db`); `<db>.hooks.sqlite3` stores content-free hook state |
 | `WORKSPACE_MEMORY_SAVE_LAST_PACK` / `DSH_RAG_SAVE_LAST_PACK` | Set to `1` to write `last_pack.txt` beside the database (`0` default installed, `1` default from source) |
 | `WORKSPACE_MEMORY_HANDOFFS_ROOT` / `DSH_RAG_HANDOFFS_ROOT` | Export directory when a project has no directory on disk |
-| `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` | Vector backend: `off` (default, pure local FTS5 + path recall, zero external requests) or `openai` (only supported format: OpenAI-compatible `/embeddings`) |
-| `WORKSPACE_MEMORY_EMBED_BASE_URL` / `OPENAI_BASE_URL` | OpenAI-compatible API base URL (default `https://api.openai.com/v1`) |
-| `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | Embedding model name (default `text-embedding-3-small`) |
-| `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | Optional positive integer; omitted means the provider's native dimension with no `dimensions` request field |
-| `WORKSPACE_MEMORY_EMBED_API_KEY` / `OPENAI_API_KEY` | API key (dedicated `WORKSPACE_MEMORY_EMBED_API_KEY` wins over global `OPENAI_API_KEY`); loopback URLs (e.g. Ollama / vLLM) may omit the key |
-| `WORKSPACE_MEMORY_ASYNC_EMBED` / `DSH_RAG_ASYNC_EMBED` | Run embedding writes on a background queue when `EMBED=openai` (default `1`, non-blocking with active-status recheck); set `0` for synchronous mode |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | Optional Bearer token for HTTP mode |
-| `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | Include long-term facts in `handoff_pack` automatically (default off) |
-| `WORKSPACE_MEMORY_STARTUP_ARCHIVE` / `DSH_RAG_STARTUP_ARCHIVE` | Run an initial DSH session archive scan on startup (default `0`) |
-| `WORKSPACE_MEMORY_SCAN_SECONDS` / `DSH_RAG_SCAN_SECONDS` | DSH archive watcher interval (default `300`) |
+| `WORKSPACE_MEMORY_HTTP_STRICT_SESSION` / `DSH_RAG_HTTP_STRICT_SESSION` | Opt into stateful `Mcp-Session-Id` validation in HTTP mode (default off: stateless so restarts never break clients) |
+| `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | Default `auto` includes project decisions and pitfalls only for verified worktrees. Use `off` to disable or `on` to allow all four fact types by project name alone. |
 
 **Privacy boundaries**:
-- Default mode (`EMBED=off`) performs zero external network calls and zero background model calls.
+- Retrieval is purely local (SQLite FTS5 + deterministic path matching) with zero external network calls and zero background model calls.
 - `*.hooks.sqlite3` stores only hashed session keys, fingerprints, pending memory IDs, and aggregate counters—never prompts, patches, raw paths, or plaintext session IDs.
 - When a client receives context from an MCP tool or hook, that client controls whether and how it sends context to its configured model provider.
-- Enabling `WORKSPACE_MEMORY_EMBED=openai` sends text to the configured OpenAI-compatible `/embeddings` endpoint; missing keys (on non-loopback endpoints) or failures fall back automatically to local keyword and path matching.

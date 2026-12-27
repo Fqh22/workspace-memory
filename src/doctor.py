@@ -1,18 +1,13 @@
-"""Health diagnostics for Workspace Memory (schema, indexes, vectors, optional DSH logs)."""
+"""Health diagnostics for Workspace Memory (schema, FTS index, snapshots, drafts)."""
 from __future__ import annotations
 
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import envcfg
 import projects as projects_mod
 import schema
-
-SESSIONS_ROOT = Path.home() / ".dsh" / "sessions"
-LOG_DIR = Path(envcfg.get("LOG_DIR") or Path(__file__).resolve().parent.parent / "logs")
-AUTO_INJECT_LOG = LOG_DIR / "auto-inject.log"
 
 
 def _t(en: str, zh: str) -> str:
@@ -23,83 +18,6 @@ def _check(name: str, level: str, detail: str) -> dict[str, Any]:
     return {"name": name, "level": level, "detail": detail}
 
 
-def _parse_log_ts(line: str) -> datetime | None:
-    if not line.startswith("[") or "]" not in line:
-        return None
-    raw = line[1:line.index("]")].replace("Z", "+00:00")
-    try:
-        return datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-
-
-def _check_auto_inject(store) -> dict[str, Any]:
-    name = _t("Auto-inject", "开场自动注入")
-    disabled = envcfg.get("AUTO_INJECT").lower() in ("off", "0", "false")
-    if disabled:
-        return _check(name, "ok", _t(
-            "disabled (WORKSPACE_MEMORY_AUTO_INJECT=off)",
-            "已关闭（WORKSPACE_MEMORY_AUTO_INJECT=off）",
-        ))
-
-    if not AUTO_INJECT_LOG.is_file():
-        return _check(name, "warn", _t(
-            "logs/auto-inject.log missing: plugin not loaded or no session started yet",
-            "没有 logs/auto-inject.log：插件没加载，或这台机器还没开过会话",
-        ))
-
-    try:
-        lines = AUTO_INJECT_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-800:]
-    except OSError as exc:
-        return _check(name, "warn", _t(f"cannot read log: {exc}", f"日志读不出来：{exc}"))
-
-    last_ok: datetime | None = None
-    for line in reversed(lines):
-        if "injected" in line or ("matched" in line and "unmatched" not in line):
-            last_ok = _parse_log_ts(line)
-            if last_ok:
-                break
-    if last_ok is None:
-        return _check(name, "warn", _t(
-            "no successful injection found in logs/auto-inject.log",
-            "日志里一次成功注入都没有：检查插件是否启用、logs/auto-inject.log",
-        ))
-
-    now = datetime.now(last_ok.tzinfo)
-    age_h = (now - last_ok).total_seconds() / 3600
-    if envcfg.lang() == "zh":
-        human = f"{age_h:.0f} 小时前" if age_h < 48 else f"{age_h / 24:.0f} 天前"
-    else:
-        human = f"{age_h:.0f}h ago" if age_h < 48 else f"{age_h / 24:.0f}d ago"
-
-    try:
-        sessions = store.sessions(limit=1)
-        newest_started = sessions[0].get("started_at") if sessions else None
-        if newest_started:
-            started = datetime.fromisoformat(str(newest_started).replace("Z", "+00:00"))
-            if started.tzinfo is None:
-                started = started.replace(tzinfo=last_ok.tzinfo)
-            if started > last_ok and (started - last_ok).total_seconds() > 86400:
-                return _check(
-                    name, "warn",
-                    _t(
-                        f"last successful injection was {human}, but newer sessions started since (check logs/auto-inject.log)",
-                        f"最近一次成功注入是{human}，但之后又有会话开始——链路可能已断（看 logs/auto-inject.log，或重启 DSH）",
-                    ),
-                )
-    except Exception as exc:  # noqa: BLE001
-        return _check(name, "warn", _t(
-            f"unable to verify recent sessions ({type(exc).__name__})",
-            f"无法核对最近会话（{type(exc).__name__}）",
-        ))
-
-    level = "warn" if age_h > 24 * 14 else "ok"
-    return _check(name, level, _t(
-        f"last successful injection {human}" + (" (over 14 days ago)" if level == "warn" else ""),
-        f"最近一次成功注入 {human}" + ("（超过 14 天，确认是否还在用）" if level == "warn" else ""),
-    ))
-
-
 def _human_bytes(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -108,91 +26,8 @@ def _human_bytes(n: int) -> str:
     return f"{n:.1f} GB"
 
 
-def _probe_dsh(store, session_probe, checks):
-    sess_name = _t("Session log format", "会话日志格式")
-    try:
-        import archive
-
-        try:
-            import zstandard  # noqa: F401
-
-            has_zstd = True
-        except Exception:  # noqa: BLE001
-            has_zstd = bool(__import__("shutil").which("zstd"))
-        if not has_zstd:
-            checks.append(_check(sess_name, "warn", _t(
-                "zstandard not installed (pip install zstandard) — skipped",
-                "缺 zstandard（pip install zstandard，或用项目 .venv 的 python）——本次跳过",
-            )))
-        else:
-            files = sorted(
-                SESSIONS_ROOT.glob("*/*/session.v4.jsonl.zstd"),
-                key=lambda p: p.stat().st_mtime, reverse=True,
-            )[:session_probe]
-            parsed = 0
-            failed: list[str] = []
-            kinds: set[str] = set()
-            metrics_ok = 0
-            errs: list[str] = []
-            for f in files:
-                try:
-                    sess = archive.parse_session(f)
-                except Exception as exc:  # noqa: BLE001
-                    sess = None
-                    errs.append(f"{type(exc).__name__}: {exc}")
-                if not sess:
-                    failed.append(f.parent.name[:12])
-                    continue
-                parsed += 1
-                kinds.update((sess.get("ignored") or {}).keys())
-                if sess.get("metrics", {}).get("toolCalls") is not None:
-                    metrics_ok += 1
-            level = "ok" if parsed == len(files) and files else ("warn" if parsed else "error")
-            if not files:
-                level = "warn"
-                detail = _t("no session logs found", "没有找到会话日志（DSH 目录结构变了？）")
-            elif envcfg.lang() == "zh":
-                detail = f"最近 {len(files)} 个会话解析成功 {parsed} 个"
-                if failed:
-                    detail += f"，失败 {', '.join(failed[:3])}"
-                    if errs:
-                        detail += f"（{errs[0][:80]}）"
-                if kinds:
-                    detail += f"（识别到的注入类型 {len(kinds)} 种）"
-            else:
-                detail = f"parsed {parsed}/{len(files)} recent sessions"
-                if failed:
-                    detail += f", failed {', '.join(failed[:3])}"
-                    if errs:
-                        detail += f" ({errs[0][:80]})"
-                if kinds:
-                    detail += f" ({len(kinds)} injection kinds recognized)"
-            checks.append(_check(sess_name, level, detail))
-
-            if files and parsed and metrics_ok == 0:
-                checks.append(_check(
-                    _t("Relay metrics", "接力度量"),
-                    "warn",
-                    _t("no tool/call events found in sessions", "会话里没有 tool/call 事件，指标会是空的"),
-                ))
-    except Exception as exc:  # noqa: BLE001
-        checks.append(_check(sess_name, "warn", _t(
-            f"check failed: {type(exc).__name__}: {exc}",
-            f"检查失败：{type(exc).__name__}: {exc}",
-        )))
-
-    try:
-        checks.append(_check_auto_inject(store))
-    except Exception as exc:  # noqa: BLE001
-        checks.append(_check(_t("Auto-inject", "开场自动注入"), "warn", _t(
-            f"check failed: {type(exc).__name__}: {exc}",
-            f"检查失败：{type(exc).__name__}: {exc}",
-        )))
-
-
 def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[str, Any]:
-    if session_probe is None:
-        session_probe = 0 if envcfg.get("DOCTOR_DSH") == "0" else 6
+    del session_probe, verbose  # Retained for caller compatibility.
     checks: list[dict[str, Any]] = []
     conn = store._conn
 
@@ -235,20 +70,11 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
             "SELECT COUNT(*) c FROM memories_fts f LEFT JOIN memories m ON m.id=f.rowid "
             "WHERE m.id IS NULL"
         ).fetchone()["c"]
-        stray_vec = conn.execute(
-            "SELECT COUNT(*) c FROM vectors v LEFT JOIN memories m ON m.id=v.memory_id "
-            "WHERE m.id IS NULL"
-        ).fetchone()["c"]
         dup_active = conn.execute(
             "SELECT project, kind, COUNT(*) c FROM memories "
             "WHERE status='active' AND kind IN ('handoff', 'checkpoint') "
             "GROUP BY project, kind HAVING c > 1"
         ).fetchall()
-        stale_vec = conn.execute(
-            "SELECT COUNT(*) c FROM vectors v "
-            "JOIN memories m ON m.id = v.memory_id "
-            "WHERE m.status IN ('superseded', 'archived')"
-        ).fetchone()["c"]
         sup_pileup = conn.execute(
             "SELECT project, COUNT(*) c FROM memories "
             "WHERE kind='handoff' AND status='superseded' "
@@ -262,26 +88,12 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
             f"缺 {missing_fts} 条、多 {stray_fts} 条" + ("（跑 scripts/rebuild_fts.py）" if missing_fts or stray_fts else ""),
         ),
     ))
-    checks.append(_check(
-        _t("Orphan vectors", "向量孤儿"), "warn" if stray_vec else "ok",
-        _t(
-            f"{stray_vec} vector(s) without matching memory" if stray_vec else "none",
-            f"{stray_vec} 条向量没有对应记忆" if stray_vec else "无",
-        ),
-    ))
     dup_list = ", ".join(f"{r['project']}/{r['kind']}({r['c']})" for r in dup_active)
     checks.append(_check(
         _t("Active singletons", "活跃状态唯一性"), "error" if dup_active else "ok",
         _t(
             f"duplicate active rows: {dup_list}" if dup_active else "none",
             f"存在重复活跃记录：{dup_list}" if dup_active else "无重复",
-        ),
-    ))
-    checks.append(_check(
-        _t("Stale vectors", "非活跃向量"), "warn" if stale_vec else "ok",
-        _t(
-            f"{stale_vec} vector(s) on superseded/archived memories" if stale_vec else "none",
-            f"{stale_vec} 条向量挂在已失效/已归档记忆上" if stale_vec else "无",
         ),
     ))
     pileup_list = ", ".join(f"{r['project']}({r['c']})" for r in sup_pileup)
@@ -292,44 +104,6 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
             f"超过 20 条：{pileup_list}" if sup_pileup else "正常",
         ),
     ))
-
-    vec_name = _t("Vector coverage", "向量覆盖")
-    try:
-        import embed
-
-        if embed.BACKEND == "off":
-            err = embed.error()
-            if err:
-                checks.append(_check(vec_name, "warn", _t(f"disabled ({err})", f"已关闭（{err}）")))
-            else:
-                checks.append(_check(vec_name, "ok", _t(
-                    "disabled (using local FTS5 + path search)",
-                    "已关闭，使用本地检索",
-                )))
-        elif embed.error():
-            checks.append(_check(vec_name, "warn", _t(
-                f"configuration error: {embed.error()}",
-                f"配置异常：{embed.error()}",
-            )))
-        else:
-            missing_vec = store.missing_vectors(embed.MODEL_NAME)
-            checks.append(_check(
-                vec_name, "warn" if missing_vec else "ok",
-                _t(
-                    f"{len(missing_vec)} active memories missing vectors ({embed.MODEL_NAME})"
-                    if missing_vec else f"all active memories embedded ({embed.MODEL_NAME})",
-                    f"{len(missing_vec)} 条生效记忆没有当前模型的向量（{embed.MODEL_NAME}）"
-                    if missing_vec else f"全部已向量化（{embed.MODEL_NAME}）",
-                ),
-            ))
-    except Exception as exc:  # noqa: BLE001
-        checks.append(_check(vec_name, "warn", _t(
-            f"check failed: {type(exc).__name__}: {exc}",
-            f"检查失败：{type(exc).__name__}: {exc}",
-        )))
-
-    if session_probe > 0:
-        _probe_dsh(store, session_probe, checks)
 
     ov = store.overview(sync=False)
     archived = {r[0] for r in conn.execute(

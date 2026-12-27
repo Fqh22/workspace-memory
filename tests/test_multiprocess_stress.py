@@ -51,7 +51,7 @@ def _worker(
                 mid, _ = s.remember("mp-p", "fact", f"w{worker_id}-{i}", f"concurrent body {worker_id}-{i}")
                 s.recall("concurrent", project="mp-p", limit=5)
                 if i % 3 == 0:
-                    s.update_memory(mid, content=f"concurrent body {worker_id}-{i} rev2", reembed=False, expires_at="2026-12-30")
+                    s.update_memory(mid, content=f"concurrent body {worker_id}-{i} rev2", expires_at="2026-12-30")
                     s.record_feedback(mid, "helpful" if (worker_id + i) % 2 == 0 else "stale")
                     s.handoff_pack("mp-p")
                 if i == iters - 1 and worker_id == 0:
@@ -65,7 +65,6 @@ def _worker(
                         {"goal": f"worker {worker_id} iter {i}"},
                         expected_revision=rev,
                         render_handoff=True,
-                        reembed=False,
                     )
                 except P.HandoffConflict:
                     pass
@@ -124,7 +123,7 @@ def test_four_process_concurrency_stress(monkeypatch) -> None:
         init_store = Store(db_path)
         try:
             init_store.sync_projects()
-            init_store.checkpoint_put("mp-p", {"goal": "initial"}, render_handoff=True, reembed=False)
+            init_store.checkpoint_put("mp-p", {"goal": "initial"}, render_handoff=True)
         finally:
             init_store.close()
 

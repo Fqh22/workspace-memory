@@ -130,66 +130,15 @@ python src/server.py --http 127.0.0.1:8765
 | `WORKSPACE_MEMORY_DB` / `DSH_RAG_DB` | SQLite 数据库文件，默认数据目录下的 `memory.db`。同目录 `*.hooks.sqlite3` 保存本地去重和统计状态 |
 | `WORKSPACE_MEMORY_SAVE_LAST_PACK` / `DSH_RAG_SAVE_LAST_PACK` | 设置为 `1` 时，MCP `handoff_pack` 将最新上下文写入库旁的 `last_pack.txt`。安装版默认 `0`，直接运行源码默认 `1`。关闭后不会清理之前的文件 |
 | `WORKSPACE_MEMORY_HANDOFFS_ROOT` / `DSH_RAG_HANDOFFS_ROOT` | 无项目目录时的看板导出目录，默认数据目录下的 `handoffs/` |
-| `WORKSPACE_MEMORY_EMBED` / `DSH_RAG_EMBED` | 向量开关与格式。默认 `off`（纯本地 FTS5 + 路径召回，零外部请求）。设为 `openai` 时启用 OpenAI 兼容 `/embeddings`（唯一支持的向量格式） |
-| `WORKSPACE_MEMORY_EMBED_BASE_URL` / `OPENAI_BASE_URL` | OpenAI 兼容接口根地址，默认 `https://api.openai.com/v1` |
-| `WORKSPACE_MEMORY_EMBED_MODEL` / `DSH_RAG_EMBED_MODEL` | 向量模型名，默认 `text-embedding-3-small` |
-| `WORKSPACE_MEMORY_EMBED_DIM` / `DSH_RAG_EMBED_DIM` | 可选输出维度；未设置时由服务端模型原生维度决定且不传 `dimensions` |
-| `WORKSPACE_MEMORY_EMBED_API_KEY` / `OPENAI_API_KEY` | OpenAI 兼容接口密钥（专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于全局 `OPENAI_API_KEY`）；本机回环地址（如 Ollama / vLLM）可免 Key |
-| `WORKSPACE_MEMORY_ASYNC_EMBED` / `DSH_RAG_ASYNC_EMBED` | 启用 `EMBED=openai` 时是否走后台异步向量化队列；默认 `1`（不阻塞写入，写向量前二次校验 `status='active'`），设 `0` 回退同步执行 |
 | `WORKSPACE_MEMORY_LANG` / `DSH_RAG_LANG` | 看板、上下文包与新鲜度输出语言：`en`（默认）或 `zh`（兼容旧版 `dsh-rag` 中文看板） |
-| `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（stdio 与 HTTP 均默认，13 工具）、`full`（19 工具，含 DSH 工具） |
+| `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（stdio 与 HTTP 均默认，13 工具）、`full`（15 工具，另含 `checkpoint_promote` 与 `cleanup`） |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | 可选 HTTP Bearer 令牌；未设置时依赖本机回环与跨站校验 |
-| `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | 长期事实自动进包开关，默认关闭（DSH 中对应 `RAG_PROJECT_AUTHORITY`） |
-| `WORKSPACE_MEMORY_STARTUP_ARCHIVE` / `DSH_RAG_STARTUP_ARCHIVE` | 设为 `1` 时随 MCP 启动补扫一次 DSH 会话，默认关闭 |
-| `WORKSPACE_MEMORY_SCAN_SECONDS` / `DSH_RAG_SCAN_SECONDS` | DSH 归档守护扫描间隔，默认 300 秒 |
+| `WORKSPACE_MEMORY_HTTP_STRICT_SESSION` / `DSH_RAG_HTTP_STRICT_SESSION` | 可选 HTTP 严格会话校验开关（默认关闭：完全无状态，服务重启不断联） |
+| `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | 默认 `auto` 只向已核实的工作目录注入项目决策与踩坑经验。`off` 禁用，`on` 允许仅凭项目名注入全部四类长期事实。显式配置优先于旧版 `RAG_PROJECT_AUTHORITY`。 |
 
 共用同一个看板的 MCP 服务与离线 CLI 应保持相同的项目根与数据目录。
 
 **隐私与数据流边界**：
 - 数据目录包含 `memory.db`、`*.hooks.sqlite3` 和安装收据 `integrations/`。Hook 库包含项目名、去重哈希、待发记忆 ID 与计数，不记录提示词、补丁或原始会话 ID。可选的 `last_pack.txt` 包含交接正文，请按项目数据保护。
+- **纯本地检索**：默认与唯一模式均为本地 SQLite FTS5 + 确定性路径/通配符匹配，零外部 API 请求。
 - **客户端转交模型**：当 Hook 或 MCP 工具把交接卡或路径规则返回给客户端后，这些文本会进入当前客户端的对话上下文；是否以及如何发送给远端模型提供方，取决于你所使用的客户端，不属于本工具控制范围。
-- **向量格式**：
-  - `off`（默认）：完全离线，只走本地 SQLite FTS5 与路径匹配，零外部 API 请求。
-  - `openai`（可选，唯一支持的向量格式）：显式设置 `WORKSPACE_MEMORY_EMBED=openai` 后，待向量化文本会发往配置的 OpenAI 兼容 `/embeddings` 接口；专属 `WORKSPACE_MEMORY_EMBED_API_KEY` 优先于 `OPENAI_API_KEY`，本机回环地址可免 Key；远端缺 Key 或请求失败时自动降级为本地检索。
-
-## 接入 DSH
-
-先打开一次目标 DSH profile，再运行对应平台的安装脚本（自动备份修改的配置，默认安装 stdio MCP 与本地链接面板）：
-
-| 操作 | Windows (`scripts/install.ps1`) | macOS / Linux (`scripts/install.sh`) |
-| --- | --- | --- |
-| 预览计划 | `-DryRun` | `--dry-run` |
-| 选择 Web profile | `-Profile web` | `--profile web` |
-| 仅装 MCP | `-SkipPanel` | `--skip-panel` |
-| 卸载 | `-Uninstall` | `--uninstall` |
-
-手动接入时，在目标 profile 的 `cordis.patch.yml` 末尾追加 `- insert:` 条目（将路径替换为本机绝对路径）：
-
-```yaml
-- insert:
-    - id: workspace-memory
-      name: "@deepseek-ai/dsh-mcp-client"
-      config:
-        serverName: rag
-        transport: stdio
-        command: 'C:\path\to\workspace-memory\.venv\Scripts\python.exe'
-        args: ['C:\path\to\workspace-memory\src\server.py']
-        cwd: 'C:\path\to\workspace-memory\src'
-        env:
-          PYTHONIOENCODING: utf-8
-        toolCallTimeoutMs: 120000
-        failOnStartupError: false
-```
-
-重启 DSH 后确认工具列表出现 `mcp__rag__handoff_pack`。同仓库的 [dsh-rag-panel](../plugin/README.md) 是可选配套面板，提供项目概览、交接卡、检索和记忆编辑，也可通过 npm 安装 `dsh-rag-panel`。
-
-## 会话归档
-
-仅 DSH 用户需要定期归档会话时使用（MCP 运行时可调 `archive_sessions` 手动归档）：
-
-| 平台 | 自启安装命令 | 卸载 |
-| --- | --- | --- |
-| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` | 追加 `-Uninstall` |
-| Linux / macOS | `bash scripts/install-autostart.sh` | 追加 `--uninstall` |
-
-也可直接运行 `python scripts/watch_archive.py`，或设 `WORKSPACE_MEMORY_STARTUP_ARCHIVE=1`（兼容旧名 `DSH_RAG_STARTUP_ARCHIVE=1`）启动补扫。

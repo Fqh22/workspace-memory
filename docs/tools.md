@@ -1,4 +1,4 @@
-# 工具、CLI 与页面层
+# 工具与 CLI
 
 ## MCP 工具
 
@@ -11,10 +11,9 @@
 | 直接发布正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 直接写入 Markdown 正文并同步看板 |
 | 多 Agent 打卡 | `work_claim` / `work_release` | 声明正在修改的模块与文件（默认 2 小时 TTL），避免双端撞车（不锁源码） |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将本地候选草稿合并入正式状态并发布 |
-| 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?)` | 项目范围内按关键词 + 可选向量（默认 `off`，启用后仅支持 OpenAI 兼容 `/embeddings`）+ 路径绑定精准召回；传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
-| 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?, expires_at?)`、`memory_update(id, title?, content?, expires_at?, feedback?)`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时自动记录 `source_commit`；传 `expires_at` 登记到期复审日；开启异步向量时后台入队不阻塞）；`memory_update` 支持空串清除到期日及记录 `helpful`/`stale` 检索反馈（拒绝修改结构化 `handoff`/`checkpoint`/`baseline`）；`memory_stats` 展示后台向量队列待处理数 |
-| 运维与归档 | `doctor`、`cache_stats`、`cleanup`、`archive_sessions` | 体检（含 v8 唯一性/非活跃向量/快照对齐/到期复审检查）、缓存统计、计划清理（含 `neverUsedOld.items` 与 `staleFeedback`）与 DSH 会话扫描 |
-| 长文档页面层 | `pages_index`、`pages_search` | 长文档目录摘要与段落检索 |
+| 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?)` | 项目范围内按本地 SQLite FTS5 关键词 + 路径绑定精准召回；传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
+| 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?, expires_at?)`、`memory_update(id, title?, content?, expires_at?, feedback?)`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时自动记录 `source_commit`；传 `expires_at` 登记到期复审日）；`memory_update` 支持空串清除到期日及记录 `helpful`/`stale` 检索反馈（拒绝修改结构化 `handoff`/`checkpoint`/`baseline`） |
+| 体检与清理 | `doctor`、`cleanup` | 体检（含 v8 唯一性、FTS 一致性、快照对齐、到期复审检查）与默认 dry-run 软归档清理（含 `neverUsedOld.items` 与 `staleFeedback`） |
 
 ### 项目归属与路径召回规则
 
@@ -31,18 +30,13 @@
   - Git 状态解析使用 `git status --porcelain=v1 -z -uall`，原生支持中文等非 ASCII 文件名与重命名。
   - 单次快照最多对 25 个脏文件计算内容哈希；当未提交文件超过 25 个时，新鲜度会明确降级为 `⚪` 并提示覆盖范围，不给假绿灯。
 
-### 纯关键词+路径（`off`）vs 混合向量（`openai`）
-
-- **默认（`EMBED=off`）**：`recall` 走本地 SQLite FTS5（中文 bigram + 英文/符号分词）+ 确定性路径/ID 匹配，零外部请求，无关查询干净返回空结果，Hook 行为完全一致。
-- **可选（`EMBED=openai`）**：叠加 OpenAI 兼容 `/embeddings` 余弦相似度，与 FTS5 经 `RRF`（`k=60`）融合后再叠加路径打分；适合换说法搜 `recall(query=...)` 与 `pages_search`，代价是网络延迟、数据外发（接本机 Ollama/vLLM 可免外发）以及无关问题可能硬凑弱相关 top-1。Hook 与纯 `path=`/`ids=` 检索不依赖向量。完整对比见 [设计与数据结构](design.md#检索模式对比纯关键词与混合向量)。
-
 ### 工具档位（`WORKSPACE_MEMORY_TOOL_PROFILE`）
 
-手动接入独立 stdio 客户端时，启动命令 `uvx workspace-memory --lite` 就能试用五工具档。由 `setup` 管理的客户端请保留原有命令，可在启动环境设置 `WORKSPACE_MEMORY_TOOL_PROFILE=lite`（或 `full`）。全部 19 个工具均提供英文 Schema 与 MCP `2025-06-18` `annotations`（区分 `readOnlyHint` 等提示）。
+手动接入独立 stdio 客户端时，启动命令 `uvx workspace-memory --lite` 就能试用五工具档。由 `setup` 管理的客户端请保留原有命令，可在启动环境设置 `WORKSPACE_MEMORY_TOOL_PROFILE=lite`（或 `full`）。全部 15 个工具均提供英文 Schema 与 MCP `2025-06-18` `annotations`（区分 `readOnlyHint` 等提示）。
 
 - **`lite`（5 工具）**：`handoff_pack`、`checkpoint_put`、`remember`、`recall`、`doctor` —— 上下文占用最小，适合跨客户端日常使用。
 - **`core`（13 工具，stdio 与 HTTP 均默认）**：在 `lite` 基础上补充 `handoff_get/put`、`checkpoint_get`、`work_claim/release`、`memory_update/recent/stats`。
-- **`full`（19 工具）**：保留全部 DSH 归档、草稿、页面层与统计工具。
+- **`full`（15 工具）**：在 `core` 基础上额外开放 `checkpoint_promote` 与 `cleanup`。
 
 ### 决策替代与结构化记录保护
 
@@ -63,15 +57,12 @@ uvx workspace-memory recall --path src/pay.py    # 默认当前项目；加 --al
 uvx workspace-memory doctor --plain
 uvx workspace-memory status --stats --plain
 
-# v1.5：检索反馈、低频清理与可移植导出/导入包（源码或安装版）
+# 检索反馈、低频清理与本地校验备份（源码或安装版）
 python src/cli.py feedback --id 123 --rating helpful   # 或 stale
 python src/cli.py cleanup --stale-feedback             # 仅预览；加 --apply 软归档
-python src/cli.py export --project my-project --output my-project.bundle.json
-python src/cli.py import --file my-project.bundle.json --dry-run
-python src/cli.py import --file my-project.bundle.json --write-handoff
+python src/cli.py backup
+python src/cli.py backup-restore --backup <备份目录>
 ```
-
-`export` 默认脱敏用户家目录与 `Bearer`/`sk-`/`gh*_`/`AIza` 类凭证（`--no-redact` 保留原文，`--include-superseded` 附带失效记录）；`import` 支持 `--project` 改名导入且天然幂等。
 
 ### 看板版本与发布结果
 
@@ -102,18 +93,6 @@ uvx workspace-memory handoff_publish --project my-project --file summary.md --ex
 
 首次创建可省略 `--expected-revision` 或传 `missing`。离线发布只更新 Markdown，后续首次结构化写入应提交完整需保留字段。
 
-## 页面层
-
-较长的设计稿、运维手册可按文档独立索引，按内容哈希增量跳过未改动文件（`--reindex` 强制重算）：
-
-```sh
-uvx workspace-memory pages --project my-project --dir path/to/docs
-uvx workspace-memory pages --project my-project --limit 20
-uvx workspace-memory pages --project my-project --query "部署前要验证什么"
-```
-
-变更记录导入支持先预览再落库：`uvx workspace-memory ingest --project my-project --dry-run`。
-
 ## MCP Prompts 与 Resources
 
 stdio 与 Streamable HTTP 均已声明标准 MCP `prompts` 与 `resources` 能力，方便无原生 Hook 的客户端直接触发交接与挂载上下文：
@@ -126,3 +105,14 @@ stdio 与 Streamable HTTP 均已声明标准 MCP `prompts` 与 `resources` 能�
   - `workspace-memory://projects/{project}/handoff`：已发布的 `HANDOFF.md` 正文。
   - `workspace-memory://projects/{project}/pack`：含 Git 新鲜度与在途声明的分层上下文包。
   - `workspace-memory://projects/{project}/decisions`：生效中的路径绑定决策与踩坑列表。
+
+## 已解决问题
+
+仅在复现或测试已确认问题解决后，对对应的 pitfall 调用 `memory_update(project=..., id=..., resolution="resolve", evidence="验证依据")`。记录保留原文和状态历史，标为 superseded，从默认召回、路径规则和长期事实中退出。使用 `recall(project=..., ids=[...], include_superseded=true)` 查看。问题复发时传 `resolution="reopen"` 和新证据。此操作不改写看板里的历史叙述，也不自动关闭同名记录。
+
+CLI 示例使用示意 ID，执行前核对所属项目与记录内容。
+
+```sh
+workspace-memory pitfall resolve --project demo --id 42 --evidence "隔离回归测试通过"
+workspace-memory pitfall reopen --project demo --id 42 --evidence "回归测试再次失败"
+```

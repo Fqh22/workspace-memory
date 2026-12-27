@@ -19,7 +19,7 @@ uvx workspace-memory resume --full
 
 `doctor --plain` 会区分以下状态，便于快速定位：
 - **配置与事件**：区分“已配置但尚未观测到事件”、“已观测到最近事件”、“已禁用（如 Codex `enabled = false`）”与“配置冲突（如 Antigravity 项目/全局指向不同目标）”。
-- **v8 一致性与日志分级**：`doctor` 检查活跃状态唯一性（`Active singletons`）、非活跃向量（`Stale vectors`）、失效交接卡堆积（`Superseded handoffs`）、交接快照对齐（`Snapshot coverage`）及 7 天内到期复审提醒（`Expiring memories`）；异常警告/错误独立写入 `logs/errors.log`（2 MB 轮转，保留 3 份），避免混入常规访问日志。
+- **v8 一致性与日志分级**：`doctor` 检查活跃状态唯一性（`Active singletons`）、失效交接卡堆积（`Superseded handoffs`）、交接快照对齐（`Snapshot coverage`）及 7 天内到期复审提醒（`Expiring memories`）；异常警告/错误独立写入 `logs/errors.log`（2 MB 轮转，保留 3 份），避免混入常规访问日志。
 - **跨端同库校验**：同时打印 CLI 与可达 HTTP 端点的 `store_id` 简称；若 HTTP 不可达会报告无法核实（不以地址冒充已验证身份），若 CLI 与 HTTP 或两个 HTTP 端点指向不同库会显式告警。
 - `status --stats --plain` 统计今天及前六个 UTC 自然日内的 MCP `checkpoint_put` 与 `handoff_put`。已同步数包含成功的自动合并，冲突数只计被拒绝的写入。手工改文件、`init`、普通草稿和历史版本未记录的操作均不计入。JSON 对应 `mcp_7d`。
 - Hook 事件为累计次数，区分排队、已返回、重复、超容量与草稿。返回上下文只能证明 Hook 产生了结果。计数表保留项目名、日期或时间和数量，不保存提示词、补丁或原始会话 ID。
@@ -28,9 +28,9 @@ uvx workspace-memory resume --full
 
 ```sh
 python src/cli.py doctor
-python src/cli.py cache --limit 20
-python src/cli.py relay --limit 100
-python src/cli.py ingest --dry-run
+python src/cli.py status --stats
+python src/cli.py preview
+python src/cli.py backup --dry-run
 ```
 
 ## 常见排障
@@ -68,21 +68,11 @@ python src/cli.py ingest --dry-run
 - **数据文件清单**：`memory.db`（主 SQLite 库）、`*.hooks.sqlite3`（Hook 去重与计数状态）、可选的 `last_pack.txt`（库旁的交接包全文，由 `WORKSPACE_MEMORY_SAVE_LAST_PACK` 控制，兼容旧名 `DSH_RAG_SAVE_LAST_PACK`，安装版默认关闭，源码默认开启）、`integrations/`（安装收据）、`handoffs/`（无项目根时的导出目录），以及各项目根的 `HANDOFF.md`。
 - **WAL 一致性**：服务启用 SQLite WAL 模式，建议在停写后复制文件，或使用 SQLite 在线备份 API 取一致快照。
 - **恢复校验**：恢复前先保留旧库副本；替换后运行 `uvx workspace-memory doctor --plain` 与 `uvx workspace-memory resume` 核对可读性。
-- **单项目可移植迁移包**（默认脱敏家目录与常见密钥模式，幂等导入）：
+- **本地校验备份与恢复**：
   ```sh
-  python src/cli.py export --project <项目名> --output project.bundle.json
-  python src/cli.py import --file project.bundle.json --dry-run
-  python src/cli.py import --file project.bundle.json --write-handoff
+  python src/cli.py backup
+  python src/cli.py backup-restore --backup <备份目录>
   ```
-
-## 可选向量索引维护
-
-默认 `off` 无需维护向量。显式启用 `WORKSPACE_MEMORY_EMBED=openai`（唯一支持的 OpenAI 兼容 `/embeddings` 格式）后：
-
-```sh
-python scripts/backfill_vectors.py   # 补齐当前模型缺失向量
-python scripts/reembed.py            # 切换模型后全量重算并清理旧模型向量
-```
 
 ## 升级与回滚
 

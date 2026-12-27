@@ -154,22 +154,16 @@ def main() -> int:
 
     check("滑窗淘汰自动合并、并发删除冲突附 diff、手工看板拦自动合并", t_merge_sliding_window_and_diffs)
 
-    # 3. 派生 handoff 镜像排除 missing_vectors & reembed 过滤
-    def t_missing_vectors_excludes_derived():
+    # 3. 派生 handoff 镜像不再影响统计 (保留 sync_projects 起步序号)
+    def t_stats_without_vectors():
         s = Store()
         with closing(s._conn):
-            s.checkpoint_put("vec-p", {"goal": "v1"}, render_handoff=True, reembed=False)
-            miss_ids = {r["id"] for r in s.missing_vectors("openai/text-embedding-3-small")}
-            st = s.stats("openai/text-embedding-3-small")
-            cp = s.get_checkpoint("vec-p")
-            ho = s.get_handoff("vec-p")
-            assert cp.id in miss_ids, miss_ids
-            assert ho.id not in miss_ids, f"checkpoint 派生 handoff 不应报缺向量: {miss_ids}"
-            assert st["missing_vectors"] == len(miss_ids), (st["missing_vectors"], len(miss_ids))
-        reembed_txt = (ROOT / "scripts" / "reembed.py").read_text(encoding="utf-8")
-        assert "status='active'" in reembed_txt and "checkpoint#%" in reembed_txt
+            s.checkpoint_put("vec-p", {"goal": "v1"}, render_handoff=True)
+            st = s.stats()
+            assert "vectors" not in st and "missing_vectors" not in st, st
+            assert st["active"] >= 1
 
-    check("checkpoint 派生 handoff 不再触发 missing_vectors 误报且 reembed 仅扫活跃非派生行", t_missing_vectors_excludes_derived)
+    check("stats 精简掉向量字段且保持基础统计准确", t_stats_without_vectors)
 
     # 4. sync_projects 使用 registry 真实路径并忽略临时目录前缀
     def t_sync_projects_registry_and_temp_skip():
@@ -364,36 +358,29 @@ def main() -> int:
 
     check("resources/read(decisions) 在 120 条 changelog 下不漏决策", t_resources_decisions_not_truncated)
 
-    # 11. HTTP Mcp-Session-Id 校验、chunked、负值/超大 CL、query string
+    # 11. HTTP Mcp-Session-Id 校验、chunked、负值/超大 CL、query string (ASGI)
     def t_http_hardening():
-        srv_box: list = []
+        import socket
+        import uvicorn
 
-        class CaptureServer(transport_http.LocalThreadingHTTPServer):
-            def __init__(self, addr, handler):
-                super().__init__(addr, handler)
-                srv_box.append(self)
-
-        th = threading.Thread(
-            target=transport_http.serve_http,
-            kwargs={
-                "host": "127.0.0.1",
-                "port": 0,
-                "dispatch_fn": lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {"protocolVersion": "2025-06-18"}}
-                if req.get("method") == "initialize"
-                else {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
-                "health_fn": lambda: {"ok": True},
-                "log_fn": lambda _: None,
-                "server_class": CaptureServer,
-            },
-            daemon=True,
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        app = transport_http.build_asgi_app(
+            "127.0.0.1",
+            dispatch_fn=lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {"protocolVersion": "2025-06-18"}}
+            if req.get("method") == "initialize"
+            else {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
+            health_fn=lambda: {"ok": True},
+            log_fn=lambda _: None,
         )
+        uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="critical", access_log=False))
+        th = threading.Thread(target=uv.run, daemon=True)
         th.start()
         for _ in range(50):
-            if srv_box:
+            if uv.started:
                 break
             time.sleep(0.02)
-        httpd = srv_box[0]
-        port = httpd.server_address[1]
         try:
             # query string support on /healthz and /mcp
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -403,47 +390,84 @@ def main() -> int:
             c.close()
             assert r.status == 200, r.status
 
-            # init -> session id
-            init_b = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            c.request("POST", "/mcp?x=1", init_b, {"Content-Type": "application/json"})
-            r = c.getresponse()
-            r.read()
-            sid = r.getheader("Mcp-Session-Id")
-            c.close()
-            assert r.status == 200 and sid, (r.status, sid)
+            # Default stateless mode: init omits Mcp-Session-Id, ghost sid & DELETE return 200
+            prev_strict = os.environ.get("WORKSPACE_MEMORY_HTTP_STRICT_SESSION")
+            prev_legacy_strict = os.environ.get("DSH_RAG_HTTP_STRICT_SESSION")
+            try:
+                os.environ.pop("WORKSPACE_MEMORY_HTTP_STRICT_SESSION", None)
+                os.environ.pop("DSH_RAG_HTTP_STRICT_SESSION", None)
+                init_b = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp?x=1", init_b, {"Content-Type": "application/json"})
+                r = c.getresponse()
+                r.read()
+                sid = r.getheader("Mcp-Session-Id")
+                c.close()
+                assert r.status == 200 and sid is None, (r.status, sid)
 
-            # unknown session -> 404
-            ping_b = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json", "Mcp-Session-Id": "ghost-sid"})
-            r = c.getresponse()
-            r.read()
-            c.close()
-            assert r.status == 404, r.status
+                ping_b = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json", "Mcp-Session-Id": "ghost-sid"})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 200, r.status
 
-            # no session header -> stateless 200
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json"})
-            r = c.getresponse()
-            r.read()
-            c.close()
-            assert r.status == 200, r.status
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("DELETE", "/mcp", headers={"Mcp-Session-Id": "ghost-sid"})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 200, r.status
 
-            # DELETE valid -> 200, then reuse -> 404
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            c.request("DELETE", "/mcp", headers={"Mcp-Session-Id": sid})
-            r = c.getresponse()
-            r.read()
-            c.close()
-            assert r.status == 200, r.status
+                # Opt-in strict mode: init -> session id, unknown -> 404, DELETE valid -> 200, reuse -> 404
+                os.environ["WORKSPACE_MEMORY_HTTP_STRICT_SESSION"] = "1"
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp?x=1", init_b, {"Content-Type": "application/json"})
+                r = c.getresponse()
+                r.read()
+                sid = r.getheader("Mcp-Session-Id")
+                c.close()
+                assert r.status == 200 and sid, (r.status, sid)
 
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json", "Mcp-Session-Id": sid})
-            r = c.getresponse()
-            r.read()
-            c.close()
-            assert r.status == 404, r.status
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json", "Mcp-Session-Id": "ghost-sid"})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 404, r.status
+
+                # no session header -> stateless 200
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json"})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 200, r.status
+
+                # DELETE valid -> 200, then reuse -> 404
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("DELETE", "/mcp", headers={"Mcp-Session-Id": sid})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 200, r.status
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("POST", "/mcp", ping_b, {"Content-Type": "application/json", "Mcp-Session-Id": sid})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                assert r.status == 404, r.status
+            finally:
+                if prev_strict is None:
+                    os.environ.pop("WORKSPACE_MEMORY_HTTP_STRICT_SESSION", None)
+                else:
+                    os.environ["WORKSPACE_MEMORY_HTTP_STRICT_SESSION"] = prev_strict
+                if prev_legacy_strict is None:
+                    os.environ.pop("DSH_RAG_HTTP_STRICT_SESSION", None)
+                else:
+                    os.environ["DSH_RAG_HTTP_STRICT_SESSION"] = prev_legacy_strict
 
             # chunked POST -> 200
             payload = ping_b.encode("utf-8")
@@ -481,26 +505,18 @@ def main() -> int:
             c.close()
             assert r.status == 413, r.status
         finally:
-            httpd.shutdown()
-            httpd.server_close()
+            uv.should_exit = True
+            th.join(timeout=5)
 
     check("HTTP Mcp-Session-Id 校验、chunked、负值/超大 CL 及 query string 兼容", t_http_hardening)
 
-    # 12. 跨连接 _vec_cache 失效 + FTS 归档清理与恢复补回 + project merge
-    def t_vec_cache_fts_and_project_merge():
+    # 12. FTS 归档清理与恢复补回 + project merge
+    def t_fts_and_project_merge():
         db_file = tmp / "data" / "cross.db"
         s1 = Store(db_file)
-        s2 = Store(db_file)
-        with closing(s1._conn), closing(s2._conn):
-            m1, _ = s1.remember("old-name", "fact", "共享知识", "需要迁移到新名字")
-            s1.add_vector(m1, [1.0, 0.0, 0.0], "test-model")
-            ids1, _ = s1._vectors("test-model")
-            assert m1 in ids1
-            # 外部连接写入新向量，s1 必须通过 PRAGMA data_version 自动刷新缓存
-            m2, _ = s2.remember("old-name", "fact", "新知识", "另一条记录")
-            s2.add_vector(m2, [0.0, 1.0, 0.0], "test-model")
-            ids1_after, _ = s1._vectors("test-model")
-            assert m2 in ids1_after, f"跨进程向量缓存未自动刷新: {ids1_after}"
+        with closing(s1._conn):
+            s1.remember("old-name", "fact", "共享知识", "需要迁移到新名字")
+            m2, _ = s1.remember("old-name", "fact", "新知识", "另一条记录")
 
             # cleanup 归档删 FTS，restore 补回 FTS，doctor 不把 archived 报 missing_fts
             s1.archive_memories([m2])
@@ -527,7 +543,7 @@ def main() -> int:
             assert done["archived"] >= 1
             assert s1._conn.execute("SELECT 1 FROM memories_fts WHERE rowid=?", (ms,)).fetchone() is None
 
-    check("跨连接 _vec_cache 失效、cleanup/restore FTS 对称及 project merge 去重", t_vec_cache_fts_and_project_merge)
+    check("cleanup/restore FTS 对称及 project merge 去重", t_fts_and_project_merge)
 
     # 13. 大批量 FTS5 裁剪 + temp_store=MEMORY + put_handoff 回滚不产生双 active
     def t_bulk_fts_prune_and_rollback():
@@ -572,54 +588,50 @@ def main() -> int:
 
     check("大批量 FTS5 裁剪、temp_store=MEMORY 与 put_handoff 回滚防护", t_bulk_fts_prune_and_rollback)
 
-    # 14. HTTP /mcp/.well-known/* 静默过滤与空闲 keep-alive 超时静音
+    # 14. HTTP /mcp/.well-known/* 静默过滤（ASGI）
     def t_http_quiet_probe_and_idle_timeout():
         assert transport_http._is_quiet_probe('"GET /mcp/.well-known/oauth-protected-resource HTTP/1.1" 404 -') is True
         assert transport_http._is_quiet_probe('"GET /mcp/.well-known/openid-configuration HTTP/1.1" 404 -') is True
 
-        srv_box: list[transport_http.LocalThreadingHTTPServer] = []
+        import socket
+        import uvicorn
+
         logs: list[str] = []
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        app = transport_http.build_asgi_app(
+            "127.0.0.1",
+            dispatch_fn=lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
+            health_fn=lambda: {"ok": True},
+            log_fn=logs.append,
+        )
+        uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="critical", access_log=False))
+        th = threading.Thread(target=uv.run, daemon=True)
+        th.start()
+        for _ in range(50):
+            if uv.started:
+                break
+            time.sleep(0.02)
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            c.request("GET", "/mcp/.well-known/oauth-protected-resource")
+            r = c.getresponse()
+            r.read()
+            c.close()
+            assert r.status == 404, r.status
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            c.request("GET", "/healthz")
+            r = c.getresponse()
+            r.read()
+            c.close()
+            assert r.status == 200, r.status
+        finally:
+            uv.should_exit = True
+            th.join(timeout=5)
+        assert not any("well-known" in line for line in logs), f"unexpected probe logs: {logs}"
 
-        class CaptureServer(transport_http.LocalThreadingHTTPServer):
-            def __init__(self, *a, **kw):
-                super().__init__(*a, **kw)
-                srv_box.append(self)
-
-        with patch.object(transport_http, "CONN_TIMEOUT_SEC", 0.15):
-            th = threading.Thread(
-                target=transport_http.serve_http,
-                kwargs={
-                    "host": "127.0.0.1",
-                    "port": 0,
-                    "dispatch_fn": lambda req: {"jsonrpc": "2.0", "id": req.get("id"), "result": {}},
-                    "health_fn": lambda: {"ok": True},
-                    "log_fn": logs.append,
-                    "server_class": CaptureServer,
-                },
-                daemon=True,
-            )
-            th.start()
-            for _ in range(50):
-                if srv_box:
-                    break
-                time.sleep(0.02)
-            httpd = srv_box[0]
-            port = httpd.server_address[1]
-            try:
-                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-                c.request("GET", "/healthz")
-                r = c.getresponse()
-                r.read()
-                assert r.status == 200, r.status
-                time.sleep(0.35)
-                c.close()
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
-                th.join(timeout=2)
-        assert not any("Request timed out" in line for line in logs), f"unexpected idle timeout logs: {logs}"
-
-    check("HTTP /mcp/.well-known/* 探测过滤与空闲 keep-alive 超时静音", t_http_quiet_probe_and_idle_timeout)
+    check("HTTP /mcp/.well-known/* 探测静默过滤", t_http_quiet_probe_and_idle_timeout)
 
     print(f"\n结果: {'全部通过' if failed == 0 else f'{failed} 项失败'}")
     srv.close_logging()

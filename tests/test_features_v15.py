@@ -1,14 +1,10 @@
-"""Feature tests for v1.5 additions: async embed queue, expiry reminders, feedback loop, and bundles."""
+"""Feature tests for v1.5 additions: expiry reminders and feedback loop."""
 from __future__ import annotations
 
 import importlib
-import json
 import re
 import sys
-import threading
-import time
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,10 +12,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-import bundle  # noqa: E402
 import cleanup  # noqa: E402
 import doctor  # noqa: E402
-import embed as embed_mod  # noqa: E402
 import mcp_tools  # noqa: E402
 import paths as paths_mod  # noqa: E402
 import projects as projects_mod  # noqa: E402
@@ -44,102 +38,10 @@ def _setup_workspace(tmp_path: Path, monkeypatch, lang: str = "en"):
     monkeypatch.setenv("DSH_RAG_DATA", str(data_dir))
     monkeypatch.setenv("WORKSPACE_MEMORY_LANG", lang)
     monkeypatch.setenv("DSH_RAG_LANG", lang)
-    monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "off")
-    monkeypatch.setenv("DSH_RAG_EMBED", "off")
-    monkeypatch.setenv("WORKSPACE_MEMORY_DOCTOR_DSH", "0")
-    monkeypatch.setenv("DSH_RAG_DOCTOR_DSH", "0")
     monkeypatch.setenv("WORKSPACE_MEMORY_SAVE_LAST_PACK", "0")
     importlib.reload(paths_mod)
     importlib.reload(projects_mod)
-    importlib.reload(embed_mod)
     return ws, proj_dir
-
-
-def test_async_embed_queue_and_archive_guard(tmp_path: Path, monkeypatch):
-    _setup_workspace(tmp_path, monkeypatch, lang="en")
-    gate = threading.Event()
-    calls: list[list[str]] = []
-    block_second = threading.Event()
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            texts = body.get("input") or []
-            calls.append(list(texts))
-            if any("archived-before-flush" in t for t in texts):
-                block_second.set()
-                gate.wait(timeout=5.0)
-            else:
-                time.sleep(0.05)
-            data = [{"index": i, "embedding": [0.1, 0.2, 0.3, 0.4]} for i in range(len(texts))]
-            raw = json.dumps({"data": data}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def log_message(self, format, *args):
-            return
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
-
-    store = Store(tmp_path / "async.db")
-    try:
-        # When backend is off, schedule_reembed returns False immediately
-        assert store.schedule_reembed(1, "t", "c") is False
-
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "openai")
-        monkeypatch.setenv("DSH_RAG_EMBED", "openai")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_BASE_URL", f"http://127.0.0.1:{port}/v1")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_MODEL", "mock-emb")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_DIM", "4")
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_API_KEY", "test-key")
-        monkeypatch.setenv("WORKSPACE_MEMORY_ASYNC_EMBED", "1")
-        importlib.reload(embed_mod)
-
-        handlers = mcp_tools.make_handlers(
-            get_store=lambda: store,
-            get_runtime=lambda: {"pid": 1, "code_rev": "test", "src_digest": "abc", "started_at": "now", "db_path": str(store.db_path), "transport": "http"},
-            log_fn=lambda _: None,
-        )
-        res = handlers["remember"]({
-            "project": "demo-proj",
-            "kind": "fact",
-            "title": "Queue test",
-            "content": "First async item",
-        })
-        txt = res["content"][0]["text"]
-        assert "embedding queued" in txt
-        assert not _CJK_RE.search(txt)
-        assert store.flush_embed_queue(timeout=5.0) is True
-        assert store.embed_queue_size() == 0
-        with store._lock:
-            vec_count = store._conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
-        assert vec_count == 1
-
-        # Archive while embedding request is in flight: vector must NOT be written
-        mid2, _ = store.remember("demo-proj", "note", "Race note", "archived-before-flush")
-        assert store.schedule_reembed(mid2, "Race note", "archived-before-flush") is True
-        assert block_second.wait(timeout=3.0)
-        store.archive_memories([mid2])
-        gate.set()
-        assert store.flush_embed_queue(timeout=5.0) is True
-        with store._lock:
-            vec2 = store._conn.execute("SELECT COUNT(*) FROM vectors WHERE memory_id=?", (mid2,)).fetchone()[0]
-        assert vec2 == 0
-    finally:
-        gate.set()
-        store.close()
-        srv.shutdown()
-        srv.server_close()
-        monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "off")
-        monkeypatch.setenv("DSH_RAG_EMBED", "off")
-        importlib.reload(embed_mod)
 
 
 def test_expiry_reminders_in_pack_and_doctor(tmp_path: Path, monkeypatch):
@@ -226,64 +128,3 @@ def test_feedback_rerank_and_cleanup_review(tmp_path: Path, monkeypatch):
         assert len(fb_cand) == 1 and fb_cand[0]["reason"] == "stale-feedback"
     finally:
         store.close()
-
-
-def test_bundle_export_redact_and_idempotent_import(tmp_path: Path, monkeypatch):
-    _setup_workspace(tmp_path, monkeypatch, lang="en")
-    src_store = Store(tmp_path / "src.db")
-    dst_store = Store(tmp_path / "dst.db")
-    try:
-        home_str = str(Path.home())
-        secret_sk = "sk-" + "1234567890" + "abcdefghijklmnop"
-        secret_gh = "ghp_" + "abcdefghijklmnopqrstuvwxyz" + "123456"
-        secret_bearer = "Bearer " + "superSecretTokenValue999"
-
-        src_store.remember(
-            "demo-proj",
-            "decision",
-            "Keep secrets out",
-            f"Never store {secret_sk} or {secret_gh} or {secret_bearer} from {home_str}\\file.txt",
-        )
-        src_store.remember("demo-proj", "pitfall", "Windows temp", "Use MEMORY temp_store")
-        src_store.checkpoint_put(
-            "demo-proj",
-            {"goal": "Ship v1.5", "next": ["Verify bundles"]},
-            render_handoff=True,
-            reembed=False,
-        )
-        src_store.save_publish_snapshot("demo-proj", actor="tester", include_checkpoint_meta=True)
-
-        bundle_redacted = tmp_path / "out" / "bundle.json"
-        exp_res = bundle.export_project(src_store, "demo-proj", bundle_redacted, redact=True)
-        assert exp_res["ok"] is True and exp_res["memories"] == 2 and exp_res["hasCheckpoint"] is True
-        raw_text = bundle_redacted.read_text(encoding="utf-8")
-        assert secret_sk not in raw_text
-        assert secret_gh not in raw_text
-        assert "superSecretTokenValue999" not in raw_text
-        assert home_str not in raw_text
-        assert "<USER_HOME>" in raw_text
-        assert "[REDACTED" in raw_text
-
-        bundle_raw = tmp_path / "out" / "bundle-raw.json"
-        bundle.export_project(src_store, "demo-proj", bundle_raw, redact=False)
-        assert secret_sk in bundle_raw.read_text(encoding="utf-8")
-
-        dry = bundle.import_project(dst_store, bundle_redacted, dry_run=True)
-        assert dry["dryRun"] is True and dry["wouldCreate"] == 2
-        assert dst_store.stats()["total"] == 0
-
-        imp1 = bundle.import_project(dst_store, bundle_redacted, write_handoff=True)
-        assert imp1["created"] == 2
-        assert imp1["skipped"] == 0
-        assert imp1["checkpointImported"] is True
-        assert imp1["handoffWritten"] is True
-        assert imp1["snapshotsImported"] == 1
-
-        imp2 = bundle.import_project(dst_store, bundle_redacted, write_handoff=True)
-        assert imp2["created"] == 0
-        assert imp2["skipped"] == 2
-        assert imp2["checkpointImported"] is False
-        assert imp2["snapshotsImported"] == 0
-    finally:
-        src_store.close()
-        dst_store.close()

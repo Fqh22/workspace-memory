@@ -4,14 +4,10 @@ from __future__ import annotations
 import hmac
 import os
 import re
-import socket
-import socketserver
-import sys
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from http.server import ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -26,6 +22,7 @@ _LOOPBACK_NAMES = frozenset({
 
 TOKEN_ENV = "DSH_RAG_TOKEN"
 TOKEN_SUFFIX = "TOKEN"
+STRICT_SESSION_SUFFIX = "HTTP_STRICT_SESSION"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 _PROTO_VER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MAX_SESSIONS = 1024
@@ -40,44 +37,6 @@ def sanitize_protocol_version(raw: Any) -> str:
         if _PROTO_VER_RE.fullmatch(val):
             return val
     return DEFAULT_PROTOCOL_VERSION
-
-
-class _BodyTooLarge(ValueError):
-    pass
-
-
-def _read_chunked(rfile: Any, max_bytes: int) -> bytes:
-    """Read HTTP/1.1 Transfer-Encoding: chunked body with an upper byte bound."""
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        size_line = rfile.readline(1024)
-        if not size_line:
-            raise ValueError("Unexpected EOF in chunked body")
-        raw_size = size_line.split(b";", 1)[0].strip()
-        try:
-            chunk_len = int(raw_size, 16)
-        except ValueError as exc:
-            raise ValueError("Invalid chunk size") from exc
-        if chunk_len < 0:
-            raise ValueError("Negative chunk size")
-        if chunk_len == 0:
-            while True:
-                trailer = rfile.readline(1024)
-                if trailer in (b"\r\n", b"\n", b""):
-                    break
-            break
-        total += chunk_len
-        if total > max_bytes:
-            raise _BodyTooLarge("Request body exceeds maximum size")
-        data = rfile.read(chunk_len)
-        if len(data) != chunk_len:
-            raise ValueError("Truncated chunk data")
-        crlf = rfile.readline(4)
-        if crlf not in (b"\r\n", b"\n"):
-            raise ValueError("Missing chunk terminator")
-        chunks.append(data)
-    return b"".join(chunks)
 
 
 def _is_quiet_probe(msg: str) -> bool:
@@ -156,6 +115,11 @@ def configured_token() -> str:
     return envcfg.get(TOKEN_SUFFIX)
 
 
+def strict_sessions_enabled() -> bool:
+    """Opt-in stateful Mcp-Session-Id enforcement (default off: server is stateless)."""
+    return envcfg.get(STRICT_SESSION_SUFFIX).lower() in ("1", "true", "yes", "on")
+
+
 def _authorization_ok(authorization: str | None, expected: str) -> bool:
     if not authorization:
         return False
@@ -216,31 +180,6 @@ def evaluate_request(
     if expected and not _authorization_ok(authorization, expected):
         return "auth"
     return None
-
-
-class LocalThreadingHTTPServer(ThreadingHTTPServer):
-    """Loopback-friendly HTTP server (IPv4/IPv6) avoiding blocking reverse-DNS in socket.getfqdn()."""
-
-    allow_reuse_address = True
-    daemon_threads = True
-
-    def __init__(self, server_address: Any, RequestHandlerClass: Any, bind_and_activate: bool = True) -> None:
-        host = str(server_address[0]) if isinstance(server_address, tuple) and server_address else ""
-        if ":" in host:
-            self.address_family = socket.AF_INET6
-        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
-
-    def server_bind(self) -> None:
-        socketserver.TCPServer.server_bind(self)
-        host, port = self.server_address[:2]
-        self.server_name = str(host)
-        self.server_port = port
-
-    def handle_error(self, request: Any, client_address: Any) -> None:
-        exc = sys.exc_info()[1]
-        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError)):
-            return
-        super().handle_error(request, client_address)
 
 
 def _make_session_store() -> tuple[

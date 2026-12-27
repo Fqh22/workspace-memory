@@ -510,10 +510,9 @@ def main() -> int:
 
     check("SKILL.md, server.json, glama.json, install badges, and community templates", t_manifests_and_links)
 
-    print("\n== 4. Final en defaults (embed, cleanup, pages, store titles) & retrieval comparison docs ==")
+    print("\n== 4. Final en defaults (cleanup, store titles) ==")
 
-    def t_en_defaults_and_retrieval_docs() -> None:
-        # embed.py errors respect WORKSPACE_MEMORY_LANG (en default vs zh)
+    def t_en_defaults_and_titles() -> None:
         def probe_py(code: str, **extra: str) -> str:
             env = clean_env(**extra)
             r = subprocess.run(
@@ -528,23 +527,7 @@ def main() -> int:
             )
             return r.stdout.strip()
 
-        en_bad = probe_py("import embed; print(embed.error() or '')", WORKSPACE_MEMORY_EMBED="zhipu")
-        assert en_bad and "openai" in en_bad.lower() and not _CJK_RE.search(en_bad), en_bad
-        zh_bad = probe_py(
-            "import embed; print(embed.error() or '')",
-            WORKSPACE_MEMORY_EMBED="zhipu",
-            WORKSPACE_MEMORY_LANG="zh",
-        )
-        assert "不支持" in zh_bad, zh_bad
-
-        en_nokey = probe_py(
-            "import embed; print(embed.get_key() or ''); print(embed.error() or '')",
-            WORKSPACE_MEMORY_EMBED="openai",
-            WORKSPACE_MEMORY_EMBED_BASE_URL="https://example.invalid/v1",
-        )
-        assert "key" in en_nokey.lower() and not _CJK_RE.search(en_nokey), en_nokey
-
-        # cleanup.format_plan() and pages.render_index() respect en default vs zh
+        # cleanup.format_plan() respects en default vs zh
         sample_plan = {
             "stats": {"count": 1, "chars": 2048, "byReason": {"session-old": 1}},
             "candidates": [
@@ -572,16 +555,6 @@ def main() -> int:
         )
         assert "清理计划：" in zh_plan, zh_plan
 
-        en_pages = probe_py(
-            "import pages; print(pages.render_index([{'title': 'Guide', 'stale': True, 'summary': 'Body'}]))"
-        )
-        assert "(may be stale)" in en_pages and not _CJK_RE.search(en_pages), en_pages
-        zh_pages = probe_py(
-            "import pages; print(pages.render_index([{'title': 'Guide', 'stale': True, 'summary': 'Body'}]))",
-            WORKSPACE_MEMORY_LANG="zh",
-        )
-        assert "（可能过时）" in zh_pages, zh_pages
-
         # store_handoff internal record titles respect en default vs zh
         with tempfile.TemporaryDirectory(prefix="wm-eco-titles-") as tmp:
             base = Path(tmp).resolve()
@@ -589,8 +562,6 @@ def main() -> int:
                 WORKSPACE_MEMORY_PROJECTS_ROOT=str(base / "projects"),
                 WORKSPACE_MEMORY_DATA=str(base / "data"),
                 WORKSPACE_MEMORY_HANDOFFS_ROOT=str(base / "cards"),
-                WORKSPACE_MEMORY_EMBED="off",
-                WORKSPACE_MEMORY_STARTUP_ARCHIVE="0",
             )
             (base / "projects").mkdir()
             title_script = (
@@ -638,30 +609,12 @@ def main() -> int:
             assert zh_titles.get("checkpoint:active") == "项目状态", zh_titles
             assert zh_titles.get("checkpoint:draft") == "项目状态草稿", zh_titles
 
-        # Keyword+Path vs Hybrid Vector retrieval comparison docs & anchor consistency
-        for doc_rel, heading in (
-            ("docs/en/design.md", "## Retrieval Modes: Keyword vs. Vector"),
-            ("docs/design.md", "## 检索模式对比：纯关键词与混合向量"),
-        ):
-            content = (ROOT / doc_rel).read_text(encoding="utf-8")
-            assert heading in content, (doc_rel, heading)
-            assert "RRF" in content and "EMBED=off" in content and "EMBED=openai" in content, doc_rel
-            assert "k=60" in content and "scripts/reembed.py" in content, doc_rel
-
-        for rel, anchor in (
-            ("README.md", "docs/en/design.md#retrieval-modes-keyword-vs-vector"),
-            ("docs/en/tools.md", "design.md#retrieval-modes-keyword-vs-vector"),
-            ("README_ZH.md", "docs/design.md#检索模式对比纯关键词与混合向量"),
-            ("docs/tools.md", "design.md#检索模式对比纯关键词与混合向量"),
-        ):
-            assert anchor in (ROOT / rel).read_text(encoding="utf-8"), (rel, anchor)
-
         assert "| Verification |" in (ROOT / "docs/en/clients.md").read_text(encoding="utf-8")
         assert "| 验证状态 |" in (ROOT / "docs/clients.md").read_text(encoding="utf-8")
         assert "1 matching decision(s)" in (ROOT / "README.md").read_text(encoding="utf-8")
         assert "1 matching decision(s)" in (ROOT / "README_ZH.md").read_text(encoding="utf-8")
 
-    check("en defaults for embed/cleanup/pages/titles and keyword vs vector docs", t_en_defaults_and_retrieval_docs)
+    check("en defaults for cleanup/titles and client matrix docs", t_en_defaults_and_titles)
 
     print(f"\n结果: {'全部通过' if failed == 0 else f'{failed} 失败'}")
     return 1 if failed else 0

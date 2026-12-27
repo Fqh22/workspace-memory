@@ -213,22 +213,22 @@ def main() -> int:
             srv.ACTIVE_TOOL_PROFILE = "full"
             full_tools = srv.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
             full_names = {t["name"] for t in full_tools}
-            assert "archive_sessions" in full_names and "cache_stats" in full_names and "work_claim" in full_names
+            assert "cleanup" in full_names and "checkpoint_promote" in full_names and "work_claim" in full_names
 
             srv.ACTIVE_TOOL_PROFILE = "core"
             core_tools = srv.dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
             core_names = {t["name"] for t in core_tools}
             assert "work_claim" in core_names and "handoff_pack" in core_names
-            assert "archive_sessions" not in core_names and "cache_stats" not in core_names
+            assert "cleanup" not in core_names and "checkpoint_promote" not in core_names
             full_bytes = len(json.dumps(full_tools, ensure_ascii=False).encode("utf-8"))
             core_bytes = len(json.dumps(core_tools, ensure_ascii=False).encode("utf-8"))
             assert core_bytes < full_bytes, f"core schema 应更轻: core={core_bytes}, full={full_bytes}"
             print(f"    (schema 净减负: full={full_bytes}B -> core={core_bytes}B, 省 {full_bytes - core_bytes}B)")
 
-            # core 模式下直接调用被隐藏的旧工具必须拒绝
+            # core 模式下直接调用仅 full 模式可见的工具必须拒绝
             denied = srv.dispatch({
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                "params": {"name": "archive_sessions", "arguments": {}},
+                "params": {"name": "cleanup", "arguments": {}},
             })
             assert "error" in denied and "未启用" in denied["error"]["message"], denied
 

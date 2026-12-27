@@ -80,22 +80,13 @@ class StoreStateMachine(RuleBasedStateMachine):
         if mid not in self.ids:
             self.ids.append(mid)
 
-    @rule(idx=st.integers(min_value=0, max_value=20))
-    def op_add_vector(self, idx: int) -> None:
-        if not self.ids:
-            return
-        mid = self.ids[idx % len(self.ids)]
-        row = self.store._conn.execute("SELECT status FROM memories WHERE id=?", (mid,)).fetchone()
-        if row and row["status"] == "active":
-            self.store.add_vector(mid, [1.0, float(idx % 5), 0.25], "hyp-model")
-
     @rule(
         project=st.sampled_from(["alpha", "beta"]),
         goal=st.sampled_from(["目标1", "目标2", "目标3"]),
     )
     def op_checkpoint_put(self, project: str, goal: str) -> None:
         mid, _, _ = self.store.checkpoint_put(
-            project, {"goal": goal}, render_handoff=False, reembed=False,
+            project, {"goal": goal}, render_handoff=False,
         )
         if mid and mid not in self.ids:
             self.ids.append(mid)
@@ -157,7 +148,7 @@ class StoreStateMachine(RuleBasedStateMachine):
         if not self.ids:
             return
         mid = self.ids[idx % len(self.ids)]
-        self.store.update_memory(mid, content=new_body, reembed=False, expires_at=exp, feedback=fb)
+        self.store.update_memory(mid, content=new_body, expires_at=exp, feedback=fb)
 
     @rule(
         idx=st.integers(min_value=0, max_value=20),

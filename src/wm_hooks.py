@@ -18,7 +18,7 @@ import freshness
 import projects
 import wm_antigravity as ag
 import wm_hook_state as _hs
-from mcp_tools import tracked_files_from_cp
+from freshness import tracked_files_from_cp
 from store import DB_PATH, Store
 
 summary = _hs.summary
@@ -138,8 +138,9 @@ def _expiry_note(item) -> str:
     return ""
 
 
+@projects.pack_reads()
 def context(store, project, root, budget=1000, *, human=False):
-    pack = store.handoff_pack(project, budget_tokens=budget)
+    pack = store.handoff_pack(project, budget_tokens=budget, worktree=str(root))
     rev = pack.get("handoffRevision")
     claims = store.active_claims(project, limit=3)
     if not (claims or pack["hasHandoff"] or pack["checkpoint"] or pack["factCount"]):
@@ -490,8 +491,8 @@ def hook_output(event, client="claude"):
         route = "stdio" if cx in ("missing", "stdio") else cx
     else:
         route = "stdio"
-    # Normalize project casing early on stdio so PreToolUse/PreInvocation/Stop share one hash key on Windows.
-    if route == "stdio":
+    # SessionStart and PreToolUse already validate the alias on their own connection.
+    if route == "stdio" and (is_ag_pre_inv or is_stop):
         _norm_s = Store()
         with closing(_norm_s._conn):
             _np = _norm_s.normalize_project(project)

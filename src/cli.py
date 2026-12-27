@@ -103,43 +103,16 @@ def main() -> int:
     s = Store()
 
     if args.cmd == "state":
-        import embed
-
         emit({
             "ok": True,
             "stats": s.stats(),
             "projects": s.projects(),
             "db": str(DB_PATH),
-            "model": embed.MODEL_NAME,
-            "modelError": embed.error(),
             "migration": s.migration,
         })
 
     elif args.cmd == "projects":
         emit({"ok": True, "projects": s.projects()})
-
-    elif args.cmd == "ingest":
-        import changelog as cl
-
-        root = Path(args.root) if args.root else None
-        kw = {"dry_run": args.dry_run, "limit": args.limit,
-                  "all_entries": args.all_entries}
-        if args.file:
-            p = Path(args.file)
-            proj = args.project or p.parent.name
-            res = [{"project": proj, **cl.ingest(s, proj, p, **kw)}]
-        elif args.project:
-            p = cl.project_file(args.project, root)
-            if not p:
-                emit({"ok": False, "error": (
-                    f"{args.project} 没有变更记录文件" if envcfg.lang() == "zh"
-                    else f"No changelog file found for '{args.project}'"
-                )})
-                return 1
-            res = [{"project": args.project, **cl.ingest(s, args.project, p, **kw)}]
-        else:
-            res = cl.ingest_all(s, root=root, **kw)
-        emit({"ok": True, "result": res})
 
     elif args.cmd == "overview":
         emit({"ok": True, "projects": s.overview()})
@@ -216,15 +189,6 @@ def main() -> int:
         except ValueError as exc:
             emit({"ok": False, "error": str(exc)})
             return 1
-        if created:
-            try:
-                import embed
-
-                vecs = embed.embed([f"{args.title}\n{args.content}"])
-                if vecs:
-                    s.add_vector(mid, vecs[0], embed.MODEL_NAME)
-            except (ImportError, OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
-                print(f"Embedding skipped ({type(exc).__name__})", file=sys.stderr)
         details = {}
         if args.path:
             current = s.get_memory(mid)
@@ -287,14 +251,17 @@ def main() -> int:
         # delete_project 内部会先拍一份整库快照；路径回显给调用方，方便回滚
         emit({"ok": True, "project": norm, "deleted": n, "backup": s.last_backup})
 
+    elif args.cmd == "pitfall":
+        ok, msg = s.resolve_pitfall(args.project, args.id, args.action, args.evidence)
+        emit({"ok": ok, "id": args.id, "message": msg})
+        return 0 if ok else 1
+
     elif args.cmd == "update":
-        # 向量由 store.update_memory 内部重算（reembed=True）。
-        # 以前这里又手算一遍，等于每改一次内容付两次 embedding 的钱。
         ok, msg = s.update_memory(args.id, args.title, args.content)
         emit({"ok": ok, "id": args.id, "message": msg})
 
     elif args.cmd == "pack":
-        pack = s.handoff_pack(args.project, budget_tokens=args.budget, with_meta=args.meta)
+        pack = s.handoff_pack(args.project, budget_tokens=args.budget, with_meta=args.meta, worktree=args.worktree)
         emit({"ok": True, **pack})
 
     elif args.cmd == "checkpoint":
@@ -339,27 +306,6 @@ def main() -> int:
             emit(payload)
             return 0 if synced else 1
 
-    elif args.cmd == "cache":
-        import insight
-
-        def resolver(sid: str) -> str | None:
-            for row in s.sessions(limit=500):
-                if row["session_id"] == sid:
-                    return row.get("project")
-            return None
-
-        rep = insight.report(limit=args.limit, project=args.project, resolver=resolver)
-        emit({"ok": True, **rep})
-
-    elif args.cmd == "sessions":
-        emit({"ok": True, "items": s.sessions(args.project, args.limit)})
-
-    elif args.cmd == "relay":
-        import insight
-
-        rep = insight.relay_report(s, project=args.project, limit=args.limit)
-        emit({"ok": True, **rep, "text": insight.format_relay(rep)})
-
     elif args.cmd == "schema":
         import schema
 
@@ -368,7 +314,7 @@ def main() -> int:
     elif args.cmd == "doctor":
         import doctor
 
-        rep = doctor.run(s, session_probe=args.probe)
+        rep = doctor.run(s)
         onboarding = wm_onboard.report(s)
         for warning in onboarding.get("warnings", []):
             rep["checks"].append({"name": "Integration", "level": "warn", "detail": warning})
@@ -419,43 +365,6 @@ def main() -> int:
             return 1
         emit({"ok": True, **res})
 
-    elif args.cmd == "export":
-        import bundle as bundle_mod
-
-        try:
-            res = bundle_mod.export_project(
-                s,
-                args.project,
-                args.output,
-                redact=not args.no_redact,
-                include_superseded=args.include_superseded,
-            )
-        except (OSError, ValueError) as exc:
-            emit({"ok": False, "error": str(exc)})
-            return 1
-        emit(res)
-
-    elif args.cmd == "import":
-        import bundle as bundle_mod
-
-        try:
-            res = bundle_mod.import_project(
-                s,
-                args.file,
-                target_project=args.project,
-                write_handoff=args.write_handoff,
-                dry_run=args.dry_run,
-                force=bool(args.force),
-                expected_revision=args.expected_revision,
-            )
-        except projects_mod.HandoffConflict as exc:
-            emit({"ok": False, "error": str(exc), "publication": {"status": "conflict"}})
-            return 1
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            emit({"ok": False, "error": str(exc)})
-            return 1
-        emit(res)
-
     elif args.cmd == "backup":
         import backup_ops
 
@@ -501,28 +410,11 @@ def main() -> int:
                 "id": d.id, "updated_at": d.updated_at, "meta": d.meta, "content": d.content,
             }})
 
-    elif args.cmd == "pages":
-        import pages as pages_mod
-
-        pages_mod.ensure(s)          # 页面层按需装配
-        conn = s._conn
-        if args.dir:
-            res = pages_mod.ingest_dir(conn, Path(args.dir),
-                                       args.project, pattern=args.pattern,
-                                       force=args.reindex)
-            emit({"ok": True, "indexed": res, "stats": pages_mod.stats(conn)})
-        elif args.query:
-            rows = pages_mod.search_chunks(conn, args.query, args.project, args.limit)
-            emit({"ok": True, "hits": rows})
-        else:
-            rows = pages_mod.index_list(conn, args.project, args.limit)
-            emit({"ok": True, "items": rows, "stats": pages_mod.stats(conn)})
-
     elif args.cmd == "hook":
         text = args.text or ""
         # 仅凭已校验的 cwd 定位项目；会话正文可能在讨论另一个项目。
         project = projects_mod.project_from_cwd(args.cwd) or "工作区"
-        pack = s.handoff_pack(project)
+        pack = s.handoff_pack(project, worktree=args.cwd)
         if len(text.strip()) < 4 or not (pack.get("hasHandoff") or pack.get("checkpoint")):
             emit({"ok": True, "matched": False})
         else:
@@ -564,8 +456,7 @@ def main() -> int:
         target_dir = projects_mod.project_dir(project)
         if args.worktree and Path(wt).is_dir():
             target_dir = Path(wt).resolve()
-        from mcp_tools import tracked_files_from_cp
-        tracked = tracked_files_from_cp((saved_snap or {}).get("checkpoint_meta"))
+        tracked = freshness_mod.tracked_files_from_cp((saved_snap or {}).get("checkpoint_meta"))
         fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
         claims = s.active_claims(project, limit=3)
         expired_claims = s.recent_expired_claims(project, limit=2)
@@ -630,7 +521,7 @@ def main() -> int:
             return 0
         emit(pv)
 
-    elif args.cmd in ("sync-from-file", "snapshot", "backup-restore", "decisions", "reopen"):
+    elif args.cmd in ("sync-from-file", "snapshot", "backup-restore"):
         import cli_ops
 
         rc = cli_ops.dispatch(args, s, emit)

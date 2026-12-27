@@ -14,6 +14,7 @@ from .guard import (
     _wants_sse_only,
     evaluate_request,
     sanitize_protocol_version,
+    strict_sessions_enabled,
 )
 
 
@@ -112,7 +113,7 @@ def build_asgi_app(
                 _log_access(method, path, 404)
                 return _json_resp(404, {"ok": False, "error": "not found"})
             req_sid = (request.headers.get("mcp-session-id") or "").strip()
-            if req_sid and not _drop_session(req_sid):
+            if strict_sessions_enabled() and req_sid and not _drop_session(req_sid):
                 _log_access(method, path, 404)
                 return _json_resp(
                     404,
@@ -148,7 +149,7 @@ def build_asgi_app(
 
         if bare not in ("/mcp", ""):
             _log_access(method, path, 404)
-            return _json_resp(404, {"ok": False, "error": "not found"})
+            return _json_resp(404, {"ok": False, "error": "not found"}, close=True)
 
         cl_header = request.headers.get("content-length")
         if cl_header is not None and cl_header.strip():
@@ -204,6 +205,7 @@ def build_asgi_app(
             return _json_resp(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
 
         try:
+            strict_sessions = strict_sessions_enabled()
             req_sid = (request.headers.get("mcp-session-id") or "").strip()
             has_init = (
                 any(x.get("method") == "initialize" for x in req)
@@ -211,7 +213,7 @@ def build_asgi_app(
                 else req.get("method") == "initialize"
             )
             batch_has_non_init = isinstance(req, list) and any(x.get("method") != "initialize" for x in req)
-            if req_sid and (not has_init or batch_has_non_init) and not _touch_session(req_sid):
+            if strict_sessions and req_sid and (not has_init or batch_has_non_init) and not _touch_session(req_sid):
                 log_fn("http session not found (client should re-initialize)")
                 err_id = req.get("id") if isinstance(req, dict) else None
                 _log_access(method, path, 404)
@@ -227,10 +229,11 @@ def build_asgi_app(
                     lambda: [r for r in (dispatch_fn(x) for x in req) if r is not None]
                 )
                 extra = _protocol_headers(request.headers, out[0] if out else None)
-                if any(isinstance(r, dict) and "result" in r and isinstance(r["result"], dict) and "protocolVersion" in r["result"] for r in out):
-                    extra["Mcp-Session-Id"] = _new_session()
-                elif req_sid:
-                    extra["Mcp-Session-Id"] = req_sid
+                if strict_sessions:
+                    if any(isinstance(r, dict) and "result" in r and isinstance(r["result"], dict) and "protocolVersion" in r["result"] for r in out):
+                        extra["Mcp-Session-Id"] = _new_session()
+                    elif req_sid:
+                        extra["Mcp-Session-Id"] = req_sid
                 if out:
                     _log_access(method, path, 200)
                     return _sse_resp(out, extra=extra) if use_sse else _json_resp(200, out, extra=extra)
@@ -239,10 +242,11 @@ def build_asgi_app(
 
             resp = await anyio.to_thread.run_sync(dispatch_fn, req)
             extra = _protocol_headers(request.headers, resp)
-            if req.get("method") == "initialize" and isinstance(resp, dict) and "result" in resp:
-                extra["Mcp-Session-Id"] = _new_session()
-            elif req_sid:
-                extra["Mcp-Session-Id"] = req_sid
+            if strict_sessions:
+                if req.get("method") == "initialize" and isinstance(resp, dict) and "result" in resp:
+                    extra["Mcp-Session-Id"] = _new_session()
+                elif req_sid:
+                    extra["Mcp-Session-Id"] = req_sid
             if resp is None:
                 _log_access(method, path, 202)
                 return Response(status_code=202, headers=extra)
@@ -296,3 +300,21 @@ def serve_uvicorn(
         http="h11",
     )
     uvicorn.Server(config).run()
+
+
+def serve_http(
+    host: str,
+    port: int,
+    *,
+    dispatch_fn: Callable[[dict[str, Any]], dict[str, Any] | None],
+    health_fn: Callable[[], dict[str, Any]],
+    log_fn: Callable[[str], None],
+) -> None:
+    """Single ASGI Streamable HTTP entry point (Starlette + uvicorn)."""
+    serve_uvicorn(
+        host,
+        port,
+        dispatch_fn=dispatch_fn,
+        health_fn=health_fn,
+        log_fn=log_fn,
+    )

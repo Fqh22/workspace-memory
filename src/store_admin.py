@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -127,7 +126,6 @@ class AdminMixin:
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
             return len(ids)
 
     def supersede_kind(self, project: str, kind: str, keep_id: int | None = None) -> int:
@@ -159,7 +157,6 @@ class AdminMixin:
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
             return len(ids)
 
     def upsert_session(
@@ -450,30 +447,10 @@ class AdminMixin:
                     "SELECT id FROM memories WHERE project = ?", (project,)
                 ).fetchall()
             ]
-            # 页面层是独立的两张表：不清就会留下「项目已删、pages_index 还查得到」的鬼影
-            try:
-                page_ids = [
-                    int(r["id"])
-                    for r in self._conn.execute(
-                        "SELECT id FROM pages WHERE project = ?", (project,)
-                    ).fetchall()
-                ]
-                if page_ids:
-                    for chunk in _chunks(page_ids):
-                        pph = ",".join("?" * len(chunk))
-                        self._conn.execute(
-                            f"DELETE FROM chunks WHERE page_id IN ({pph})", chunk
-                        )
-                    self._conn.execute("DELETE FROM pages WHERE project = ?", (project,))
-            except sqlite3.DatabaseError:
-                pass          # 老库可能还没有页面层
             try:
                 deleted = 0
                 if ids:
                     self._fts_delete_many(ids)
-                    for chunk in _chunks(ids):
-                        ph = ",".join("?" * len(chunk))
-                        self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
                     cur = self._conn.execute("DELETE FROM memories WHERE project = ?", (project,))
                     deleted = int(cur.rowcount or len(ids))
                 self._conn.execute("DELETE FROM sessions WHERE project = ?", (project,))
@@ -484,7 +461,6 @@ class AdminMixin:
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
             return deleted
 
     def merge_project(self, old_project: str, new_project: str) -> dict[str, Any]:
@@ -532,7 +508,6 @@ class AdminMixin:
                         dup_id = int(dup["id"])
                         self._conn.execute("UPDATE sessions SET memory_id=? WHERE memory_id=?", (dup_id, mid))
                         self._conn.execute("DELETE FROM memories_fts WHERE rowid=?", (mid,))
-                        self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
                         self._conn.execute("DELETE FROM memories WHERE id=?", (mid,))
                         deduped += 1
                     else:
@@ -540,8 +515,6 @@ class AdminMixin:
                             "UPDATE memories SET project=?, status=?, content_hash=?, updated_at=? WHERE id=?",
                             (new, new_status, new_hash, ts, mid),
                         )
-                        if new_status == "superseded" and r["status"] == "active":
-                            self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
                         if new_status == "active" and r["kind"] == "checkpoint":
                             has_target_cp = True
                         if new_status == "active" and r["kind"] == "handoff":
@@ -559,28 +532,12 @@ class AdminMixin:
                 )
                 self._conn.execute("DELETE FROM handoff_snapshots WHERE project=?", (old,))
                 self._conn.execute("UPDATE work_claims SET project=? WHERE project=?", (new, old))
-                try:
-                    old_pages = self._conn.execute(
-                        "SELECT id, path FROM pages WHERE project=?", (old,)
-                    ).fetchall()
-                    for pr in old_pages:
-                        exists = self._conn.execute(
-                            "SELECT 1 FROM pages WHERE project=? AND path=?", (new, pr["path"])
-                        ).fetchone()
-                        if exists:
-                            self._conn.execute("DELETE FROM chunks WHERE page_id=?", (int(pr["id"]),))
-                            self._conn.execute("DELETE FROM pages WHERE id=?", (int(pr["id"]),))
-                        else:
-                            self._conn.execute("UPDATE pages SET project=? WHERE id=?", (new, int(pr["id"])))
-                except sqlite3.DatabaseError:
-                    pass
                 self._conn.execute("DELETE FROM projects WHERE name=?", (old,))
                 self._touch_project(new, ts)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
         return {"from": old, "to": new, "moved": moved, "deduped": deduped, "backup": backup_path}
 
     def wal_checkpoint(self, mode: str = "PASSIVE") -> tuple[int, int, int]:
@@ -650,12 +607,12 @@ class AdminMixin:
         return [self._memory_from_row(r) for r in rows]
 
     def stats(self, model: str | None = None) -> dict[str, Any]:
+        del model  # Accepted for signature compatibility; retrieval is FTS5 + path only.
         with self._lock:
             total = self._conn.execute("SELECT COUNT(*) c FROM memories").fetchone()["c"]
             active = self._conn.execute(
                 "SELECT COUNT(*) c FROM memories WHERE status='active'"
             ).fetchone()["c"]
-            vec = self._conn.execute("SELECT COUNT(*) c FROM vectors").fetchone()["c"]
             proj = self._conn.execute("SELECT COUNT(*) c FROM projects").fetchone()["c"]
             sess = self._conn.execute("SELECT COUNT(*) c FROM sessions").fetchone()["c"]
             by_kind = {
@@ -664,28 +621,13 @@ class AdminMixin:
                     "SELECT kind, COUNT(*) n FROM memories WHERE status='active' GROUP BY kind"
                 ).fetchall()
             }
-            excl = "NOT (m.kind = 'handoff' AND m.source LIKE 'checkpoint#%')"
-            if model:
-                missing = self._conn.execute(
-                    "SELECT COUNT(*) c FROM memories m "
-                    "LEFT JOIN vectors v ON v.memory_id = m.id AND v.model = ? "
-                    f"WHERE v.memory_id IS NULL AND m.status = 'active' AND {excl}",
-                    (model,),
-                ).fetchone()["c"]
-            else:
-                missing = self._conn.execute(
-                    "SELECT COUNT(*) c FROM memories m "
-                    "LEFT JOIN vectors v ON v.memory_id = m.id "
-                    f"WHERE v.memory_id IS NULL AND m.status = 'active' AND {excl}"
-                ).fetchone()["c"]
             archived = self._conn.execute(
                 "SELECT COUNT(*) c FROM memories WHERE status='archived'").fetchone()["c"]
             drafts = self._conn.execute(
                 "SELECT COUNT(*) c FROM memories WHERE status='draft'").fetchone()["c"]
             info = schema.schema_info(self._conn)
         return {
-            "total": total, "active": active, "vectors": vec,
-            "missing_vectors": missing,
+            "total": total, "active": active,
             "archived": int(archived), "drafts": int(drafts),
             "projects": proj, "sessions": sess, "kinds": by_kind,
             "schema": info,

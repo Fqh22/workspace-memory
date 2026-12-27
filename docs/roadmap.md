@@ -2,10 +2,15 @@
 
 核心场景是**换一个 Agent，接着做对下一步**。接手者需要知道上次完成了什么、哪些路径约束仍然有效、现场变了哪里，以及下一步需要确认什么。
 
-- **边界**：静态项目规范留在 `AGENTS.md` / `CLAUDE.md`，个人偏好交给客户端原生记忆，历史会话检索交给客户端原生入口；本工具只负责**跨客户端活跃交接态（`HANDOFF.md`）**与**绑定文件路径的确定性决策**。
-- **不做的事**：不引入后台模型自动改写记忆、不引入重型外部服务或独立向量库（仅保持 5 个轻量运行依赖）、不接管用户 Git 分支或隐藏 worktree、不做云端同步、不把“返回上下文”虚报为“模型已采纳”。
+- **信任底线（防坏不防长）**：
+  1. 数据透明、用户拥有（人可直接读、改、删）；
+  2. 状态诚实、认不清绝不静默写入（不覆盖手工编辑、不虚报命中）；
+  3. 默认隔离、跨界显式（避免上下游串污染，但不把隔离死绑在 Git 目录上；路径绑定是代码场景的增强能力，而不是全部工作的准入门槛）；
+  4. 新能力可开关、可干净退场（艺术、学习等垂直领域优先以外挂扩展 / DLC 形态试水，不僵化也不拖累本体）。
+- **与客户端生态的分工**：静态项目规范通常放在 `AGENTS.md` / `CLAUDE.md`，个人偏好可交给客户端原生记忆，历史会话检索可交给客户端原生入口；本工具核心聚焦**跨客户端活跃交接态（`HANDOFF.md`）**与按需决策/踩坑沉淀。
+- **当前暂缓（按条件重估，非永久禁令）**：后台模型自动改写记忆、重型外部服务/独立向量库、隐藏接管用户 Git 分支或 worktree、云端同步与管理网页。若未来真实使用场景出现明确需求，再按外挂或可选项重估。
 - **版本策略**：语义化版本递进。修复与体验打磨按补丁/次版本清晰交付，每次发布前均以离线自测矩阵和隔离实跑验真。
-- **向量格式收敛**：默认保持 `off`（零外部请求、无后台模型调用）；唯一支持的可选向量格式为 OpenAI 兼容 `/embeddings`（显式设 `WORKSPACE_MEMORY_EMBED=openai` 启用）。
+- **本地检索默认**：当前仅保留纯本地 SQLite FTS5 + 确定性路径/通配符匹配（零外部请求、无后台模型调用）。若未来纯本地检索在真实查询上明显不足，再重新评估可选检索扩展。
 
 ## v1.3.0 · 可信的项目归属、跨端一致与一分钟可验证
 
@@ -47,6 +52,11 @@
 - **轻量运行时栈**：引入 `filelock`、`httpx`、`loguru`（拆分 `mcp.log` 与 `WARNING+` `errors.log` 轮转）、`Starlette + uvicorn` ASGI Streamable HTTP，保留 `LocalThreadingHTTPServer` 兼容回退。
 - **v1.5.0 新能力**：后台异步向量化队列（`WORKSPACE_MEMORY_ASYNC_EMBED=1`）、到期复审提醒（`expires_at` / `review_by`，接入 `handoff_pack` 与 `doctor`）、检索反馈闭环（`helpful` / `stale` 重排与 `cleanup --stale-feedback`）、低频记忆清单（`neverUsedOld.items`），以及可移植脱敏导出/导入包（`src/bundle.py`，`cli.py export/import`）。
 - **验证体系**：补齐 `ruff`、`pytest`、`hypothesis` 状态机模糊测试、4 进程并发压测、8 线程并发 `uvicorn` 压测、故障注入与真实库只读快照演练（`scripts/rehearse_prod_db.py`）。
+
+## v1.5.1 · 架构瘦身、无状态 HTTP 与可信交接加固
+
+- **架构瘦身**：移除 DSH 插件（`plugin/`）、`src/adapters/`、`src/engine/`、可选向量检索（`embed.py` / `store_embed.py` / `httpx` / `numpy` / `zstandard`）、`bundle.py`、`ledger.py`、`pages.py`、`changelog.py`、`archive.py`、`insight.py`、`handbook_search.py` 以及重复的 stdlib HTTP 回退实现；运行时精简为 4 个轻量依赖（`filelock`、`loguru`、`starlette`、`uvicorn`），`full` 档收拢为 15 个工具。
+- **核心可靠性加固**：Streamable HTTP 默认无状态（服务重启不再引发长连接 `404 Session not found`，可按需设 `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1` 恢复严格会话）；补齐 pitfall `resolve`/`reopen` 生命周期与 `disk_drifted` 人工编辑保护；`demo` 升级为 7 步，覆盖并发三路自动合并与人工编辑防覆盖。
 
 ## 下一步验证
 

@@ -192,8 +192,6 @@ PROTOCOL_HANDLERS = mcp_tools.make_protocol_handlers(
 
 # 兼容既有测试/脚本直接从 server 导入 tool_* 函数
 tool_recall = HANDLERS["recall"]
-tool_pages_search = HANDLERS["pages_search"]
-tool_pages_index = HANDLERS["pages_index"]
 tool_remember = HANDLERS["remember"]
 tool_handoff_get = HANDLERS["handoff_get"]
 tool_handoff_put = HANDLERS["handoff_put"]
@@ -206,10 +204,8 @@ tool_work_release = HANDLERS["work_release"]
 tool_memory_update = HANDLERS["memory_update"]
 tool_memory_recent = HANDLERS["memory_recent"]
 tool_memory_stats = HANDLERS["memory_stats"]
-tool_cache_stats = HANDLERS["cache_stats"]
 tool_doctor = HANDLERS["doctor"]
 tool_cleanup = HANDLERS["cleanup"]
-tool_archive_sessions = HANDLERS["archive_sessions"]
 
 
 # --------------------------------------------------------------- JSON-RPC
@@ -418,47 +414,6 @@ def serve_http(host: str, port: int) -> None:
     )
 
 
-def _startup_archive() -> None:
-    """启动时补一次会话归档（仅在显式设 DSH_RAG_STARTUP_ARCHIVE=1 时开启）。"""
-    import threading
-    import time as _time
-
-    def work() -> None:
-        _time.sleep(8)
-        try:
-            import archive
-
-            state = paths.WATCH_STATE
-            cutoff = None
-            if state.is_file():
-                try:
-                    cutoff = float(json.loads(state.read_text(encoding="utf-8"))["archive_from"])
-                except Exception:  # noqa: BLE001
-                    cutoff = None
-            msg = archive.run(store=store, limit=10, min_mtime=cutoff)
-            log(f"startup archive: {msg}")
-        except Exception:  # noqa: BLE001
-            log("startup archive failed: " + traceback.format_exc().replace("\n", " | "))
-
-    threading.Thread(target=work, name="dsh-rag-startup-archive", daemon=True).start()
-
-
-def _warn_missing_vectors() -> None:
-    try:
-        import embed as embed_mod
-
-        if embed_mod.BACKEND == "off":
-            return
-        miss = store.missing_vectors(embed_mod.MODEL_NAME)  # type: ignore[union-attr]
-        if miss:
-            log(
-                f"warning: {len(miss)} active memory record(s) are missing vectors for {embed_mod.MODEL_NAME}; "
-                "semantic recall may miss them. Run: python scripts/backfill_vectors.py"
-            )
-    except Exception:  # noqa: BLE001
-        log("missing-vector check failed:\n" + traceback.format_exc())
-
-
 _http_addr = transport_http.parse_http_addr
 
 
@@ -472,9 +427,6 @@ def main() -> None:
         log(f"Store initialization failed: {exc}")
         raise
     log(f"ready, db={DB_PATH}")
-    _warn_missing_vectors()
-    if envcfg.get("STARTUP_ARCHIVE", "0") == "1":
-        _startup_archive()
 
     addr = _http_addr(sys.argv[1:])
     TRANSPORT = "http" if addr else "stdio"

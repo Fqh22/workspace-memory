@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-27
+
+### Added
+- Resolved pitfall lifecycle (`memory_update(..., resolution="resolve"|"reopen", evidence=...)` and CLI `pitfall resolve` / `pitfall reopen`) preserving history while removing resolved pitfalls from active recall, path reminders, and pack facts.
+- Verified local backup/restore (`cli.py backup`, `cli.py backup-restore`), bidirectional `sync-from-file`, `snapshot`, and cross-entrypoint `preview` commands.
+- Explicit `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1` opt-in for strict HTTP session validation, and upgraded 7-step `workspace-memory demo` covering concurrent 3-way auto-merge and manual-edit `disk_drifted` protection.
+
+### Changed
+- **Stateless Streamable HTTP default**: `initialize` no longer requires sticky `Mcp-Session-Id` state, and `POST`/`DELETE /mcp` never strand long-lived clients on `404 Session not found` across server restarts.
+- **Core slimming**: reduced runtime dependencies to 4 lightweight packages (`filelock`, `loguru`, `starlette`, `uvicorn`), converged on the single `Starlette + uvicorn` ASGI transport, and tightened the `full` tool profile to 15 tools (`core` remains 13, `lite` remains 5).
+- **Pack performance & state trust**: shared per-request pack metadata reads (cutting warm local HTTP pack latency roughly in half), enforced `disk_drifted` guards against overwriting hand-edited `HANDOFF.md` files, required verified worktrees under default `auto` authority for project facts/pitfalls, and skipped oversized facts whole.
+- Refreshed `README.md`, `README_ZH.md` (with verified test scenarios), `docs/`, `HANDOFF.md`, `server.json`, and GitHub Actions CI (`lint` job with `ruff` + `check_imports.py`).
+
+### Fixed
+- Resolved audit findings across state trust, backup verification, search path scoring, hook deduplication, and ASGI HTTP security parity.
+
+### Removed
+- Removed legacy DSH plugin/adapter/engine layers (`plugin/`, `src/adapters/`, `src/engine/`), optional vector embeddings (`embed.py`, `store_embed.py`, `httpx`, `numpy`, `zstandard`), portable `bundle.py` export/import, `ledger.py`, `pages.py`, `changelog.py`, `archive.py`, `insight.py`, and the duplicate stdlib HTTP fallback (`transport_http/stdlib.py`). Existing Schema v8 `memory.db` files remain backward-compatible.
+
 ## [1.5.0] - 2026-12-25
 
 ### Added

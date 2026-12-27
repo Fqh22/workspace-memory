@@ -1,12 +1,11 @@
-"""存储与检索层：SQLite + FTS5(中文 bigram) + 向量余弦，RRF 融合。
+"""存储与检索层：SQLite + FTS5(中文 bigram) + 确定性路径匹配。
 
-按职责拆分：store_search / store_handoff / store_pack / store_collab / store_admin / store_embed。
+按职责拆分：store_search / store_handoff / store_pack / store_collab / store_admin。
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import queue
 import sqlite3
 import threading
 from dataclasses import dataclass, field
@@ -19,7 +18,6 @@ import projects as projects_mod
 import schema
 from store_admin import AdminMixin, _chunks, _parse_expiry_date, now_iso  # noqa: F401
 from store_collab import CollabMixin
-from store_embed import EmbedMixin
 from store_handoff import HandoffMixin
 from store_pack import PackMixin
 from store_search import SearchMixin, tokenize_zh
@@ -94,7 +92,7 @@ class Memory:
         )
 
 
-class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, EmbedMixin):
+class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin):
     _memory_from_row = staticmethod(Memory.from_row)
 
     def __init__(self, db_path: Any = DB_PATH) -> None:
@@ -107,27 +105,27 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
-        # 至少三个进程会写这个库：MCP 服务、归档守护、运维脚本。默认 busy_timeout=0
-        # 时后到的写入直接报 database is locked，不是数据问题，等一会儿就过去了。
+        # 多进程并发写时等待锁释放，避免瞬时 database is locked。
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA temp_store=MEMORY")
         self.migration = schema.ensure(self._conn, self.db_path)
         self._conn.execute("PRAGMA foreign_keys=ON")
-        # 页面层（长文档）是可选的独立子系统：**不由 store 兜底建表**，
-        # 由真正用到它的入口调用 pages.ensure(store)（P2 拆层）。
-        self._vec_cache: tuple[str, Any, list[int]] | None = None
-        # 后台向量化队列（按需启动单工作线程，避免阻塞写入）
-        self._embed_queue: queue.Queue[tuple[int, str, str] | None] = queue.Queue(maxsize=256)
-        self._embed_thread: threading.Thread | None = None
-        self._embed_lock = threading.Lock()
-        self._embed_cond = threading.Condition(self._embed_lock)
-        self._embed_pending: dict[int, int] = {}
-        self._closing = False
         self._closed = False
-        # 最近一次危险操作（删项目）留下的备份路径，给 CLI / 面板回显用
+        # 最近一次危险操作（删项目）留下的备份路径，给 CLI 回显用
         self.last_backup: str | None = None
         if self.migration.get("migrated"):
             self.sync_projects()
+
+    def close(self) -> None:
+        """Close the SQLite connection idempotently."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
 
     def _backup(self, tag: str) -> str:
         """整库快照（sqlite backup API，WAL 会合并）。失败会抛——危险操作不该硬着头皮继续。"""
@@ -145,6 +143,7 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
             src.close()
         return str(dest)
 
+    @projects_mod.once_per_pack
     def _known_projects(self) -> list[str]:
         with self._lock:
             rows = self._conn.execute("SELECT name FROM projects ORDER BY name").fetchall()
@@ -288,7 +287,6 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
                 if row:
                     # 内容相同但状态不同时，只有显式 revive 或以 supersedes_id 恢复用户决策才重新激活。
                     changed = False
-                    need_reembed = False
                     effective_status = row["status"]
                     want_reactivate = revive or (
                         bool(supersedes_id)
@@ -296,10 +294,13 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
                         and kind in SUPERSEDEABLE_KINDS
                         and row["kind"] in SUPERSEDEABLE_KINDS
                     )
+                    if want_reactivate and row["status"] == "superseded" and row["kind"] == "pitfall":
+                        previous = self._memory_from_row(self._conn.execute(
+                            "SELECT * FROM memories WHERE id=?", (row["id"],)
+                        ).fetchone())
+                        if previous.meta.get("resolution_history"):
+                            raise ValueError("Use resolution=reopen with evidence to reactivate a resolved pitfall.")
                     if want_reactivate and row["status"] != status:
-                        was_archived = row["status"] == "archived" and status == "active"
-                        if was_archived:
-                            need_reembed = True
                         if meta_dict:
                             self._conn.execute(
                                 "UPDATE memories SET status=?, superseded_by=NULL, meta_json=?, updated_at=? WHERE id=?",
@@ -321,14 +322,11 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
                         and row["kind"] in SUPERSEDEABLE_KINDS
                         and int(supersedes_id) != int(row["id"])
                     ):
-                        sup_cur = self._conn.execute(
+                        self._conn.execute(
                             f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
                             f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
                             (int(row["id"]), now_iso(), int(supersedes_id), project),
                         )
-                        if sup_cur.rowcount:
-                            self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (int(supersedes_id),))
-                            self._invalidate_vec_cache()
                         changed = True
                     if changed:
                         self._conn.commit()
@@ -339,8 +337,6 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
                 self._conn.rollback()
                 raise
         if mid_existing is not None:
-            if need_reembed:
-                self._reembed(mid_existing, title, content)
             return mid_existing, False
 
         with self._lock:
@@ -356,19 +352,16 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
                 )
                 mid = int(cur.lastrowid)
                 if supersedes_id and status == "active" and kind in SUPERSEDEABLE_KINDS and int(supersedes_id) != mid:
-                    sup_cur = self._conn.execute(
+                    self._conn.execute(
                         f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
                         f"WHERE id=? AND project=? AND status='active' AND kind IN {_SUPERSEDEABLE_SQL}",
                         (mid, now_iso(), int(supersedes_id), project),
                     )
-                    if sup_cur.rowcount:
-                        self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (int(supersedes_id),))
                 self._fts_put(mid, title, content)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
             return mid, True
 
     def _replace_paths(self, digest: str, project: str, kind: str, bindings: list[str]) -> int:
@@ -418,7 +411,6 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
             except Exception:
                 self._conn.rollback()
                 raise
-            self._invalidate_vec_cache()
             return total
 
     def restore_memory(self, memory_id: int) -> bool:
@@ -438,13 +430,7 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
             except Exception:
                 self._conn.rollback()
                 raise
-        if not ok:
-            return False
-        # 归档时 cleanup 删过向量。只把状态改回来会得到「关键词搜得到、语义搜不到」
-        # 的半残记忆 —— 比不恢复更难发现，所以这里补一次。
-        if row:
-            self.schedule_reembed(int(memory_id), row["title"], row["content"])
-        return True
+        return ok
 
     def handoff_md_path(self, project: str) -> str | None:
         """交接卡导出文件的位置（不一定存在）。"""
@@ -458,17 +444,13 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
         memory_id: int,
         title: str | None = None,
         content: str | None = None,
-        reembed: bool = True,
         meta: dict[str, Any] | None = None,
         expires_at: str | None = None,
         feedback: str | None = None,
     ) -> tuple[bool, str]:
         """就地修改一条记忆（正文/元数据/复审到期日/检索反馈）。返回 (是否成功, 说明)。
 
-        同步维护三样东西，漏一个就会出现「改完搜不到」或「改了还按旧内容召回」：
-        1. memories 行 + content_hash（唯一约束，改了要查重）
-        2. FTS 索引（rowid 对齐，先删后插）
-        3. 向量 —— 正文变化时默认由本方法异步入队重算
+        同步维护 memories 行 + content_hash 与 FTS5 索引（先删后插）。
         """
         zh = envcfg.lang() == "zh"
         if feedback is not None and feedback not in ("helpful", "stale"):
@@ -564,11 +546,6 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
             except Exception:
                 self._conn.rollback()
                 raise
-            if text_changed:
-                self._invalidate_vec_cache()
-
-        if reembed and text_changed:
-            self.schedule_reembed(int(memory_id), new_title, new_content)
 
         return True, "已更新" if zh else "Updated"
 
@@ -588,6 +565,52 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
             except Exception:  # noqa: BLE001
                 pass
 
+    def resolve_pitfall(self, project: str, memory_id: int, action: str, evidence: str) -> tuple[bool, str]:
+        """Reversible, evidence-backed resolution. Never retire on retrieval feedback alone."""
+        if not isinstance(project, str) or not project.strip() or action not in ("resolve", "reopen"):
+            return False, "Supply project and resolution (resolve or reopen)."
+        if not isinstance(evidence, str) or not 1 <= len(evidence.strip()) <= 500:
+            return False, "Provide 1–500 characters of verification evidence."
+        project = self.normalize_project(project)
+        mid = int(memory_id)
+        closing = action == "resolve"
+        target = "superseded" if closing else "active"
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM memories WHERE id=? AND project=? AND kind='pitfall'", (mid, project)
+            ).fetchone()
+            if not row:
+                return False, "No matching pitfall in this project."
+            try:
+                meta = json.loads(row["meta_json"] or "{}")
+            except ValueError:
+                return False, "Invalid memory metadata."
+            if not isinstance(meta, dict) or not isinstance(meta.get("resolution_history", []), list):
+                return False, "Invalid resolution metadata."
+            history = meta.setdefault("resolution_history", [])
+            last = history[-1] if history and isinstance(history[-1], dict) else {}
+            if row["superseded_by"] is not None:
+                return False, "This record was replaced by another memory."
+            if row["status"] == target and last.get("action") == action:
+                return True, "Already resolved." if closing else "Already reopened."
+            if (closing and row["status"] != "active") or (not closing and (
+                row["status"] != "superseded" or last.get("action") != "resolve"
+            )):
+                return False, "Only active pitfalls can be resolved and only resolved pitfalls reopened."
+            ts = now_iso()
+            history.append({"action": action, "at": ts, "evidence": evidence.strip()})
+            cur = self._conn.execute(
+                "UPDATE memories SET status=?, meta_json=?, updated_at=? WHERE id=? AND project=? "
+                "AND kind='pitfall' AND status=? AND superseded_by IS NULL AND content_hash=? AND meta_json IS ?",
+                (target, json.dumps(meta, ensure_ascii=False, sort_keys=True), ts, mid, project,
+                 row["status"], row["content_hash"], row["meta_json"]),
+            )
+            if cur.rowcount != 1:
+                return False, "Memory changed concurrently. Re-read before retrying."
+            if not closing:
+                self._fts_put(mid, row["title"], row["content"])
+        return True, "Resolved." if closing else "Reopened."
+
     def set_status(self, memory_id: int, status: str, superseded_by: int | None = None) -> None:
         mid = int(memory_id)
         with self._lock:
@@ -596,13 +619,9 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin, Embed
                     "UPDATE memories SET status=?, superseded_by=?, updated_at=? WHERE id=?",
                     (status, superseded_by, now_iso(), mid),
                 )
-                if status in ("superseded", "archived"):
-                    self._conn.execute("DELETE FROM vectors WHERE memory_id=?", (mid,))
                 if status == "archived":
                     self._conn.execute("DELETE FROM memories_fts WHERE rowid=?", (mid,))
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-        if status in ("superseded", "archived"):
-            self._invalidate_vec_cache()

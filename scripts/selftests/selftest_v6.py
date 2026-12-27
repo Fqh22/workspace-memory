@@ -154,30 +154,15 @@ def test_cleanup() -> None:
 
 
 def test_doctor_and_relay() -> None:
-    print("\n== 体检 + 接力度量 ==")
+    print("\n== 体检 ==")
     import doctor
-    import insight
     from store import Store
 
     s = Store(tmp_db())
     s.remember("p", "decision", "x", "y")
-    s.upsert_session("s1", project="p", started_at="2026-11-03T10:00:00+08:00",
-                     detail={"metrics": {"stepsToFirstWrite": 3, "toolCalls": 20,
-                                         "repeatedReads": 4, "writeCalls": 2},
-                             "packVersion": "abcdef12"})
-    s.upsert_session("s2", project="p", started_at="2026-11-02T10:00:00+08:00",
-                     detail={"metrics": {"stepsToFirstWrite": 9, "toolCalls": 30,
-                                         "repeatedReads": 12, "writeCalls": 1}})
-
-    rep = doctor.run(s, session_probe=1)
+    rep = doctor.run(s)
     check("体检有结果", len(rep["checks"]) >= 6)
     check("体检无硬错误", rep["errors"] == 0, json.dumps(rep["checks"], ensure_ascii=False)[:200])
-
-    relay = insight.relay_report(s)
-    check("接力度量读到 2 个会话", relay["sessions"] == 2, str(relay["sessions"]))
-    check("读过 pack 的样本被单列", relay["withPack"]["sessions"] == 1)
-    check("首写步数均值可算", relay["overall"]["avgStepsToFirstWrite"] == 6.0,
-          str(relay["overall"]))
 
 
 def main() -> int:

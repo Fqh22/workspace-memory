@@ -1,14 +1,13 @@
-"""CLI handlers for sync-from-file, snapshot, backup-restore, decisions, and reopen."""
+"""CLI handlers for sync-from-file, snapshot, and backup-restore."""
 from __future__ import annotations
 
 import os
 import sqlite3
-import sys
 from typing import Any, Callable
 
 import projects as projects_mod
 
-OPS_COMMANDS = frozenset({"sync-from-file", "snapshot", "backup-restore", "decisions", "reopen"})
+OPS_COMMANDS = frozenset({"sync-from-file", "snapshot", "backup-restore"})
 
 
 def _resolve_readonly_project(project_arg: str, worktree_arg: str) -> tuple[str | None, str | None]:
@@ -100,45 +99,6 @@ def dispatch(args: Any, s: Any, emit: Callable[[dict[str, Any]], None]) -> int |
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             emit({"ok": False, "error": str(exc)})
             return 1
-        emit(res)
-        return 0
-
-    if args.cmd == "decisions":
-        import ledger
-
-        proj_opt = (args.project or "").strip() or None
-        res = ledger.decision_ledger(
-            s,
-            proj_opt,
-            include_superseded=not bool(args.active_only),
-            only_revisit=bool(args.only_revisit),
-            limit=args.limit,
-        )
-        if args.plain:
-            sys.stdout.write(res["text"] + "\n")
-            return 0
-        emit(res)
-        return 0
-
-    if args.cmd == "reopen":
-        import ledger
-
-        project, err = _resolve_readonly_project(args.project, args.worktree)
-        if err:
-            if args.plain:
-                print(f"workspace-memory: {err}", file=sys.stderr)
-            else:
-                emit({"ok": False, "error": err})
-            return 1
-        res = ledger.reopen_brief(
-            s,
-            project,
-            worktree=(args.worktree or "").strip() or None,
-            budget_tokens=args.budget,
-        )
-        if args.plain:
-            sys.stdout.write(res["text"] + "\n")
-            return 0
         emit(res)
         return 0
 

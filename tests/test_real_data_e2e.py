@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pytest
 import uvicorn
 
@@ -28,10 +27,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-import bundle  # noqa: E402
 import cleanup  # noqa: E402
 import doctor  # noqa: E402
-import embed as embed_mod  # noqa: E402
 import mcp_schemas  # noqa: E402
 import mcp_tools  # noqa: E402
 import paths as paths_mod  # noqa: E402
@@ -131,7 +128,6 @@ def _mirror_real_workspace(tmp_path: Path, monkeypatch, *, lang: str = "zh") -> 
     monkeypatch.setenv("WORKSPACE_MEMORY_SAVE_LAST_PACK", "0")
     importlib.reload(paths_mod)
     importlib.reload(projects_mod)
-    importlib.reload(embed_mod)
     return data_dir, ws_dir, ho_dir
 
 
@@ -243,7 +239,7 @@ def test_real_dirty_v7_backup_migrates_cleanly_to_v8(tmp_path: Path, monkeypatch
         s.close()
 
 
-def test_real_prod_db_full_workspace_clone_and_vectors(tmp_path: Path, monkeypatch):
+def test_real_prod_db_full_workspace_clone(tmp_path: Path, monkeypatch):
     if not LIVE_DB.is_file():
         pytest.skip("local data/memory.db not present")
     data_dir, _ws_dir, _ho_dir = _mirror_real_workspace(tmp_path, monkeypatch, lang="zh")
@@ -256,101 +252,10 @@ def test_real_prod_db_full_workspace_clone_and_vectors(tmp_path: Path, monkeypat
         assert rep["errors"] == 0, doctor.format_report(rep)
         orphan_chk = next(c for c in rep["checks"] if "孤儿项目" in c["name"] or "Orphan" in c["name"])
         assert orphan_chk["level"] == "ok", orphan_chk
-
-        # Exercise numpy cosine search against all real 1024-dim vectors in memory.db
-        vec_cnt = s._conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
-        assert vec_cnt > 300, f"expected real production vectors, got {vec_cnt}"
-        orig_model = embed_mod.MODEL_NAME
-        orig_backend = embed_mod.BACKEND
-        orig_embed = embed_mod.embed
-        try:
-            embed_mod.MODEL_NAME = "openai/embedding-3@1024"
-            embed_mod.BACKEND = "openai"
-            rng = np.random.default_rng(42)
-            det_vec = rng.normal(size=1024).astype(np.float32)
-            det_vec /= np.linalg.norm(det_vec)
-            embed_mod.embed = lambda _texts: [det_vec.tolist()]
-            hits = s.recall("handoff checkpoint", limit=8, record_usage=False)
-            assert len(hits) > 0
-        finally:
-            embed_mod.MODEL_NAME = orig_model
-            embed_mod.BACKEND = orig_backend
-            embed_mod.embed = orig_embed
-
-        # Real BigModel live embedding smoke test (read-only, 1 tiny query when key configured)
-        zhipu_key = _get_zhipu_key()
-        if zhipu_key:
-            monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "openai")
-            monkeypatch.setenv("DSH_RAG_EMBED", "openai")
-            monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_BASE_URL", "https://open.bigmodel.cn/api/paas/v4")
-            monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_MODEL", "embedding-3")
-            monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_DIM", "1024")
-            monkeypatch.setenv("WORKSPACE_MEMORY_EMBED_API_KEY", zhipu_key)
-            importlib.reload(embed_mod)
-            try:
-                live_vecs = embed_mod.embed(["handoff checkpoint 记忆"])
-                assert live_vecs and len(live_vecs[0]) == 1024, f"live embed failed: {embed_mod.error()}"
-                live_hits = s.recall("handoff checkpoint 记忆", project="dsh-rag", limit=5, record_usage=False)
-                assert len(live_hits) >= 1
-            finally:
-                monkeypatch.setenv("WORKSPACE_MEMORY_EMBED", "off")
-                monkeypatch.setenv("DSH_RAG_EMBED", "off")
-                importlib.reload(embed_mod)
+        hits = s.recall("handoff checkpoint", limit=8, record_usage=False)
+        assert len(hits) > 0
     finally:
         s.close()
-
-
-def test_real_prod_db_all_projects_bundle_export_redact_and_reimport(tmp_path: Path, monkeypatch):
-    if not LIVE_DB.is_file():
-        pytest.skip("local data/memory.db not present")
-    data_dir, _ws_dir, _ho_dir = _mirror_real_workspace(tmp_path, monkeypatch, lang="zh")
-    copy_db = data_dir / "memory.db"
-    _backup_ro(LIVE_DB, copy_db)
-
-    src_store = Store(copy_db)
-    fresh_store = Store(tmp_path / "reimport" / "fresh.db")
-    try:
-        projs = sorted(src_store.projects(), key=lambda r: int(r["total"]), reverse=True)
-        assert len(projs) >= 10
-        home_win = str(Path.home()).lower()
-        home_esc = str(Path.home()).replace("\\", "\\\\").lower()
-        home_posix = str(Path.home()).replace("\\", "/").lower()
-
-        exported_paths: list[tuple[str, Path, int]] = []
-        out_dir = tmp_path / "bundles"
-        for p in projs:
-            name = p["project"]
-            safe = re.sub(r"[^A-Za-z0-9_.\-]", "_", name)
-            bp = out_dir / f"{safe}.json"
-            res = bundle.export_project(src_store, name, bp, redact=True)
-            assert res["ok"] is True
-            raw = bp.read_text(encoding="utf-8")
-            parsed = json.loads(raw)
-            assert parsed["format"] == bundle.BUNDLE_FORMAT
-            raw_l = raw.lower()
-            assert home_win not in raw_l, f"raw home leaked in {name}"
-            assert home_esc not in raw_l, f"escaped home leaked in {name}"
-            assert home_posix not in raw_l, f"posix home leaked in {name}"
-            for pat in _SECRET_RES:
-                assert not pat.search(raw), f"secret-like pattern {pat.pattern} leaked in {name}"
-            exported_paths.append((name, bp, res["memories"]))
-
-        # Re-import top 3 largest real projects into a fresh Store twice (dry-run -> import -> idempotent re-import)
-        for name, bp, mem_count in exported_paths[:3]:
-            dry = bundle.import_project(fresh_store, bp, dry_run=True)
-            assert dry["dryRun"] is True and dry["memoriesTotal"] == mem_count
-            imp1 = bundle.import_project(fresh_store, bp, write_handoff=False)
-            assert imp1["created"] <= mem_count
-            imp2 = bundle.import_project(fresh_store, bp, write_handoff=False)
-            assert imp2["created"] == 0, f"re-import of {name} was not idempotent: {imp2}"
-            assert imp2["checkpointImported"] is False
-            assert imp2["snapshotsImported"] == 0
-
-        assert [tuple(r) for r in fresh_store._conn.execute("PRAGMA quick_check").fetchall()] == [("ok",)]
-        assert doctor.run(fresh_store, session_probe=0)["errors"] == 0
-    finally:
-        src_store.close()
-        fresh_store.close()
 
 
 def test_real_prod_db_live_uvicorn_http_and_cleanup_purge(tmp_path: Path, monkeypatch):
@@ -398,7 +303,7 @@ def test_real_prod_db_live_uvicorn_http_and_cleanup_purge(tmp_path: Path, monkey
 
     try:
         st, sid, _ = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1.0"}})
-        assert st == 200 and sid
+        assert st == 200 and sid is None
 
         st, _, tools_resp = rpc("tools/list", sid=sid, req_id=2)
         assert st == 200
@@ -458,7 +363,7 @@ def test_real_prod_db_live_uvicorn_http_and_cleanup_purge(tmp_path: Path, monkey
             assert st == 200 and not rr["result"]["isError"], (tool_name, rr)
 
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("DELETE", "/mcp", headers={"Host": f"127.0.0.1:{port}", "Mcp-Session-Id": sid})
+        conn.request("DELETE", "/mcp", headers={"Host": f"127.0.0.1:{port}", "Mcp-Session-Id": "stale-sid"})
         r_del = conn.getresponse()
         r_del.read()
         conn.close()

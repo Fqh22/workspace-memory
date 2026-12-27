@@ -17,13 +17,11 @@ import backup_ops  # noqa: E402
 import card as card_mod  # noqa: E402
 import cleanup as cleanup_mod  # noqa: E402
 import envcfg  # noqa: E402
-import ledger as ledger_mod  # noqa: E402
 import paths as paths_mod  # noqa: E402
 import projects as projects_mod  # noqa: E402
 import store_search  # noqa: E402
 import transport_http  # noqa: E402
 import wm_hooks  # noqa: E402
-from engine.contracts import MemoryRecord  # noqa: E402
 from store import Store  # noqa: E402
 
 
@@ -234,60 +232,28 @@ def test_path_score_no_reverse_prefix_and_rerank_denoising(tmp_path: Path, monke
         store.close()
 
 
-def test_cleanup_changelog_expired_and_test_noise():
-    class FakeRepo:
-        def __init__(self, rows):
-            self.rows = list(rows)
-
-        def scan(self, *, kinds=None, status="active", namespace=None):
-            return [
-                r for r in self.rows
-                if (status is None or r.status == status)
-                and (namespace is None or r.namespace == namespace)
-                and (not kinds or r.kind in kinds)
-            ]
-
-    rows = [
-        MemoryRecord(1, "p", "changelog", "old unused log", "x", "active", _days_ago(70), _days_ago(70), use_count=0),
-        MemoryRecord(2, "p", "changelog", "recent log", "x", "active", _days_ago(20), _days_ago(20), use_count=0),
-        MemoryRecord(3, "p", "decision", "old expired", "x", "active", _days_ago(100), _days_ago(100), use_count=1, meta={"expires_at": "2025-01-01"}),
-        MemoryRecord(4, "p", "fact", "【自检】连通性", "x", "active", _days_ago(10), _days_ago(10), use_count=0),
-    ]
-    default_plan = cleanup_mod.plan(repo=FakeRepo(rows))
-    assert [c["id"] for c in default_plan["candidates"]] == [1]
-    assert default_plan["expiredReview"]["count"] == 1
-    assert default_plan["testNoise"]["count"] == 1
-
-    full_plan = cleanup_mod.plan(repo=FakeRepo(rows), include_expired=True, include_test_noise=True)
-    reasons = {c["id"]: c["reason"] for c in full_plan["candidates"]}
-    assert reasons == {1: "changelog-old", 3: "expired-review", 4: "test-noise"}
-
-
-def test_ledger_reopen_sessionstart_sent_and_transport_split(tmp_path: Path, monkeypatch):
-    store, ws_dir, _ = _setup_iso(tmp_path, monkeypatch)
+def test_cleanup_changelog_expired_and_test_noise(tmp_path: Path, monkeypatch):
+    store, _ws_dir, _ = _setup_iso(tmp_path, monkeypatch)
     try:
-        pdir = ws_dir / "fw"
-        pdir.mkdir()
-        store.sync_projects()
-        old_id, _ = store.remember("fw", "decision", "Use sync I/O", "Initial choice")
-        new_id, _ = store.remember(
-            "fw", "decision", "Use async I/O", "Switched for concurrency",
-            supersedes_id=old_id, meta={"revisit_when": "if latency regresses"},
-        )
-        store.remember("fw", "pitfall", "Old limit", "Check later", meta={"expires_at": "2025-01-01"})
-        store.checkpoint_put("fw", {"goal": "Paused project", "open_questions": ["Need WebGPU?"]}, publication={})
+        m1, _ = store.remember("p", "changelog", "old unused log", "x", ts=_days_ago(70))
+        store.remember("p", "changelog", "recent log", "x", ts=_days_ago(20))
+        m3, _ = store.remember("p", "decision", "old expired", "x", ts=_days_ago(100), meta={"expires_at": "2025-01-01"})
+        m4, _ = store.remember("p", "fact", "【自检】连通性", "x", ts=_days_ago(10))
+        default_plan = cleanup_mod.plan(store)
+        assert [c["id"] for c in default_plan["candidates"]] == [m1]
+        assert default_plan["expiredReview"]["count"] == 1
+        assert default_plan["testNoise"]["count"] == 1
 
-        led = ledger_mod.decision_ledger(store, "fw")
-        top = next(it for it in led["items"] if it["id"] == new_id)
-        assert [r["id"] for r in top["replaces"]] == [old_id]
-        assert top["revisitWhen"] == "if latency regresses"
-        assert led["expiredCount"] == 1
+        full_plan = cleanup_mod.plan(store, include_expired=True, include_test_noise=True)
+        reasons = {c["id"]: c["reason"] for c in full_plan["candidates"]}
+        assert reasons == {m1: "changelog-old", m3: "expired-review", m4: "test-noise"}
+    finally:
+        store.close()
 
-        brief = ledger_mod.reopen_brief(store, "fw")
-        assert brief["ok"] is True
-        assert "Need WebGPU?" in brief["text"]
-        assert "if latency regresses" in brief["text"]
 
+def test_sessionstart_sent_and_transport_split(tmp_path: Path, monkeypatch):
+    store, _ws_dir, _ = _setup_iso(tmp_path, monkeypatch)
+    try:
         # SessionStart context_sent=1 is persisted and formatted cleanly.
         hooks_db = tmp_path / "hooks.sqlite3"
         monkeypatch.setattr(wm_hooks, "_state", lambda db_path=None: hooks_db)
@@ -296,11 +262,11 @@ def test_ledger_reopen_sessionstart_sent_and_transport_split(tmp_path: Path, mon
         assert rows and rows[0]["sent"] == 1
         assert "1 context returned" in wm_hooks.summary(rows[0])
 
-        # transport_http subpackage preserves expected exports.
+        # transport_http subpackage exposes single ASGI implementation.
         for sym in (
             "evaluate_request", "header_hostname", "bind_is_loopback", "parse_http_addr",
-            "configured_token", "LocalThreadingHTTPServer", "build_asgi_app", "serve_uvicorn",
-            "serve_http", "_read_chunked", "_wants_sse_only", "_is_quiet_probe",
+            "configured_token", "build_asgi_app", "serve_uvicorn",
+            "serve_http", "_wants_sse_only", "_is_quiet_probe",
         ):
             assert hasattr(transport_http, sym), f"missing transport_http.{sym}"
         assert Path(transport_http.__file__).name == "__init__.py"
