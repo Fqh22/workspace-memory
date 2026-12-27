@@ -26,6 +26,25 @@ def _resolve_readonly_project(project_arg: str, worktree_arg: str) -> tuple[str 
     return project, None
 
 
+def dispatch_backup_restore(args: Any, db_path: Any, emit: Callable[[dict[str, Any]], None]) -> int:
+    """Run backup-restore without opening or migrating a potentially corrupt live Store."""
+    import backup_ops
+
+    apply_now = bool(args.apply) and not (bool(args.verify_only) or bool(args.dry_run))
+    try:
+        res = backup_ops.restore_workspace_backup(
+            db_path,
+            args.snapshot,
+            verify_only=bool(args.verify_only),
+            dry_run=not apply_now,
+        )
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        emit({"ok": False, "error": str(exc)})
+        return 1
+    emit(res)
+    return 0
+
+
 def dispatch(args: Any, s: Any, emit: Callable[[dict[str, Any]], None]) -> int | None:
     """Handle extended maintenance/continuity CLI commands; return exit code or None."""
     if args.cmd not in OPS_COMMANDS:

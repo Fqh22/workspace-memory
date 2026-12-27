@@ -17,8 +17,28 @@ import envcfg
 import freshness
 import projects
 import wm_antigravity as ag
+import wm_hook_state as _hs
 from mcp_tools import tracked_files_from_cp
 from store import DB_PATH, Store
+
+summary = _hs.summary
+record_publication = _hs.record_publication
+_open_state_rw = _hs.open_state_rw
+_ensure_publication_table = _hs.ensure_publication_table
+_count = _hs.count_event
+
+
+def _state(db_path=DB_PATH):
+    return _hs.state_path_for(db_path)
+
+
+def publication_stats(project):
+    return _hs.publication_stats(_state(), project)
+
+
+def activity(project):
+    return _hs.read_activity(_state(), project)
+
 
 EVENTS = ("SessionStart", "PreToolUse")
 PATCH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
@@ -30,80 +50,6 @@ WORKSPACE_NAMES = ("工作区", "workspace")
 
 def _key(*items):
     return hashlib.sha256(repr(items).encode()).hexdigest()
-
-
-def _state(db_path=DB_PATH):
-    return db_path.with_name(db_path.name + ".hooks.sqlite3")
-
-
-def _open_state_rw(path: Path, timeout: float = 1.0) -> sqlite3.Connection:
-    db = sqlite3.connect(path, timeout=timeout)
-    try:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA busy_timeout=1000")
-        db.execute("PRAGMA temp_store=MEMORY")
-    except sqlite3.Error:
-        pass
-    return db
-
-
-def _ensure_publication_table(db: sqlite3.Connection) -> None:
-    db.execute("""CREATE TABLE IF NOT EXISTS publication_days (
-        project TEXT, day INTEGER, synced INTEGER, merged INTEGER, conflicts INTEGER,
-        manual INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, PRIMARY KEY(project,day))""")
-    cols = {r[1] for r in db.execute("PRAGMA table_info(publication_days)").fetchall()}
-    for col in ("manual", "failed"):
-        if col not in cols:
-            db.execute(f"ALTER TABLE publication_days ADD COLUMN {col} INTEGER DEFAULT 0")
-
-
-def record_publication(db_path, project, status, merged):
-    """Count confirmed MCP outcomes (incl. manual/failed). Keep no revisions, actors or card content."""
-    if not project or status not in ("synced", "conflict", "manual", "failed"):
-        return
-    day = int(time.time()) // 86400
-    with closing(_open_state_rw(_state(db_path), timeout=0.5)) as db, db:
-        _ensure_publication_table(db)
-        db.execute(
-            """INSERT INTO publication_days (project, day, synced, merged, conflicts, manual, failed)
-            VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(project,day) DO UPDATE SET
-            synced=synced+excluded.synced, merged=merged+excluded.merged,
-            conflicts=conflicts+excluded.conflicts, manual=manual+excluded.manual,
-            failed=failed+excluded.failed""",
-            (
-                project, day, int(status == "synced"), int(status == "synced" and merged),
-                int(status == "conflict"), int(status == "manual"), int(status == "failed"),
-            ),
-        )
-        db.execute("DELETE FROM publication_days WHERE day < ?", (day - 6,))
-
-
-def publication_stats(project):
-    totals = {"synced": 0, "merged": 0, "conflicts": 0, "manual": 0, "failed": 0}
-    if _state().is_file():
-        day = int(time.time()) // 86400
-        try:
-            with closing(sqlite3.connect(_state().resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
-                cols = {r[1] for r in db.execute("PRAGMA table_info(publication_days)").fetchall()}
-                if "manual" in cols and "failed" in cols:
-                    row = db.execute(
-                        "SELECT SUM(synced), SUM(merged), SUM(conflicts), SUM(manual), SUM(failed) "
-                        "FROM publication_days WHERE project=? AND day BETWEEN ? AND ?",
-                        (project, day - 6, day),
-                    ).fetchone()
-                    totals = {key: value or 0 for key, value in zip(totals, row)}
-                else:
-                    row = db.execute(
-                        "SELECT SUM(synced), SUM(merged), SUM(conflicts) FROM publication_days "
-                        "WHERE project=? AND day BETWEEN ? AND ?",
-                        (project, day - 6, day),
-                    ).fetchone()
-                    for key, value in zip(("synced", "merged", "conflicts"), row):
-                        totals[key] = value or 0
-        except sqlite3.Error:
-            pass  # An older hooks database may have no publication table yet.
-    return totals
 
 
 def _fingerprint(m):
@@ -157,46 +103,6 @@ def _record(project, client, name, session, hits, reset=False, defer_seen=False,
         sent_n = int(context_sent) if name == "SessionStart" else (0 if defer_seen else len(unique))
         _count(db, project, client, name, sent_n, len(hits) - len(unique))
         return unique
-
-
-def summary(row):
-    last = datetime.fromtimestamp(row["last_seen"]).astimezone().isoformat(timespec="seconds")
-    detail = f"{row['event']}: {row['calls']} calls, last {last}"
-    if row["event"] == "SessionStart" and row["sent"]:
-        detail += f", {row['sent']} context returned"
-    elif row["event"] == "PreToolUse":
-        if row["client"] != "antigravity":
-            detail += f", {row['sent']} reminders returned"
-        detail += f", {row['skipped']} duplicates suppressed"
-    elif row["event"] == "Queued":
-        detail += f", {row['sent']} queued, {row['skipped']} over capacity"
-    elif row["event"] == "PreInvocation":
-        detail += f", {row['sent']} reminders returned, {row['skipped']} no longer active"
-    elif row["event"] == "Stop":
-        detail += f", {row['sent']} drafts created"
-    return detail
-
-
-def activity(project):
-    if not _state().is_file():
-        return []
-    try:
-        return _read_activity(project)
-    except sqlite3.Error:
-        return []
-
-
-def _read_activity(project):
-    with closing(sqlite3.connect(_state().resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        return [
-            dict(row)
-            for row in db.execute(
-                "SELECT client,event,last_seen,calls,sent,skipped FROM activity "
-                "WHERE project=? ORDER BY client,event",
-                (project,),
-            )
-        ]
 
 
 def _workspace_rel(root: Path, rel_path: str) -> str:
@@ -505,11 +411,16 @@ def _stale_note(root, item, path):
 
 
 def _stop_draft(store, project, root, client, session):
-    """Generate an idempotent local candidate draft when worktree diverged from published HANDOFF.md."""
-    if store.normalize_project(project) != project:
+    """Generate an idempotent candidate draft ONLY for managed checkpoint boards with an active checkpoint."""
+    norm = store.normalize_project(project)
+    if norm.lower() != project.lower():
         return False
-    _, rev = store.published_handoff(project)
-    if not rev or rev == "missing":
+    project = norm
+    text, rev = store.published_handoff(project)
+    if not rev or rev == "missing" or not projects.is_managed_checkpoint_handoff(text):
+        return False
+    cp = store.get_checkpoint(project)
+    if cp is None:
         return False
     snap = store.get_snapshot(project, rev)
     if not snap:
@@ -520,8 +431,7 @@ def _stop_draft(store, project, root, client, session):
         return False
     cur = freshness.capture_snapshot(root, actor=f"{client}-stop", tracked_files=tracked)
     fp = _key(rev, cur.get("head_commit"), cur.get("dirty_digest"))
-    cp = store.get_checkpoint(project)
-    base_meta = dict(cp.meta) if cp and isinstance(cp.meta, dict) else {}
+    base_meta = dict(cp.meta) if isinstance(cp.meta, dict) else {}
     notes = list(base_meta.get("next") or [])
     changes = [str(p)[:100] for p in fresh.get("changed_files", [])[:5]]
     if fresh.get("commits_behind"):
@@ -580,6 +490,14 @@ def hook_output(event, client="claude"):
         route = "stdio" if cx in ("missing", "stdio") else cx
     else:
         route = "stdio"
+    # Normalize project casing early on stdio so PreToolUse/PreInvocation/Stop share one hash key on Windows.
+    if route == "stdio":
+        _norm_s = Store()
+        with closing(_norm_s._conn):
+            _np = _norm_s.normalize_project(project)
+            if _np.lower() != project.lower():
+                return {}
+            project = _np
     if is_ag_pre_inv:
         skey = _store_key(route)
         try:

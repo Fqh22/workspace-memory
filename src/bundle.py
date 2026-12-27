@@ -1,6 +1,7 @@
 """Portable project export/import bundle (JSON) with optional redaction."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -171,10 +172,21 @@ def export_project(
         "snapshots": snapshots,
     }
     if redact:
+        orig_md = handoff_obj["markdown"] if handoff_obj else None
+        orig_rev = handoff_obj["revision"] if handoff_obj else None
         payload["memories"] = _redact_obj(payload["memories"])
         payload["checkpoint"] = _redact_obj(payload["checkpoint"])
         payload["handoff"] = _redact_obj(payload["handoff"])
         payload["snapshots"] = _redact_obj(payload["snapshots"])
+        if orig_md is not None and payload["handoff"] is not None:
+            new_md = str(payload["handoff"]["markdown"])
+            if new_md != orig_md:
+                new_rev = hashlib.sha256(new_md.encode("utf-8")).hexdigest()
+                payload["handoff"]["revision"] = new_rev
+                if orig_rev:
+                    for snap in payload["snapshots"]:
+                        if isinstance(snap, dict) and snap.get("revision") == orig_rev:
+                            snap["revision"] = new_rev
 
     out_path = Path(output_path)
     _atomic_write_json(out_path, payload)
@@ -204,8 +216,28 @@ def _handoff_matches_checkpoint(project: str, handoff_md: str, cp_meta: dict[str
         return False
     disk_base, disk_card = parts
     exp_base = str(cp_meta.get("baseline") or "").strip()
-    exp_card = card_mod.render_card(project, cp_meta).strip()
-    return disk_base.strip() == exp_base and disk_card.strip() == exp_card
+    if disk_base.strip() != exp_base:
+        return False
+    cur_lang = envcfg.lang()
+    for candidate_lang in ("zh", "en"):
+        old_ws = os.environ.get("WORKSPACE_MEMORY_LANG")
+        old_dsh = os.environ.get("DSH_RAG_LANG")
+        try:
+            os.environ["WORKSPACE_MEMORY_LANG"] = candidate_lang
+            os.environ["DSH_RAG_LANG"] = candidate_lang
+            if disk_card.strip() == card_mod.render_card(project, cp_meta).strip():
+                return True
+        finally:
+            if old_ws is None:
+                os.environ.pop("WORKSPACE_MEMORY_LANG", None)
+            else:
+                os.environ["WORKSPACE_MEMORY_LANG"] = old_ws
+            if old_dsh is None:
+                os.environ.pop("DSH_RAG_LANG", None)
+            else:
+                os.environ["DSH_RAG_LANG"] = old_dsh
+    _ = cur_lang
+    return False
 
 
 def _set_checkpoint_published_revision(store: Any, project: str, revision: str | None) -> None:
@@ -292,86 +324,79 @@ def import_project(
             "snapshots": len(raw_snaps),
         }
 
-    cur_cp = store.get_checkpoint(project)
-    cur_meta = cur_cp.meta if (cur_cp and isinstance(cur_cp.meta, dict)) else None
-    cp_differs = cp_meta is not None and (cur_meta is None or not _checkpoint_semantic_equal(cur_meta, cp_meta))
-    existing_md, existing_rev = projects_mod.read_handoff_md(projects_mod.handoff_path(project))
+    ho_path = projects_mod.handoff_path(project)
+    with projects_mod.handoff_lock(ho_path):
+        cur_cp = store.get_checkpoint(project)
+        cur_meta = cur_cp.meta if (cur_cp and isinstance(cur_cp.meta, dict)) else None
+        cp_differs = cp_meta is not None and (cur_meta is None or not _checkpoint_semantic_equal(cur_meta, cp_meta))
+        existing_md, existing_rev = projects_mod.read_handoff_md(ho_path)
 
-    skip_handoff_write = False
-    handoff_status: str | None = None
-    if write_handoff and existing_md is not None:
-        if handoff_md is not None:
-            same_file = existing_md == handoff_md
-        elif cp_meta is not None:
-            same_file = cur_meta is not None and not cp_differs
-        else:
-            same_file = False
-        if not same_file and not force and (expected_revision is None or expected_revision != existing_rev):
-            existing_is_manual = (
-                existing_md.split("\n", 1)[0].strip() not in projects_mod.HANDOFF_MARKERS
-            )
-            if existing_is_manual:
-                skip_handoff_write = True
-                handoff_status = "manual"
+        skip_handoff_write = False
+        handoff_status: str | None = None
+        if write_handoff and existing_md is not None:
+            if handoff_md is not None:
+                same_file = existing_md == handoff_md
+            elif cp_meta is not None:
+                same_file = cur_meta is not None and not cp_differs
             else:
+                same_file = False
+            if not same_file and not force and (expected_revision is None or expected_revision != existing_rev):
+                existing_is_manual = (
+                    existing_md.split("\n", 1)[0].strip() not in projects_mod.HANDOFF_MARKERS
+                )
+                if existing_is_manual:
+                    skip_handoff_write = True
+                    handoff_status = "manual"
+                else:
+                    zh = envcfg.lang() == "zh"
+                    raise projects_mod.HandoffConflict(
+                        f"目标项目「{project}」已存在不同的托管 HANDOFF.md（当前版本 {existing_rev}）。"
+                        "为防止覆盖较新状态，请传 --force 或匹配的 expected_revision。"
+                        if zh else
+                        f"Target project '{project}' already has a different managed HANDOFF.md (current revision {existing_rev}). "
+                        "Pass --force or a matching expected_revision to overwrite."
+                    )
+        elif (not write_handoff) and cur_cp is not None and cp_differs and not force:
+            if expected_revision is None or expected_revision != existing_rev:
                 zh = envcfg.lang() == "zh"
                 raise projects_mod.HandoffConflict(
-                    f"目标项目「{project}」已存在不同的托管 HANDOFF.md（当前版本 {existing_rev}）。"
-                    "为防止覆盖较新状态，请传 --force 或匹配的 expected_revision。"
+                    f"目标项目「{project}」已存在不同的活跃 checkpoint（当前看板版本 {existing_rev}）。"
+                    "为防止无意覆盖较新状态，请传 --force 或匹配的 expected_revision。"
                     if zh else
-                    f"Target project '{project}' already has a different managed HANDOFF.md (current revision {existing_rev}). "
+                    f"Target project '{project}' already has a different active checkpoint (current revision {existing_rev}). "
                     "Pass --force or a matching expected_revision to overwrite."
                 )
 
-    created = 0
-    skipped = 0
-    for item in raw_memories:
-        if not isinstance(item, dict):
-            continue
-        kind = str(item.get("kind") or "fact").strip() or "fact"
-        title = str(item.get("title") or "")
-        content = str(item.get("content") or "")
-        status = str(item.get("status") or "active")
-        if status not in ("active", "superseded"):
-            status = "active"
-        meta = item.get("meta") if isinstance(item.get("meta"), dict) else None
-        source = str(item.get("source") or "bundle-import")
-        ts = item.get("created_at") if isinstance(item.get("created_at"), str) else None
-        sess_id = item.get("session_id") if isinstance(item.get("session_id"), str) else None
-        mid, is_new = store.remember(
-            project, kind, title, content,
-            session_id=sess_id, status=status, ts=ts, meta=meta, source=source,
-        )
-        if is_new:
-            created += 1
-            if status == "active":
-                store.schedule_reembed(mid, title, content)
-        else:
-            skipped += 1
-
-    checkpoint_imported = False
-    handoff_written = False
-    if skip_handoff_write:
-        if cp_meta is not None and cp_differs:
-            store.checkpoint_put(
-                project,
-                cp_meta,
-                source="bundle-import",
-                render_handoff=False,
-                reembed=True,
-                reset_fields=True,
+        created = 0
+        skipped = 0
+        for item in raw_memories:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "fact").strip() or "fact"
+            title = str(item.get("title") or "")
+            content = str(item.get("content") or "")
+            status = str(item.get("status") or "active")
+            if status not in ("active", "superseded"):
+                status = "active"
+            meta = item.get("meta") if isinstance(item.get("meta"), dict) else None
+            source = str(item.get("source") or "bundle-import")
+            ts = item.get("created_at") if isinstance(item.get("created_at"), str) else None
+            sess_id = item.get("session_id") if isinstance(item.get("session_id"), str) else None
+            mid, is_new = store.remember(
+                project, kind, title, content,
+                session_id=sess_id, status=status, ts=ts, meta=meta, source=source,
             )
-            checkpoint_imported = True
-            _set_checkpoint_published_revision(store, project, None)
-    elif write_handoff and handoff_md is not None:
-        written_rev = existing_rev
-        if existing_md != handoff_md or cp_differs:
-            st, _detail, new_rev = projects_mod.write_raw_handoff_md(project, handoff_md)
-            handoff_written = st == "synced"
-            if handoff_written:
-                written_rev = new_rev
-        if cp_meta is not None:
-            if cp_differs:
+            if is_new:
+                created += 1
+                if status == "active":
+                    store.schedule_reembed(mid, title, content)
+            else:
+                skipped += 1
+
+        checkpoint_imported = False
+        handoff_written = False
+        if skip_handoff_write:
+            if cp_meta is not None and cp_differs:
                 store.checkpoint_put(
                     project,
                     cp_meta,
@@ -381,59 +406,82 @@ def import_project(
                     reset_fields=True,
                 )
                 checkpoint_imported = True
-            if _handoff_matches_checkpoint(project, handoff_md, cp_meta):
-                _set_checkpoint_published_revision(store, project, written_rev)
-            else:
                 _set_checkpoint_published_revision(store, project, None)
-    elif cp_meta is not None:
-        need_handoff = bool(write_handoff and existing_md is None)
-        if cp_differs or need_handoff:
-            pub: dict[str, str] = {}
-            store.checkpoint_put(
-                project,
-                cp_meta,
-                source="bundle-import",
-                render_handoff=bool(write_handoff),
-                reembed=cp_differs,
-                publication=pub,
-                reset_fields=True,
-                expected_revision=(existing_rev if write_handoff else None),
-                realign=bool(force),
-            )
-            checkpoint_imported = cp_differs
-            handoff_written = bool(write_handoff and pub.get("status") == "synced")
-
-    snapshots_imported = 0
-    if raw_snaps:
-        with store._lock:
-            try:
-                for sr in raw_snaps:
-                    if not isinstance(sr, dict) or not sr.get("revision"):
-                        continue
-                    detail_json = json.dumps(sr.get("detail") or {}, ensure_ascii=False)
-                    cur = store._conn.execute(
-                        """INSERT OR IGNORE INTO handoff_snapshots
-                             (project, revision, kind, worktree, branch, head_commit,
-                              dirty_digest, detail_json, actor, captured_at)
-                           VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                        (
-                            project,
-                            str(sr["revision"]),
-                            str(sr.get("kind") or "git"),
-                            sr.get("worktree"),
-                            sr.get("branch"),
-                            sr.get("head_commit"),
-                            sr.get("dirty_digest"),
-                            detail_json,
-                            str(sr.get("actor") or ""),
-                            str(sr.get("captured_at") or schema.now_iso()),
-                        ),
+        elif write_handoff and handoff_md is not None:
+            same_disk = existing_md == handoff_md
+            written_rev = existing_rev if same_disk else None
+            if (not same_disk) or cp_differs:
+                st, _detail, new_rev = projects_mod.write_raw_handoff_md(project, handoff_md)
+                handoff_written = st == "synced"
+                if handoff_written:
+                    written_rev = new_rev
+            if cp_meta is not None:
+                if cp_differs:
+                    store.checkpoint_put(
+                        project,
+                        cp_meta,
+                        source="bundle-import",
+                        render_handoff=False,
+                        reembed=True,
+                        reset_fields=True,
                     )
-                    snapshots_imported += int(cur.rowcount or 0)
-                store._conn.commit()
-            except Exception:
-                store._conn.rollback()
-                raise
+                    checkpoint_imported = True
+                if written_rev and _handoff_matches_checkpoint(project, handoff_md, cp_meta):
+                    _set_checkpoint_published_revision(store, project, written_rev)
+                else:
+                    _set_checkpoint_published_revision(store, project, None)
+            elif (handoff_written or same_disk) and cur_cp is not None:
+                # Restoring a manual/free-form board with no checkpoint: retire stale active checkpoint.
+                store._supersede_active_checkpoints(project, schema.now_iso())
+        elif cp_meta is not None:
+            need_handoff = bool(write_handoff and existing_md is None)
+            if cp_differs or need_handoff:
+                pub: dict[str, str] = {}
+                store.checkpoint_put(
+                    project,
+                    cp_meta,
+                    source="bundle-import",
+                    render_handoff=bool(write_handoff),
+                    reembed=cp_differs,
+                    publication=pub,
+                    reset_fields=True,
+                    expected_revision=(existing_rev if write_handoff else None),
+                    realign=bool(force),
+                )
+                checkpoint_imported = cp_differs
+                handoff_written = bool(write_handoff and pub.get("status") == "synced")
+
+        snapshots_imported = 0
+        if raw_snaps:
+            with store._lock:
+                try:
+                    for sr in raw_snaps:
+                        if not isinstance(sr, dict) or not sr.get("revision"):
+                            continue
+                        detail_json = json.dumps(sr.get("detail") or {}, ensure_ascii=False)
+                        cur = store._conn.execute(
+                            """INSERT OR IGNORE INTO handoff_snapshots
+                                 (project, revision, kind, worktree, branch, head_commit,
+                                  dirty_digest, detail_json, actor, captured_at)
+                               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            (
+                                project,
+                                str(sr["revision"]),
+                                str(sr.get("kind") or "git"),
+                                sr.get("worktree"),
+                                sr.get("branch"),
+                                sr.get("head_commit"),
+                                sr.get("dirty_digest"),
+                                detail_json,
+                                str(sr.get("actor") or ""),
+                                str(sr.get("captured_at") or schema.now_iso()),
+                            ),
+                        )
+                        snapshots_imported += int(cur.rowcount or 0)
+                    store._conn.commit()
+                except Exception:
+                    store._conn.rollback()
+                    raise
 
     result: dict[str, Any] = {
         "ok": True,

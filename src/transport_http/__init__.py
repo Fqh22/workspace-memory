@@ -26,6 +26,7 @@ from .guard import (
     evaluate_request,
     header_hostname,
     parse_http_addr,
+    sanitize_protocol_version,
 )
 from .stdlib import serve_http
 
@@ -54,6 +55,7 @@ __all__ = [
     "evaluate_request",
     "header_hostname",
     "parse_http_addr",
+    "sanitize_protocol_version",
     "serve_http",
     "serve_uvicorn",
 ]

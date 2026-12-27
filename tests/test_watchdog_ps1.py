@@ -288,3 +288,39 @@ def test_start_service_foreground_propagates_nonzero_exit(tmp_path: Path):
         timeout=15,
     )
     assert res.returncode != 0, f"expected non-zero exit from foreground crash, got {res.returncode}: {res.stdout}\n{res.stderr}"
+
+
+def test_watchdog_alerts_when_doctor_returns_ok_false(tmp_path: Path):
+    httpd, port, hooks = _start_mock_server(health_ok=True)
+    try:
+        env, _db_path, _proj_dir = _make_isolated_env(tmp_path, webhook_url=f"http://127.0.0.1:{port}/hook")
+        fake_cli = tmp_path / "fake_cli.py"
+        fake_cli.write_text(
+            "import json, sys\nprint(json.dumps({'ok': False, 'error': 'simulated corrupt db'}))\nsys.exit(1)\n",
+            encoding="utf-8",
+        )
+        err_log = tmp_path / "errors.log"
+        err_log.write_text("", encoding="utf-8")
+        log_dir = tmp_path / "watchlogs"
+        out_file = tmp_path / ".fake-out.txt"
+        err_file = tmp_path / ".fake-err.txt"
+        with out_file.open("w", encoding="utf-8") as fout, err_file.open("w", encoding="utf-8") as ferr:
+            proc = subprocess.run(
+                [
+                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", str(WATCH_PS1),
+                    "-Once", "-BindHost", "127.0.0.1", "-Port", str(port),
+                    "-CliScriptPath", str(fake_cli),
+                    "-ErrorsLogPath", str(err_log),
+                    "-WatchLogDir", str(log_dir),
+                    "-SkipToast", "-SkipScheduledTask",
+                ],
+                env=env, stdin=subprocess.DEVNULL, stdout=fout, stderr=ferr, timeout=30,
+            )
+        assert proc.returncode == 1
+        assert len(hooks) == 1
+        text = hooks[0]["content"]["text"]
+        assert "doctor failed" in text and "simulated corrupt db" in text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

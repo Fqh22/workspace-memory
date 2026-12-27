@@ -499,3 +499,22 @@ def schema_info(conn: sqlite3.Connection) -> dict:
         ).fetchall()
     ]
     return {"version": version, "meta": meta, "counts": counts, "leftovers": leftovers}
+
+
+def parse_iso_aware(raw: str | None, ref: datetime | None = None) -> datetime | None:
+    """Parse an ISO-8601 timestamp (including trailing 'Z' on Python 3.10) as timezone-aware."""
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        tz = ref.tzinfo if (ref is not None and ref.tzinfo is not None) else datetime.now().astimezone().tzinfo
+        dt = dt.replace(tzinfo=tz)
+    return dt

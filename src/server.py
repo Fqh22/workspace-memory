@@ -312,6 +312,7 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
                     _, cur_rev = store.published_handoff(proj)
                 except Exception:  # noqa: BLE001
                     cur_rev = ""
+            code = getattr(exc, "code", "")
             diffs = getattr(exc, "diffs", None) or {}
             conflicts = getattr(exc, "conflicts", None) or ["validation", "done", "next", "files"]
             diff_lines = ""
@@ -323,17 +324,22 @@ def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
                         f"incoming={json.dumps(entry.get('incoming'), ensure_ascii=False)}"
                     )
                 diff_lines = "\n" + ("\n".join(parts))
-            hint = (
-                f"{exc}{diff_lines}\n冲突合并提示：请先重读看板（当前 expected_revision={cur_rev or '请重读'}），"
-                "务必合并保留另一位 Agent 刚写入的 validation / done 条目，不要整段覆盖后重试。"
-                if zh else
-                f"{exc}{diff_lines}\nMerge hint: re-read the handoff (current expected_revision={cur_rev or 're-read'}) "
-                "and preserve the other agent's validation / done items before retrying."
-            )
+            if code == "disk_drifted":
+                hint = str(exc)
+            else:
+                hint = (
+                    f"{exc}{diff_lines}\n冲突合并提示：请先重读看板（当前 expected_revision={cur_rev or '请重读'}），"
+                    "务必合并保留另一位 Agent 刚写入的 validation / done 条目，不要整段覆盖后重试。"
+                    if zh else
+                    f"{exc}{diff_lines}\nMerge hint: re-read the handoff (current expected_revision={cur_rev or 're-read'}) "
+                    "and preserve the other agent's validation / done items before retrying."
+                )
             sc: dict[str, Any] = {
                 "publication": {"status": "conflict", "current_revision": cur_rev},
                 "merge_fields": conflicts,
             }
+            if code:
+                sc["code"] = code
             if diffs:
                 sc["conflict_diffs"] = diffs
             result = {

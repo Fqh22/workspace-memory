@@ -8,12 +8,12 @@ from typing import Any, Callable
 
 from .guard import (
     CONN_TIMEOUT_SEC,
-    DEFAULT_PROTOCOL_VERSION,
     MAX_BODY_BYTES,
     _is_quiet_probe,
     _make_session_store,
     _wants_sse_only,
     evaluate_request,
+    sanitize_protocol_version,
 )
 
 
@@ -40,7 +40,7 @@ def build_asgi_app(
             res = resp.get("result")
             if isinstance(res, dict) and isinstance(res.get("protocolVersion"), str):
                 ver = res["protocolVersion"].strip()
-        return {"MCP-Protocol-Version": ver or DEFAULT_PROTOCOL_VERSION}
+        return {"MCP-Protocol-Version": sanitize_protocol_version(ver)}
 
     def _json_resp(
         status: int,
@@ -139,6 +139,13 @@ def build_asgi_app(
             _log_access(method, path, 404)
             return _json_resp(404, {"ok": False, "error": "not found"})
 
+        if method != "POST":
+            _log_access(method, path, 405)
+            return Response(
+                status_code=405,
+                headers={"Allow": "GET, POST, DELETE, OPTIONS"},
+            )
+
         if bare not in ("/mcp", ""):
             _log_access(method, path, 404)
             return _json_resp(404, {"ok": False, "error": "not found"})
@@ -192,7 +199,7 @@ def build_asgi_app(
         if not isinstance(req, (dict, list)):
             _log_access(method, path, 400)
             return _json_resp(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
-        if isinstance(req, list) and not all(isinstance(x, dict) for x in req):
+        if isinstance(req, list) and (not req or not all(isinstance(x, dict) for x in req)):
             _log_access(method, path, 400)
             return _json_resp(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
 
@@ -203,7 +210,8 @@ def build_asgi_app(
                 if isinstance(req, list)
                 else req.get("method") == "initialize"
             )
-            if req_sid and not has_init and not _touch_session(req_sid):
+            batch_has_non_init = isinstance(req, list) and any(x.get("method") != "initialize" for x in req)
+            if req_sid and (not has_init or batch_has_non_init) and not _touch_session(req_sid):
                 log_fn("http session not found (client should re-initialize)")
                 err_id = req.get("id") if isinstance(req, dict) else None
                 _log_access(method, path, 404)
@@ -219,7 +227,9 @@ def build_asgi_app(
                     lambda: [r for r in (dispatch_fn(x) for x in req) if r is not None]
                 )
                 extra = _protocol_headers(request.headers, out[0] if out else None)
-                if req_sid:
+                if any(isinstance(r, dict) and "result" in r and isinstance(r["result"], dict) and "protocolVersion" in r["result"] for r in out):
+                    extra["Mcp-Session-Id"] = _new_session()
+                elif req_sid:
                     extra["Mcp-Session-Id"] = req_sid
                 if out:
                     _log_access(method, path, 200)
@@ -249,7 +259,7 @@ def build_asgi_app(
             log_fn(f"http ready on http://{host}:{port}/mcp")
         yield
 
-    methods = ["GET", "POST", "DELETE", "OPTIONS"]
+    methods = ["GET", "POST", "DELETE", "OPTIONS", "HEAD"]
     return Starlette(
         routes=[
             Route("/", handle_all, methods=methods),

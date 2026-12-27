@@ -96,6 +96,10 @@ def main() -> int:
             return 1
         emit({"ok": True, "project": args.project, "md": detail})
         return 0
+    if args.cmd == "backup-restore":
+        import cli_ops
+
+        return cli_ops.dispatch_backup_restore(args, DB_PATH, emit)
     s = Store()
 
     if args.cmd == "state":
@@ -202,8 +206,11 @@ def main() -> int:
             mem_meta["scope"] = args.scope
         if args.priority:
             mem_meta["priority"] = args.priority
+        target_proj = args.project
+        if args.scope == "workspace" and target_proj not in ("工作区", "workspace"):
+            target_proj = "工作区" if envcfg.lang() == "zh" else "workspace"
         try:
-            mid, created = s.remember(args.project, args.kind, args.title, args.content,
+            mid, created = s.remember(target_proj, args.kind, args.title, args.content,
                                       meta=mem_meta or None,
                                       supersedes_id=args.supersedes_id, replace_paths=args.replace_paths)
         except ValueError as exc:
@@ -458,11 +465,13 @@ def main() -> int:
                 args.output_dir,
                 keep=args.keep,
                 mirror_dir=args.mirror_dir,
+                allow_mirror_failure=bool(args.allow_mirror_failure),
             )
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             emit({"ok": False, "error": str(exc)})
             return 1
         emit(res)
+        return 0 if res.get("ok") else 1
 
     elif args.cmd == "draft":
         if args.promote:

@@ -164,7 +164,7 @@ def initialize(name, root, dry, *, goal=None, next_step=None, question=None, git
         return
     store = Store()
     with closing(store._conn), store.handoff_update(name, projects.MISSING_REVISION):
-        if store.normalize_project(name) != name or path.exists() or path.is_symlink():
+        if store.normalize_project(name).lower() != name.lower() or path.exists() or path.is_symlink():
             raise ValueError("Project identity or handoff changed. Check workspace-memory doctor --plain.")
         if store.get_checkpoint(name) or store.get_handoff(name) or store.get_draft(name):
             raise ValueError("Existing memory preserved. Review workspace-memory resume and drafts.")
@@ -209,7 +209,7 @@ def run(args):
         elif args.cmd == "resume":
             store = Store()
             with closing(store._conn):
-                if store.normalize_project(name) != name:
+                if store.normalize_project(name).lower() != name.lower():
                     raise ValueError("Project alias mismatch. Check the project registry.")
                 budget = max(100, min(10000, args.budget))
                 print(wm_hooks.context(store, name, root, budget, human=not args.full)

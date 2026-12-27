@@ -107,8 +107,19 @@ def test_four_process_concurrency_stress(monkeypatch) -> None:
             "DSH_RAG_EMBED": "off",
         }.items():
             monkeypatch.setenv(k, v)
+        import importlib
+
         import doctor as doctor_mod
-        from store import Store
+        import handoff_io as handoff_io_mod
+        import paths as paths_mod
+        import projects as projects_mod
+        import store as store_mod
+
+        importlib.reload(paths_mod)
+        importlib.reload(handoff_io_mod)
+        importlib.reload(projects_mod)
+        importlib.reload(store_mod)
+        Store = store_mod.Store
 
         init_store = Store(db_path)
         try:

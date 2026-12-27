@@ -65,19 +65,34 @@ class PackMixin:
                         "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
                         (h, mid),
                     ).fetchone()
-                    if not dup:
+                    if dup:
+                        mid = int(dup["id"])
+                        self._conn.execute(
+                            "UPDATE memories SET kind='checkpoint', title=?, content=?, meta_json=?, "
+                            "status='draft', superseded_by=NULL, updated_at=?, source=?, session_id=? WHERE id=?",
+                            (draft_title, text, meta_json, ts, source, session_id, mid),
+                        )
+                    else:
                         self._conn.execute(
                             "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, "
-                            "status='draft', updated_at=?, source=?, session_id=? WHERE id=?",
+                            "status='draft', superseded_by=NULL, updated_at=?, source=?, session_id=? WHERE id=?",
                             (draft_title, text, h, meta_json, ts, source, session_id, mid),
+                        )
+                    self._fts_put(mid, draft_title, text)
+                    self._invalidate_vec_cache()
+                else:
+                    mid, is_new = self.remember(
+                        project, "checkpoint", draft_title, text,
+                        session_id=session_id, status="draft", source=source, meta=payload, revive=True,
+                    )
+                    if not is_new:
+                        self._conn.execute(
+                            "UPDATE memories SET kind='checkpoint', title=?, content=?, meta_json=?, "
+                            "status='draft', superseded_by=NULL, updated_at=?, source=?, session_id=? WHERE id=?",
+                            (draft_title, text, meta_json, ts, source, session_id, mid),
                         )
                         self._fts_put(mid, draft_title, text)
                         self._invalidate_vec_cache()
-                else:
-                    mid, _ = self.remember(
-                        project, "checkpoint", draft_title, text,
-                        session_id=session_id, status="draft", source=source, meta=payload,
-                    )
                 self._conn.execute(
                     "UPDATE memories SET status='superseded', updated_at=? "
                     "WHERE project=? AND kind='checkpoint' AND status='draft' AND id != ?",
@@ -180,7 +195,14 @@ class PackMixin:
                 and not projects_mod.is_file_only_handoff(disk_text)
             )
             cleared = 0
-            if not is_managed and clear_unpublished:
+            if is_managed:
+                cp = self.get_checkpoint(project)
+                if self._managed_disk_drifted(disk_text, rev, cp):
+                    raise ValueError(
+                        f"Managed HANDOFF.md for '{project}' has drifted from SQLite checkpoint. "
+                        "Run sync-from-file first so snapshot metadata matches disk."
+                    )
+            elif clear_unpublished:
                 cleared = self._supersede_active_checkpoints(project, schema.now_iso())
             saved = self.save_publish_snapshot(
                 project,
@@ -250,6 +272,7 @@ class PackMixin:
                 )
             if disk_baseline.strip():
                 parsed_meta["baseline"] = disk_baseline.strip()
+            trim_report: list[str] = []
             mid, _created, card_text = self.checkpoint_put(
                 project,
                 parsed_meta,
@@ -257,11 +280,16 @@ class PackMixin:
                 render_handoff=False,
                 reset_fields=True,
                 reembed=True,
+                trim_report=trim_report,
             )
+            aligned_disk = (not trim_report) and (not unrecognized)
             cp = self.get_checkpoint(project)
             if cp is not None:
                 updated_meta = dict(cp.meta) if isinstance(cp.meta, dict) else {}
-                updated_meta["published_revision"] = disk_rev
+                if aligned_disk:
+                    updated_meta["published_revision"] = disk_rev
+                else:
+                    updated_meta.pop("published_revision", None)
                 meta_json = json.dumps(updated_meta, ensure_ascii=False, sort_keys=True)
                 with self._lock:
                     try:
@@ -286,11 +314,14 @@ class PackMixin:
                 _write_file=False,
                 _baseline_override=disk_baseline.strip(),
             )
-            saved = self.save_publish_snapshot(
-                project,
-                worktree=worktree,
-                actor=actor,
-                include_checkpoint_meta=True,
+            saved = (
+                self.save_publish_snapshot(
+                    project,
+                    worktree=worktree,
+                    actor=actor,
+                    include_checkpoint_meta=True,
+                )
+                if aligned_disk else False
             )
         return {
             "ok": True,
@@ -298,6 +329,8 @@ class PackMixin:
             "project": project,
             "checkpointId": mid,
             "revision": disk_rev,
+            "alignedDisk": aligned_disk,
+            "trimmed": trim_report,
             "unrecognizedHeadings": unrecognized,
             "snapshotSaved": bool(saved),
             "publishState": self.publish_state(project),

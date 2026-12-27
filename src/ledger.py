@@ -41,12 +41,13 @@ def decision_ledger(
 ) -> dict[str, Any]:
     """Build decision/pitfall evolution chains with expiry and revisit_when annotations."""
     norm_proj = store.normalize_project(project) if project else None
-    clauses = ["kind IN ('decision', 'pitfall')"]
+    clauses = ["kind IN ('decision', 'pitfall', 'fact', 'todo', 'note')"] if include_superseded else ["kind IN ('decision', 'pitfall')", "status = 'active'"]
     params: list[Any] = []
     if norm_proj:
         clauses.append("project = ?")
         params.append(norm_proj)
-    clauses.append("status IN ('active', 'superseded')" if include_superseded else "status = 'active'")
+    if include_superseded:
+        clauses.append("status IN ('active', 'superseded', 'archived')")
     sql = (
         "SELECT id, project, kind, title, content, status, meta_json, created_at, updated_at, "
         "superseded_by, use_count FROM memories WHERE "
@@ -103,17 +104,22 @@ def decision_ledger(
             stack.extend(sorted(replaces.get(cur, ()), reverse=True))
         return out
 
-    items: list[dict[str, Any]] = []
-    for mid in sorted(by_id, reverse=True):
-        entry = by_id[mid]
-        if entry["status"] != "active":
-            continue
-        if only_revisit and not (entry["expired"] or entry["revisitWhen"]):
-            continue
-        chain = _collect_chain(mid) if include_superseded else []
-        items.append({**entry, "replaces": chain})
-        if len(items) >= max(1, min(int(limit), 200)):
-            break
+    active_heads = [
+        by_id[mid] for mid in sorted(by_id, reverse=True)
+        if by_id[mid]["status"] == "active" and by_id[mid]["kind"] in ("decision", "pitfall")
+    ]
+    expired_total = sum(1 for it in active_heads if it["expired"])
+    revisit_total = sum(1 for it in active_heads if it["revisitWhen"])
+    if only_revisit:
+        filtered = [it for it in active_heads if it["expired"] or it["revisitWhen"]]
+        filtered.sort(key=lambda it: (1 if it["expired"] else 0, it["id"]), reverse=True)
+    else:
+        filtered = active_heads
+    cap = max(1, min(int(limit), 200))
+    items: list[dict[str, Any]] = [
+        {**entry, "replaces": (_collect_chain(entry["id"]) if include_superseded else [])}
+        for entry in filtered[:cap]
+    ]
 
     zh = envcfg.lang() == "zh"
     header = (
@@ -149,8 +155,8 @@ def decision_ledger(
         "ok": True,
         "project": norm_proj,
         "count": len(items),
-        "expiredCount": sum(1 for it in items if it["expired"]),
-        "revisitCount": sum(1 for it in items if it["revisitWhen"]),
+        "expiredCount": expired_total,
+        "revisitCount": revisit_total,
         "items": items,
         "text": "\n".join(lines),
     }
@@ -199,16 +205,19 @@ def reopen_brief(
     if open_questions:
         lines += ["", "未决问题" if zh else "Open questions"]
         lines.extend(f"- {q}" for q in open_questions[:5])
+    shown_ids: set[int] = set()
     if ledger_revisit["items"]:
         lines += ["", "待复审 / 附带重估条件的决策" if zh else "Decisions to revisit / expired"]
         for it in ledger_revisit["items"][:6]:
+            shown_ids.add(it["id"])
             tag = f" [expired {it['expiresAt']}]" if it["expired"] else ""
             lines.append(f"- #{it['id']} {it['title']}{tag}")
             if it["revisitWhen"]:
                 lines.append(f"  {'重估条件' if zh else 'revisit_when'}: {it['revisitWhen']}")
-    elif ledger_all["items"]:
+    extra_recent = [it for it in ledger_all["items"] if it["id"] not in shown_ids]
+    if extra_recent:
         lines += ["", "近期关键决策与踩坑" if zh else "Recent decisions & pitfalls"]
-        for it in ledger_all["items"][:5]:
+        for it in extra_recent[:5]:
             chain_note = f" (replaces {len(it['replaces'])})" if it["replaces"] else ""
             lines.append(f"- #{it['id']} ({it['kind']}) {it['title']}{chain_note}")
     lines += ["", "上次停在哪里" if zh else "Last recorded state", pack["text"].strip()]

@@ -95,6 +95,9 @@ def path_score(patterns: list[str], target_path: str) -> float:
         if any(ch in pat for ch in "*?["):
             if _glob_matches(pat, target):
                 best = max(best, 0.7 + specificity)
+            elif target.startswith(pat + "/"):
+                # Literal bracket segments such as Next.js app/users/[id] still match descendants.
+                best = max(best, 0.5 + specificity)
         elif target.startswith(pat + "/"):
             best = max(best, 0.5 + specificity)
     return best
@@ -282,7 +285,7 @@ class SearchMixin:
             project = self.normalize_project(project)
         with_ws = bool(include_workspace and project and project not in WORKSPACE_NAMES)
         # Filter before ranking. Otherwise a busy sibling project can occupy every candidate slot.
-        base_scope = "" if include_superseded else " AND status = 'active'"
+        base_scope = " AND status IN ('active', 'superseded')" if include_superseded else " AND status = 'active'"
         base_params: list[Any] = []
         if kinds:
             base_scope += f" AND kind IN ({','.join('?' * len(kinds))})"
@@ -335,7 +338,7 @@ class SearchMixin:
                     proj_path_matched = True
 
             if with_ws:
-                ws_scope = base_scope + " AND project IN (?, ?)"
+                ws_scope = base_scope + " AND (project IN (?, ?) OR meta_json LIKE '%\"scope\": \"workspace\"%' OR meta_json LIKE '%\"scope\":\"workspace\"%')"
                 ws_params = [*base_params, *WORKSPACE_NAMES]
                 with self._lock:
                     wrows = self._conn.execute(psql + ws_scope, ws_params).fetchall()
@@ -346,7 +349,7 @@ class SearchMixin:
                         wm = _json.loads(wr["meta_json"] or "{}")
                     except ValueError:
                         continue
-                    if not isinstance(wm, dict) or wm.get("scope") == "project_only":
+                    if not isinstance(wm, dict) or wm.get("scope") == "project":
                         continue
                     pats = wm.get("paths")
                     if not isinstance(pats, list):
@@ -398,14 +401,9 @@ class SearchMixin:
                 except ValueError:
                     pass
             if m.kind in _NOISE_DECAY_KINDS and int(getattr(m, "use_count", 0) or 0) == 0:
-                created_raw = getattr(m, "created_at", None)
-                if isinstance(created_raw, str) and created_raw.strip():
-                    try:
-                        age_days = (now - _dt.fromisoformat(created_raw)).total_seconds() / 86400
-                        if age_days > 90:
-                            m.score *= 0.80
-                    except ValueError:
-                        pass
+                created_dt = schema.parse_iso_aware(getattr(m, "created_at", None), ref=now)
+                if created_dt is not None and (now - created_dt).total_seconds() / 86400 > 90:
+                    m.score *= 0.80
             fb = meta.get("feedback")
             if isinstance(fb, dict):
                 net = int(fb.get("helpful") or 0) - int(fb.get("stale") or 0)

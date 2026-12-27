@@ -287,14 +287,26 @@ def select_rules(groups):
 
 
 def _pack_matches_project(pack, project):
-    return (
-        pack.startswith(f"# Project Context Pack · {project}\n")
-        or pack.startswith(f"# 项目上下文包 · {project}\n")
-    )
+    pl = project.lower()
+    head = pack.split("\n", 1)[0].lower()
+    return head in (f"# project context pack · {pl}", f"# 项目上下文包 · {pl}")
 
 
 def _block_allowed(block_tail: str, project: str) -> bool:
-    return any(block_tail.startswith(p + "] ") for p in (project, "工作区", "workspace"))
+    low = block_tail.lower()
+    return any(low.startswith(p.lower() + "] ") for p in (project, "工作区", "workspace"))
+
+
+def _pack_is_empty(pack: str) -> bool:
+    markers = (
+        "No handoff yet",
+        "还没有交接卡",
+        "No structured state yet",
+        "还没有结构化状态",
+    )
+    has_empty_marker = any(m in pack for m in markers)
+    has_claims = ("active claim" in pack.lower()) or ("在途" in pack)
+    return has_empty_marker and not has_claims
 
 
 def remote(url, root, project, name, targets):
@@ -305,7 +317,8 @@ def remote(url, root, project, name, targets):
     if not _pack_matches_project(pack, project):
         raise ValueError("Server project mismatch")
     if name == "SessionStart":
-        # Omit process diagnostics from agent context, preserving revision and freshness.
+        if _pack_is_empty(pack):
+            return "", []
         return "\n".join(
             line for line in pack.splitlines()
             if not line.startswith(("（server pid=", "(server pid="))
@@ -372,7 +385,7 @@ def remote_store_id(url):
     return None
 
 
-def remote_by_ids(url, root, project, ids):
+def remote_by_ids(url, root, project, ids, *, record_usage=True):
     """Exact-ID batch re-verification against active server state (with v1.0/v1.2.0 fallback)."""
     wanted = [int(i) for i in dict.fromkeys(ids) if isinstance(i, int) and not isinstance(i, bool) and i > 0][:10]
     if not wanted:
@@ -381,22 +394,27 @@ def remote_by_ids(url, root, project, ids):
     if not _pack_matches_project(pack, project):
         raise ValueError("Server project mismatch")
     try:
-        text = _call(url, "recall", project=project, query="", ids=wanted, include_workspace=True)
+        text = _call(url, "recall", project=project, query="", ids=wanted, include_workspace=True, record_usage=record_usage)
     except ValueError as exc:
         if "rejected" not in str(exc):
             raise
-        # Backward compatibility: older HTTP servers reject include_workspace or ids.
         try:
-            text = _call(url, "recall", project=project, query="", ids=wanted)
-        except ValueError as exc1:
-            if "rejected" not in str(exc1):
+            text = _call(url, "recall", project=project, query="", ids=wanted, include_workspace=True)
+        except ValueError as exc0:
+            if "rejected" not in str(exc0):
                 raise
+            # Backward compatibility: older HTTP servers reject include_workspace or ids.
             try:
-                text = _call(url, "memory_recent", project=project, limit=50)
-            except ValueError as exc2:
-                if "rejected" in str(exc2):
-                    return []
-                raise
+                text = _call(url, "recall", project=project, query="", ids=wanted)
+            except ValueError as exc1:
+                if "rejected" not in str(exc1):
+                    raise
+                try:
+                    text = _call(url, "memory_recent", project=project, limit=50)
+                except ValueError as exc2:
+                    if "rejected" in str(exc2):
+                        return []
+                    raise
     matches = re.split(r"(?m)^### \[", text)[1:]
     wanted_set = set(wanted)
     out = []

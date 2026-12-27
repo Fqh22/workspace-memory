@@ -12,20 +12,46 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import re
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import local
 from typing import Any
 
 import envcfg
+import handoff_io
 import paths
-from filelock import FileLock
+from handoff_io import (  # noqa: F401
+    CHECKPOINT_BASELINE_HEADER,
+    CHECKPOINT_BASELINE_HEADERS,
+    CHECKPOINT_CARD_SEPARATOR,
+    CHECKPOINT_MARKER,
+    CHECKPOINT_MARKERS,
+    FILE_ONLY_MARKER,
+    FILE_ONLY_MARKERS,
+    HANDOFF_MARKER,
+    HANDOFF_MARKERS,
+    LEGACY_CHECKPOINT_BASELINE_HEADER,
+    LEGACY_CHECKPOINT_CARD_SEPARATOR,
+    LEGACY_CHECKPOINT_MARKER,
+    LEGACY_FILE_ONLY_MARKER,
+    LEGACY_HANDOFF_MARKER,
+    MISSING_REVISION,
+    UPDATED_PREFIXES,
+    HandoffConflict,
+    _LEGACY_STORE_NOTE,
+    _replace_with_retry,
+    checkpoint_baseline_header,
+    checkpoint_handoff_parts,
+    handoff_lock,
+    handoff_write_status,
+    is_file_only_handoff,
+    is_managed_checkpoint_handoff,
+    read_handoff_md,
+    restore_raw_bytes,
+)
 
 PROJECTS_ROOT = paths.PROJECTS_ROOT
 RESERVED = ("workspace", "uncategorized", "工作区", "未归类")
@@ -184,8 +210,47 @@ def project_dir(name: str) -> Path | None:
         return None
 
 
+def _git_worktree_main_root(git_entry: Path) -> Path | None:
+    """Resolve a linked Git worktree's `.git` pointer file back to the main repository root."""
+    if not git_entry.is_file():
+        return None
+    try:
+        raw = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+        if not raw.lower().startswith("gitdir:"):
+            return None
+        gd_raw = raw.split(":", 1)[1].strip()
+        gitdir = (git_entry.parent / gd_raw).resolve()
+        common_file = gitdir / "commondir"
+        if common_file.is_file():
+            common_raw = common_file.read_text(encoding="utf-8", errors="ignore").strip()
+            common_dir = (gitdir / common_raw).resolve()
+            if common_dir.name.lower() == ".git":
+                return common_dir.parent.resolve()
+        if gitdir.parent.name.lower() == "worktrees" and gitdir.parent.parent.name.lower() == ".git":
+            return gitdir.parent.parent.parent.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def _registered_match(directory: Path) -> str | None:
+    """Return longest registered project match for directory (exact or descendant)."""
+    best_name: str | None = None
+    best_len = -1
+    for name, reg_dir in registry().items():
+        try:
+            directory.relative_to(reg_dir)
+        except ValueError:
+            continue
+        plen = len(reg_dir.parts)
+        if plen > best_len:
+            best_len = plen
+            best_name = name
+    return best_name
+
+
 def project_from_cwd(cwd: str | None) -> str | None:
-    """Resolve an existing working directory inside a real project (longest registered match first)."""
+    """Resolve an existing working directory inside a real project (linked worktree & registry aware)."""
     if not cwd or not Path(cwd).is_absolute():
         return None
     try:
@@ -193,30 +258,50 @@ def project_from_cwd(cwd: str | None) -> str | None:
         directory = Path(cwd).resolve(strict=True)
         if not directory.is_dir():
             return None
-        # 先按已登记路径最长前缀匹配
-        best_name: str | None = None
-        best_len = -1
-        for name, reg_dir in registry().items():
-            try:
-                directory.relative_to(reg_dir)
-            except ValueError:
-                continue
-            plen = len(reg_dir.parts)
-            if plen > best_len:
-                best_len = plen
-                best_name = name
-        if best_name is not None:
-            return best_name
-        parts = directory.relative_to(root).parts
+        reg_hit = _registered_match(directory)
+        if reg_hit is not None:
+            return reg_hit
+        try:
+            parts = directory.relative_to(root).parts
+        except ValueError:
+            parts = ()
         if parts and project_dir(parts[0]) is not None:
             return parts[0]
+        git_hit = next((p for p in (directory, *directory.parents) if (p / ".git").exists()), None)
+        if git_hit is not None and (git_hit / ".git").is_file():
+            main_root = _git_worktree_main_root(git_hit / ".git")
+            if main_root is not None:
+                main_reg = _registered_match(main_root)
+                if main_reg is not None:
+                    return main_reg
+                try:
+                    main_parts = main_root.relative_to(root).parts
+                    if main_parts and project_dir(main_parts[0]) is not None:
+                        return main_parts[0]
+                except ValueError:
+                    pass
     except (OSError, ValueError, RuntimeError):
         return None
     return None
 
 
+def _is_linked_worktree_of(wt_path: Path, target_root: Path | None) -> bool:
+    """Return True if wt_path lies inside a linked Git worktree pointing at target_root."""
+    if target_root is None:
+        return False
+    try:
+        target_res = target_root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    git_hit = next((p for p in (wt_path, *wt_path.parents) if (p / ".git").exists()), None)
+    if git_hit is None or not (git_hit / ".git").is_file():
+        return False
+    main_root = _git_worktree_main_root(git_hit / ".git")
+    return main_root is not None and main_root == target_res
+
+
 def nested_git_root(cwd: str | Path, project_root: Path) -> Path | None:
-    """Return nearest nested .git repository root strictly inside project_root, if any."""
+    """Return nearest nested .git repository root strictly inside project_root, ignoring own linked worktrees."""
     try:
         cwd_res = Path(cwd).resolve(strict=True)
         root_res = project_root.resolve(strict=True)
@@ -226,6 +311,11 @@ def nested_git_root(cwd: str | Path, project_root: Path) -> Path | None:
         if git_root is not None:
             gr = git_root.resolve()
             if gr != root_res and gr.is_relative_to(root_res):
+                git_entry = gr / ".git"
+                if git_entry.is_file():
+                    main_root = _git_worktree_main_root(git_entry)
+                    if main_root is not None and main_root == root_res:
+                        return None
                 return gr
     except (OSError, ValueError, RuntimeError):
         return None
@@ -280,7 +370,8 @@ def resolve_project(
         norm_proj = normalize(proj_raw, known)
         if wt_path is not None:
             wt_proj = project_from_cwd(str(wt_path))
-            if wt_proj is not None and wt_proj.lower() != norm_proj.lower():
+            is_own_wt = _is_linked_worktree_of(wt_path, project_dir(norm_proj))
+            if wt_proj is not None and wt_proj.lower() != norm_proj.lower() and not is_own_wt:
                 reason = (
                     f"项目参数「{norm_proj}」与 worktree 所属已登记项目「{wt_proj}」不一致：{wt_path}。"
                     "请确认目标项目后再操作。"
@@ -363,19 +454,6 @@ def resolve_project(
     }
 
 
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    """Replace dst with src, retrying briefly on transient file/reader locks."""
-    delays = (0.02, 0.05, 0.1)
-    for attempt in range(len(delays) + 1):
-        try:
-            src.replace(dst)
-            return
-        except PermissionError:
-            if attempt >= len(delays):
-                raise
-            time.sleep(delays[attempt])
-
-
 def register_project(name: str, directory: str | Path) -> Path:
     """将 PROJECTS_ROOT 内的子目录登记到 project-registry.json，并刷新扫描缓存。"""
     clean_name = re.sub(r"\s+", " ", str(name or "").strip())
@@ -391,15 +469,18 @@ def register_project(name: str, directory: str | Path) -> Path:
         raise ValueError(f"项目目录必须位于工作区根目录 {root} 内：{resolved}") from exc
     if not resolved.is_dir() or not rel or rel == ".":
         raise ValueError(f"项目目录必须是工作区内的真实子目录：{resolved}")
-    had_dir = project_dir(clean_name) is not None
+    fallback_label = "未命名" if envcfg.lang() == "zh" else "untitled"
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", clean_name) or fallback_label
+    fallback_path = paths.HANDOFFS_ROOT / f"{safe}.md"
+    dest = resolved / "HANDOFF.md"
     fallback_bytes: bytes | None = None
-    if not had_dir:
-        fallback_path = handoff_path(clean_name)
-        if not fallback_path.is_symlink() and fallback_path.is_file():
-            try:
-                fallback_bytes = fallback_path.read_bytes()
-            except OSError:
-                fallback_bytes = None
+    if not dest.exists() and not dest.is_symlink():
+        with handoff_lock(fallback_path):
+            if not fallback_path.is_symlink() and fallback_path.is_file():
+                try:
+                    fallback_bytes = fallback_path.read_bytes()
+                except OSError:
+                    fallback_bytes = None
     with handoff_lock(REGISTRY_FILE):
         try:
             data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
@@ -407,6 +488,8 @@ def register_project(name: str, directory: str | Path) -> Path:
                 data = {}
         except (OSError, ValueError):
             data = {}
+        low = clean_name.lower()
+        data = {k: v for k, v in data.items() if str(k).lower() != low}
         data[clean_name] = rel
         REGISTRY_FILE.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(
@@ -420,7 +503,6 @@ def register_project(name: str, directory: str | Path) -> Path:
     _CACHE["at"] = 0.0
     _CACHE["dirs"] = []
     if fallback_bytes is not None:
-        dest = resolved / "HANDOFF.md"
         with handoff_lock(dest):
             if not dest.exists() and not dest.is_symlink():
                 staged_ho: Path | None = None
@@ -464,151 +546,8 @@ def unregistered_handoff_hint(cwd: str | Path | None) -> str | None:
     )
 
 
-HANDOFF_MARKER = "<!-- workspace-memory: shared-handoff -->"
-FILE_ONLY_MARKER = "<!-- workspace-memory: file-only -->"
-CHECKPOINT_MARKER = "<!-- workspace-memory: checkpoint -->"
-CHECKPOINT_CARD_SEPARATOR = "\n\n---\n<!-- workspace-memory: checkpoint card -->\n\n"
-LEGACY_HANDOFF_MARKER = "<!-- dsh-rag: shared-handoff -->"
-LEGACY_FILE_ONLY_MARKER = "<!-- dsh-rag: file-only -->"
-LEGACY_CHECKPOINT_MARKER = "<!-- dsh-rag: checkpoint -->"
-LEGACY_CHECKPOINT_CARD_SEPARATOR = "\n\n---\n<!-- dsh-rag: checkpoint card -->\n\n"
-HANDOFF_MARKERS = (HANDOFF_MARKER, LEGACY_HANDOFF_MARKER)
-FILE_ONLY_MARKERS = (FILE_ONLY_MARKER, LEGACY_FILE_ONLY_MARKER)
-CHECKPOINT_MARKERS = (CHECKPOINT_MARKER, LEGACY_CHECKPOINT_MARKER)
-CHECKPOINT_BASELINE_HEADER = "## Baseline (stable)\n"
-LEGACY_CHECKPOINT_BASELINE_HEADER = "## 基线（稳定）\n"
-CHECKPOINT_BASELINE_HEADERS = (CHECKPOINT_BASELINE_HEADER, LEGACY_CHECKPOINT_BASELINE_HEADER)
-UPDATED_PREFIXES = ("Updated: ", "更新时间：")
-_LEGACY_STORE_NOTE = "> 由本地记忆服务（MCP）自动同步，数据源：`dsh-rag/data/memory.db`"
-MISSING_REVISION = "missing"
-_HELD_HANDOFF_LOCK = local()
-
-
-def checkpoint_baseline_header() -> str:
-    return LEGACY_CHECKPOINT_BASELINE_HEADER if envcfg.lang() == "zh" else CHECKPOINT_BASELINE_HEADER
-
-
-class HandoffConflict(ValueError):
-    """The caller needs to read the current handoff before replacing it."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        conflicts: list[str] | None = None,
-        diffs: dict[str, Any] | None = None,
-        code: str = "",
-    ) -> None:
-        super().__init__(message)
-        self.conflicts = list(conflicts) if conflicts else []
-        self.diffs = dict(diffs) if diffs else {}
-        self.code = code
-
-
-def read_handoff_md(path: Path) -> tuple[str | None, str]:
-    """Read the published file and derive a revision from the same snapshot."""
-    if path.is_symlink():
-        raise OSError(f"交接看板是符号链接：{path}")
-    delays = (0.02, 0.05, 0.1)
-    for attempt in range(len(delays) + 1):
-        try:
-            data = path.read_bytes()
-            return data.decode("utf-8-sig"), hashlib.sha256(data).hexdigest()
-        except FileNotFoundError:
-            return None, MISSING_REVISION
-        except PermissionError:
-            if attempt >= len(delays):
-                raise
-            time.sleep(delays[attempt])
-    raise PermissionError(str(path))
-
-
-def handoff_write_status(
-    text: str | None, revision: str, expected_revision: str | None, *, require_revision: bool,
-) -> str | None:
-    if text is not None and text.split("\n", 1)[0].strip() not in HANDOFF_MARKERS:
-        return "manual"
-    if expected_revision is not None and expected_revision != revision:
-        return "conflict"
-    second_line = text.splitlines()[1].strip() if text is not None and len(text.splitlines()) > 1 else ""
-    if expected_revision is None and text is not None and (
-        require_revision or second_line in FILE_ONLY_MARKERS
-    ):
-        return "conflict"
-    return None
-
-
-def is_file_only_handoff(text: str | None) -> bool:
-    if text is None:
-        return False
-    lines = text.splitlines()
-    if not lines or lines[0].strip() not in HANDOFF_MARKERS:
-        return False
-    if len(lines) > 1 and lines[1].strip() in CHECKPOINT_MARKERS:
-        return False
-    # Older file-only exports share the same heading but lack SQLite's source note.
-    return _LEGACY_STORE_NOTE not in lines[:7]
-
-
-def is_managed_checkpoint_handoff(text: str | None) -> bool:
-    """Return True when text carries managed checkpoint markers (not manual or file-only)."""
-    if text is None:
-        return False
-    lines = text.splitlines()
-    if not lines or lines[0].strip() not in HANDOFF_MARKERS:
-        return False
-    return not is_file_only_handoff(text)
-
-
-def checkpoint_handoff_parts(text: str) -> tuple[str, str] | None:
-    """Read the baseline and card from a published checkpoint snapshot (new or legacy markers)."""
-    lines = text.replace("\r\n", "\n").split("\n")
-    if len(lines) < 7:
-        return None
-    if lines[0].strip() not in HANDOFF_MARKERS or lines[1].strip() not in CHECKPOINT_MARKERS:
-        return None
-    if not any(lines[4].startswith(prefix) for prefix in UPDATED_PREFIXES) or lines[5]:
-        return None
-    body = "\n".join(lines[6:]).strip()
-    for base_hdr in CHECKPOINT_BASELINE_HEADERS:
-        if body.startswith(base_hdr):
-            for sep in (CHECKPOINT_CARD_SEPARATOR, LEGACY_CHECKPOINT_CARD_SEPARATOR, "\n\n---\n\n"):
-                if sep in body and body.count(sep) == 1:
-                    baseline, card = body[len(base_hdr):].split(sep)
-                    return baseline, card
-    return "", body
-
-
-@contextmanager
-def handoff_lock(path: Path):
-    # All protocol processes and the offline publisher use the same data root.
-    key = hashlib.sha256(os.path.normcase(str(path.resolve())).encode("utf-8")).hexdigest()
-    held = getattr(_HELD_HANDOFF_LOCK, "keys", None)
-    if held is None:
-        held = _HELD_HANDOFF_LOCK.keys = set()
-    if key in held:
-        yield
-        return
-    directory = paths.DATA_ROOT / "handoff-locks"
-    directory.mkdir(parents=True, exist_ok=True)
-    lock = FileLock(str(directory / key), timeout=15)
-    with lock:
-        held.add(key)
-        try:
-            yield
-        finally:
-            held.remove(key)
-
-
 def handoff_path(name: str) -> Path:
-    """交接看板 md 的落盘位置（统一单卡：HANDOFF.md）。
-
-    有项目目录 → `<PROJECTS_ROOT>\\<名>\\HANDOFF.md`（跨平台统一真相源，人可读、可进 git）
-    没有 → 退回 `DSH_RAG_HANDOFFS_ROOT`（默认 data/handoffs），保证每个项目都有导出物
-
-    两条路径都可被环境变量改：自测要用临时库，但导出是文件系统副作用，
-    只隔离数据库挡不住它（见 paths.HANDOFFS_ROOT 的注释）。
-    """
+    """交接看板 md 的落盘位置（统一单卡：HANDOFF.md）。"""
     d = project_dir(name)
     if d is not None:
         return d / "HANDOFF.md"
@@ -622,67 +561,13 @@ def write_handoff_md(
     file_only: bool = False, checkpoint: bool = False, require_revision: bool = False,
 ) -> tuple[str, str]:
     """Publish a managed card. Compare and replace under the same file lock."""
-    path = handoff_path(name)
-    marker = f"{HANDOFF_MARKER}\n"
-    if checkpoint:
-        marker += f"{CHECKPOINT_MARKER}\n"
-    elif file_only:
-        marker += f"{FILE_ONLY_MARKER}\n"
-    if envcfg.lang() == "zh":
-        heading = f"# {name} · 共享交接\n\n更新时间：{updated_at}\n\n"
-    else:
-        heading = f"# {name} · Shared Handoff\n\nUpdated: {updated_at}\n\n"
-    body = (
-        marker +
-        heading +
-        f"{content.strip()}\n"
+    return handoff_io.write_handoff_to_path(
+        handoff_path(name), name, content, updated_at,
+        expected_revision=expected_revision, file_only=file_only,
+        checkpoint=checkpoint, require_revision=require_revision,
     )
-    staged = None
-    try:
-        with handoff_lock(path):
-            text, revision = read_handoff_md(path)
-            status = handoff_write_status(text, revision, expected_revision, require_revision=require_revision)
-            if status:
-                return status, str(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(
-                dir=path.parent, prefix=".handoff-", suffix=".tmp", mode="w",
-                encoding="utf-8", newline="\n", delete=False,
-            ) as tmp:
-                staged = Path(tmp.name)
-                tmp.write(body)
-            _replace_with_retry(staged, path)
-        return "synced", str(path)
-    except (OSError, UnicodeError, RuntimeError) as exc:
-        return "failed", f"{path}: {exc}"
-    finally:
-        if staged is not None:
-            with suppress(OSError):
-                staged.unlink(missing_ok=True)
 
 
 def write_raw_handoff_md(name: str, raw_content: str) -> tuple[str, str, str]:
     """Write HANDOFF.md verbatim (no added headers/markers/timestamps) under handoff_lock."""
-    path = handoff_path(name)
-    data = raw_content.encode("utf-8")
-    new_rev = hashlib.sha256(data).hexdigest()
-    staged = None
-    try:
-        with handoff_lock(path):
-            if path.is_symlink():
-                return "failed", f"{path}: symlink refused", ""
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(
-                dir=path.parent, prefix=".handoff-", suffix=".tmp",
-                mode="wb", delete=False,
-            ) as tmp:
-                staged = Path(tmp.name)
-                tmp.write(data)
-            _replace_with_retry(staged, path)
-        return "synced", str(path), new_rev
-    except (OSError, UnicodeError, RuntimeError) as exc:
-        return "failed", f"{path}: {exc}", ""
-    finally:
-        if staged is not None:
-            with suppress(OSError):
-                staged.unlink(missing_ok=True)
+    return handoff_io.write_raw_handoff_to_path(handoff_path(name), raw_content)

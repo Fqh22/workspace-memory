@@ -478,7 +478,7 @@ _SKIP_CARD_SECTIONS = frozenset({
     "近期提交（仅供参考）",
     "近期提交",
 })
-_FILE_BULLET_RE = re.compile(r"^`([^`]+)`(?:\s*(?:——|—|--|-)\s*(.*))?$")
+_FILE_BULLET_RE = re.compile(r"^`([^`]+)`(?:\s*(?:——|—|--|-)\s*(.*))?$", re.DOTALL)
 _REF_BULLET_RE = re.compile(r"`session_id=([^`]+)`\s*·\s*`seq=(\d+)`")
 
 
@@ -488,34 +488,52 @@ def _parse_bullets(lines: list[str]) -> list[str]:
         s = raw.rstrip()
         if not s.strip():
             continue
-        if s.lstrip().startswith("- "):
+        # Keep indented nested bullets / continuations attached to their parent bullet.
+        if items and raw.startswith("  "):
+            items[-1] = items[-1] + "\n" + s[2:]
+        elif s.lstrip().startswith("- "):
             items.append(s.lstrip()[2:].strip())
-        elif items and raw.startswith("  "):
-            items[-1] = items[-1] + "\n" + s.strip()
         else:
             items.append(s.strip())
     return [x for x in items if x]
 
 
 def parse_card_checked(text: str) -> tuple[dict[str, Any], list[str]]:
-    """Parse a rendered managed checkpoint card back into meta fields and unrecognized headings."""
+    """Parse a rendered managed checkpoint card back into meta fields and unrecognized headings/prose."""
     blocks: list[tuple[str, list[str]]] = []
+    preamble: list[str] = []
     cur_heading: str | None = None
     cur_lines: list[str] = []
+    in_fence = False
+    unrecognized: list[str] = []
     for raw in (text or "").splitlines():
         stripped = raw.strip()
-        if re.match(r"^#{2,3}\s+\S", stripped):
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            if cur_heading is not None:
+                cur_lines.append(raw)
+            elif stripped:
+                preamble.append(raw)
+            continue
+        if (not in_fence) and re.match(r"^#{2,3}\s+\S", stripped):
             if cur_heading is not None:
                 blocks.append((cur_heading, cur_lines))
             cur_heading = stripped
             cur_lines = []
+        elif (not in_fence) and re.match(r"^(?:#|#{4,6})\s+\S", stripped):
+            unrecognized.append(stripped)
+            if cur_heading is not None:
+                cur_lines.append(raw)
         elif cur_heading is not None:
             cur_lines.append(raw)
+        elif stripped:
+            preamble.append(raw)
     if cur_heading is not None:
         blocks.append((cur_heading, cur_lines))
+    if preamble:
+        unrecognized.insert(0, "(preamble text)")
 
     meta: dict[str, Any] = {}
-    unrecognized: list[str] = []
     for heading, body_lines in blocks:
         title = re.sub(r"^#{2,3}\s+", "", heading).strip()
         key_l = title.lower()

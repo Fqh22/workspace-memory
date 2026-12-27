@@ -130,9 +130,9 @@ def test_cleanup() -> None:
 
     s = Store(tmp_db())
     old = (datetime.now().astimezone() - timedelta(days=40)).isoformat(timespec="seconds")
-    s.checkpoint_put("p", {"baseline": "b"})
-    s.remember("p", "session", "旧会话摘要", "很久以前的会话内容" * 5, ts=old)
-    s.remember("p", "decision", "旧决策", "决策不该被会话规则清掉", ts=old)
+    s.checkpoint_put("p-cleanup", {"baseline": "b"})
+    s.remember("p-cleanup", "session", "旧会话摘要", "很久以前的会话内容" * 5, ts=old)
+    s.remember("p-cleanup", "decision", "旧决策", "决策不该被会话规则清掉", ts=old)
 
     plan = cleanup.plan(s)
     reasons = {c["reason"] for c in plan["candidates"]}
@@ -146,7 +146,7 @@ def test_cleanup() -> None:
     check("软删除为 archived", row["status"] == "archived")
     mid = int(row["id"])
     # 关键词是共用的（"会话"在别处也出现），所以只断言"这一条"检索不到
-    check("归档后检索不到", all(m.id != mid for m in s.recall("很久以前的会话", project="p")))
+    check("归档后检索不到", all(m.id != mid for m in s.recall("很久以前的会话", project="p-cleanup")))
 
     check("可以恢复", s.restore_memory(int(mid)))
     check("恢复后又是 active", s._conn.execute(

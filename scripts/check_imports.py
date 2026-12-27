@@ -95,17 +95,30 @@ def find_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
 
 def main() -> int:
     files = sorted(SRC.glob("*.py"))
-    known = {p.stem for p in files}
+    subpackages = sorted(p for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists())
+    known = {p.stem for p in files} | {sub.name for sub in subpackages}
     edges = {p.stem: imports_of(p, known) for p in files}
 
-    # 子包（目前只有 engine）：整包当作一个节点，依赖合并
-    for sub in sorted(p for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()):
+    sub_cycle_problems: list[str] = []
+    for sub in subpackages:
         deps: set[str] = set()
-        for p in sorted(sub.glob("*.py")):
-            deps |= imports_of(p, known)
+        sub_mods = {p.stem: p for p in sorted(sub.rglob("*.py"))}
+        sub_edges: dict[str, set[str]] = {}
+        for mod_name, py_file in sub_mods.items():
+            deps |= imports_of(py_file, known) - {sub.name}
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            local_deps: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level > 0 and node.module:
+                    head = node.module.split(".")[0]
+                    if head in sub_mods and head != mod_name:
+                        local_deps.add(head)
+            sub_edges[mod_name] = local_deps
         edges[sub.name] = deps
+        for cyc in find_cycles(sub_edges):
+            sub_cycle_problems.append(f"子包 {sub.name} 循环依赖：" + " → ".join(cyc))
 
-    problems: list[str] = []
+    problems: list[str] = list(sub_cycle_problems)
     notes: list[str] = []
 
     print(f"依赖检查：{len(edges)} 个单元，{sum(len(v) for v in edges.values())} 条内部依赖")
@@ -113,8 +126,8 @@ def main() -> int:
     cycles = find_cycles(edges)
     if cycles:
         problems.extend("循环依赖：" + " → ".join(c) for c in cycles)
-    else:
-        print("  ✓ 无循环依赖")
+    elif not sub_cycle_problems:
+        print("  ✓ 无循环依赖（含子包内部相对导入）")
 
     core_bad = []
     for mod in CORE:
@@ -130,12 +143,11 @@ def main() -> int:
 
     line_bad = []
     for p in sorted(SRC.rglob("*.py")):
-        if p.name == "__init__.py":
-            continue
         cnt = len(p.read_text(encoding="utf-8").splitlines())
-        limit = LINE_LIMIT_EXCEPTIONS.get(p.stem, MAX_FILE_LINES)
+        rel = p.relative_to(ROOT).as_posix()
+        limit = LINE_LIMIT_EXCEPTIONS.get(rel, LINE_LIMIT_EXCEPTIONS.get(p.stem, MAX_FILE_LINES))
         if cnt > limit:
-            line_bad.append((p.relative_to(ROOT).as_posix(), cnt, limit))
+            line_bad.append((rel, cnt, limit))
     for rel, cnt, limit in line_bad:
         problems.append(f"文件超行数上限：{rel} ({cnt} > {limit})")
     if not line_bad:

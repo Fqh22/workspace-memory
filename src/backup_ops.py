@@ -38,6 +38,15 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _sqlite_ro_uri(path: Path) -> str:
+    """Build a SQLite read-only URI safe for Windows UNC paths and mapped drives."""
+    uri = path.resolve().as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        # SQLite requires empty authority (four slashes) for UNC shares: file:////server/share/...
+        uri = "file:////" + uri[len("file://"):]
+    return uri + "?mode=ro"
+
+
 def _assert_no_reparse_in_chain(path: Path) -> None:
     """Reject symlinks / junctions anywhere along the existing path prefix."""
     cur = path
@@ -54,10 +63,14 @@ def _assert_no_reparse_in_chain(path: Path) -> None:
 
 
 def _prune_old_snapshots(root: Path, keep: int) -> int:
+    """Rotate only complete wm-backup-* snapshots containing manifest.json."""
     if int(keep) <= 0 or not root.is_dir():
         return 0
     existing = sorted(
-        (p for p in root.iterdir() if p.is_dir() and p.name.startswith("wm-backup-")),
+        (
+            p for p in root.iterdir()
+            if p.is_dir() and p.name.startswith("wm-backup-") and (p / "manifest.json").is_file()
+        ),
         key=lambda p: p.name,
     )
     excess = len(existing) - int(keep)
@@ -111,8 +124,9 @@ def backup_workspace_data(
     *,
     keep: int = 14,
     mirror_dir: str | Path | None = None,
+    allow_mirror_failure: bool = False,
 ) -> dict[str, Any]:
-    """Create a verified WAL-merged local backup of memory.db and project metadata."""
+    """Create a verified WAL-merged local backup of memory.db and project metadata atomically."""
     root = Path(dest_dir) if dest_dir is not None else (store.db_path.parent / "backup" / "snapshots")
     root.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -121,72 +135,92 @@ def backup_workspace_data(
     while snap_dir.exists():
         snap_dir = root / f"wm-backup-{stamp}-{seq}"
         seq += 1
-    snap_dir.mkdir(parents=True, exist_ok=False)
 
-    snap_db = snap_dir / "memory.db"
-    src_conn = sqlite3.connect(str(store.db_path))
-    dst_conn = sqlite3.connect(str(snap_db))
+    partial = root / f".partial-{uuid.uuid4().hex}"
     try:
-        src_conn.backup(dst_conn)
-    finally:
-        dst_conn.close()
-        src_conn.close()
+        partial.mkdir(parents=False, exist_ok=False)
+        snap_db = partial / "memory.db"
+        src_conn = sqlite3.connect(str(store.db_path))
+        dst_conn = sqlite3.connect(str(snap_db))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
 
-    chk_conn = sqlite3.connect(str(snap_db))
-    try:
-        quick = str((chk_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
-    finally:
-        chk_conn.close()
-    if quick.lower() != "ok":
-        raise RuntimeError(f"Backup SQLite quick_check failed: {quick}")
+        chk_conn = sqlite3.connect(_sqlite_ro_uri(snap_db), uri=True)
+        try:
+            quick = str((chk_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
+        finally:
+            chk_conn.close()
+        if quick.lower() != "ok":
+            raise RuntimeError(f"Backup SQLite quick_check failed: {quick}")
 
-    files: list[dict[str, Any]] = [{
-        "name": snap_db.name,
-        "bytes": snap_db.stat().st_size,
-        "sha256": _file_sha256(snap_db),
-    }]
-    for extra in (projects_mod.REGISTRY_FILE, projects_mod.ALIAS_FILE):
-        if extra.is_file() and not extra.is_symlink():
-            dst = snap_dir / extra.name
-            shutil.copy2(extra, dst)
-            files.append({
-                "name": dst.name,
-                "bytes": dst.stat().st_size,
-                "sha256": _file_sha256(dst),
-            })
+        files: list[dict[str, Any]] = [{
+            "name": snap_db.name,
+            "bytes": snap_db.stat().st_size,
+            "sha256": _file_sha256(snap_db),
+        }]
+        for extra in (projects_mod.REGISTRY_FILE, projects_mod.ALIAS_FILE):
+            if extra.is_file() and not extra.is_symlink():
+                dst = partial / extra.name
+                shutil.copy2(extra, dst)
+                files.append({
+                    "name": dst.name,
+                    "bytes": dst.stat().st_size,
+                    "sha256": _file_sha256(dst),
+                })
 
-    manifest = {
-        "created_at": schema.now_iso(),
-        "store_id": store.store_id(),
-        "stats": store.stats(),
-        "quick_check": quick,
-        "files": files,
-    }
-    _atomic_write_json(snap_dir / "manifest.json", manifest)
+        manifest = {
+            "created_at": schema.now_iso(),
+            "store_id": store.store_id(),
+            "stats": store.stats(),
+            "quick_check": quick,
+            "files": files,
+        }
+        _atomic_write_json(partial / "manifest.json", manifest)
+        os.replace(partial, snap_dir)
+    except Exception:
+        if partial.exists():
+            shutil.rmtree(partial, ignore_errors=True)
+        raise
 
     pruned = _prune_old_snapshots(root, keep)
     result: dict[str, Any] = {
         "ok": True,
+        "primaryOk": True,
         "path": str(snap_dir),
         "files": [f["name"] for f in files],
         "quickCheck": quick,
         "pruned": pruned,
     }
     if mirror_dir is not None and str(mirror_dir).strip():
-        mirror_path, mirror_pruned = _copy_verified_mirror(snap_dir, root, mirror_dir, manifest, keep)
-        result["mirrorPath"] = mirror_path
-        result["mirrorPruned"] = mirror_pruned
+        try:
+            mirror_path, mirror_pruned = _copy_verified_mirror(snap_dir, root, mirror_dir, manifest, keep)
+            result["mirrorOk"] = True
+            result["mirrorPath"] = mirror_path
+            result["mirrorPruned"] = mirror_pruned
+        except Exception as exc:  # noqa: BLE001
+            if not allow_mirror_failure:
+                raise
+            result["ok"] = False
+            result["mirrorOk"] = False
+            result["mirrorError"] = str(exc)
     return result
 
 
 def verify_backup_snapshot(snapshot_dir: str | Path) -> dict[str, Any]:
-    """Verify manifest.json file sizes, SHA-256 checksums, and SQLite quick_check."""
+    """Verify manifest.json file sizes, SHA-256 checksums, reparse safety, and SQLite quick_check."""
     snap = Path(snapshot_dir)
     errors: list[str] = []
-    manifest_path = snap / "manifest.json"
     if not snap.is_dir():
         return {"ok": False, "path": str(snap), "errors": [f"Snapshot directory not found: {snap}"]}
-    if not manifest_path.is_file():
+    try:
+        _assert_no_reparse_in_chain(snap)
+    except ValueError as exc:
+        return {"ok": False, "path": str(snap), "errors": [str(exc)]}
+    manifest_path = snap / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
         return {"ok": False, "path": str(snap), "errors": [f"Missing manifest.json in {snap}"]}
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -211,6 +245,9 @@ def verify_backup_snapshot(snapshot_dir: str | Path) -> dict[str, Any]:
         if not fpath.is_file() or fpath.is_symlink():
             errors.append(f"Missing or symlinked snapshot file: {name}")
             continue
+        if hasattr(fpath, "is_junction") and fpath.is_junction():
+            errors.append(f"Junction snapshot file rejected: {name}")
+            continue
         actual_bytes = fpath.stat().st_size
         exp_bytes = entry.get("bytes")
         if exp_bytes is not None and actual_bytes != int(exp_bytes):
@@ -231,7 +268,7 @@ def verify_backup_snapshot(snapshot_dir: str | Path) -> dict[str, Any]:
     elif not errors:
         db_path = snap / "memory.db"
         try:
-            chk_conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+            chk_conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True)
             try:
                 quick = str((chk_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
             finally:
@@ -266,14 +303,52 @@ def _atomic_copy_file(src: Path, dst: Path) -> None:
                 pass
 
 
+def _raw_pre_restore_backup(db_path: Path, keep: int = 5) -> str:
+    """Copy existing DB/WAL/SHM and metadata raw without opening or quick-checking a damaged DB."""
+    root = db_path.parent / "backup" / "pre-restore"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = root / f"wm-backup-{stamp}"
+    seq = 1
+    while dest.exists():
+        dest = root / f"wm-backup-{stamp}-{seq}"
+        seq += 1
+    partial = root / f".partial-{uuid.uuid4().hex}"
+    copied: list[str] = []
+    try:
+        partial.mkdir(parents=False, exist_ok=False)
+        for src in (
+            db_path,
+            Path(str(db_path) + "-wal"),
+            Path(str(db_path) + "-shm"),
+            projects_mod.REGISTRY_FILE,
+            projects_mod.ALIAS_FILE,
+        ):
+            if src.is_file() and not src.is_symlink():
+                shutil.copy2(src, partial / src.name)
+                copied.append(src.name)
+        _atomic_write_json(partial / "manifest.json", {
+            "created_at": schema.now_iso(),
+            "kind": "pre-restore-raw",
+            "files": copied,
+        })
+        os.replace(partial, dest)
+    except Exception:
+        if partial.exists():
+            shutil.rmtree(partial, ignore_errors=True)
+        raise
+    _prune_old_snapshots(root, keep)
+    return str(dest)
+
+
 def restore_workspace_backup(
-    store: Any,
+    target: Any,
     snapshot_dir: str | Path,
     *,
     verify_only: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Verify a backup snapshot and optionally restore it after saving a pre-restore backup."""
+    """Verify a backup snapshot and optionally restore it (works even when the live DB is corrupt)."""
     check = verify_backup_snapshot(snapshot_dir)
     if not check["ok"]:
         raise ValueError("Backup verification failed: " + "; ".join(check["errors"]))
@@ -292,38 +367,78 @@ def restore_workspace_backup(
             "quickCheck": check["quickCheck"],
         }
 
-    pre = backup_workspace_data(
-        store,
-        dest_dir=store.db_path.parent / "backup" / "pre-restore",
-        keep=5,
-    )
+    is_store = hasattr(target, "db_path") and hasattr(target, "_lock")
+    db_path = Path(target.db_path) if is_store else Path(target)
+    pre_path = _raw_pre_restore_backup(db_path, keep=5)
     snap_db = snap / "memory.db"
-    src_conn = sqlite3.connect(snap_db.resolve().as_uri() + "?mode=ro", uri=True)
-    dst_conn = sqlite3.connect(str(store.db_path))
-    try:
-        with store._lock:
-            src_conn.backup(dst_conn)
-            quick = str((dst_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
-            if quick.lower() != "ok":
-                raise RuntimeError(f"Post-restore SQLite quick_check failed: {quick}")
-    finally:
-        dst_conn.close()
-        src_conn.close()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    replaced_raw = False
 
+    def _apply_db() -> str:
+        nonlocal replaced_raw
+        try:
+            src_conn = sqlite3.connect(_sqlite_ro_uri(snap_db), uri=True)
+            dst_conn = sqlite3.connect(str(db_path))
+            try:
+                src_conn.backup(dst_conn)
+                q = str((dst_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
+                if q.lower() != "ok":
+                    raise RuntimeError(f"Post-restore SQLite quick_check failed: {q}")
+                return q
+            finally:
+                dst_conn.close()
+                src_conn.close()
+        except sqlite3.DatabaseError:
+            # Target DB header or schema is unreadable: replace files atomically after closing connections.
+            if is_store:
+                try:
+                    target.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            for sidecar in (Path(str(db_path) + "-wal"), Path(str(db_path) + "-shm")):
+                if sidecar.exists():
+                    sidecar.unlink()
+            _atomic_copy_file(snap_db, db_path)
+            replaced_raw = True
+            chk = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True)
+            try:
+                q = str((chk.execute("PRAGMA quick_check").fetchone() or [""])[0])
+            finally:
+                chk.close()
+            if q.lower() != "ok":
+                raise RuntimeError(f"Post-restore SQLite quick_check failed: {q}")
+            return q
+
+    if is_store:
+        with target._lock:
+            quick = _apply_db()
+    else:
+        quick = _apply_db()
+
+    verified_set = set(check["files"])
     restored_meta: list[str] = []
+    removed_meta: list[str] = []
     for meta_file in (projects_mod.REGISTRY_FILE, projects_mod.ALIAS_FILE):
-        candidate = snap / meta_file.name
-        if candidate.is_file() and not candidate.is_symlink():
+        if meta_file.name in verified_set:
+            candidate = snap / meta_file.name
             _atomic_copy_file(candidate, meta_file)
             restored_meta.append(meta_file.name)
+        elif meta_file.is_file() and not meta_file.is_symlink():
+            meta_file.unlink()
+            removed_meta.append(meta_file.name)
 
-    store._invalidate_vec_cache()
+    projects_mod._CACHE["at"] = 0.0
+    projects_mod._CACHE["dirs"] = []
+    if is_store and not replaced_raw:
+        target._invalidate_vec_cache()
     return {
         "ok": True,
         "verified": True,
         "applied": True,
+        "replacedRaw": replaced_raw,
         "path": str(snap),
-        "preRestoreBackup": pre["path"],
+        "preRestoreBackup": pre_path,
         "files": ["memory.db", *restored_meta],
+        "removedMeta": removed_meta,
         "quickCheck": quick,
     }

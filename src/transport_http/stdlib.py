@@ -10,7 +10,6 @@ from typing import Any, Callable
 from .asgi import serve_uvicorn
 from .guard import (
     CONN_TIMEOUT_SEC,
-    DEFAULT_PROTOCOL_VERSION,
     MAX_BODY_BYTES,
     _BodyTooLarge,
     _is_quiet_probe,
@@ -18,6 +17,7 @@ from .guard import (
     _read_chunked,
     _wants_sse_only,
     evaluate_request,
+    sanitize_protocol_version,
 )
 
 
@@ -89,7 +89,7 @@ def serve_http(
                 res = resp.get("result")
                 if isinstance(res, dict) and isinstance(res.get("protocolVersion"), str):
                     ver = res["protocolVersion"].strip()
-            return {"MCP-Protocol-Version": ver or DEFAULT_PROTOCOL_VERSION}
+            return {"MCP-Protocol-Version": sanitize_protocol_version(ver)}
 
         def _json(
             self,
@@ -167,6 +167,14 @@ def serve_http(
                 self._json(403, {"ok": False, "error": "forbidden"}, close=True)
             return True
 
+        def do_HEAD(self) -> None:  # noqa: N802
+            if self._forbidden():
+                return
+            self.send_response(405)
+            self.send_header("Allow", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_OPTIONS(self) -> None:  # noqa: N802
             if self._forbidden():
                 return
@@ -209,7 +217,7 @@ def serve_http(
                 return
             bare = self.path.split("?", 1)[0].rstrip("/")
             if bare not in ("/mcp", ""):
-                self._json(404, {"ok": False, "error": "not found"})
+                self._json(404, {"ok": False, "error": "not found"}, close=True)
                 return
             transfer_enc = (self.headers.get("Transfer-Encoding") or "").lower()
             try:
@@ -227,6 +235,10 @@ def serve_http(
                                          "error": {"code": -32600, "message": "Request body too large"}}, close=True)
                         return
                     raw = self.rfile.read(n) if n else b""
+                    if len(raw) != n:
+                        self._json(400, {"jsonrpc": "2.0", "id": None,
+                                         "error": {"code": -32600, "message": "Truncated request body"}}, close=True)
+                        return
             except _BodyTooLarge:
                 self._json(413, {"jsonrpc": "2.0", "id": None,
                                  "error": {"code": -32600, "message": "Request body too large"}}, close=True)
@@ -245,7 +257,7 @@ def serve_http(
                 self._json(400, {"jsonrpc": "2.0", "id": None,
                                  "error": {"code": -32600, "message": "Invalid Request"}})
                 return
-            if isinstance(req, list) and not all(isinstance(x, dict) for x in req):
+            if isinstance(req, list) and (not req or not all(isinstance(x, dict) for x in req)):
                 self._json(400, {"jsonrpc": "2.0", "id": None,
                                  "error": {"code": -32600, "message": "Invalid Request"}})
                 return
@@ -256,7 +268,8 @@ def serve_http(
                     if isinstance(req, list)
                     else req.get("method") == "initialize"
                 )
-                if req_sid and not has_init and not _touch_session(req_sid):
+                batch_has_non_init = isinstance(req, list) and any(x.get("method") != "initialize" for x in req)
+                if req_sid and (not has_init or batch_has_non_init) and not _touch_session(req_sid):
                     log_fn("http session not found (client should re-initialize)")
                     err_id = req.get("id") if isinstance(req, dict) else None
                     self._json(
@@ -270,7 +283,9 @@ def serve_http(
                 if isinstance(req, list):
                     out = [r for r in (dispatch_fn(x) for x in req) if r is not None]
                     extra = self._protocol_headers(out[0] if out else None)
-                    if req_sid:
+                    if any(isinstance(r, dict) and "result" in r and isinstance(r["result"], dict) and "protocolVersion" in r["result"] for r in out):
+                        extra["Mcp-Session-Id"] = _new_session()
+                    elif req_sid:
                         extra["Mcp-Session-Id"] = req_sid
                     if out:
                         if use_sse:

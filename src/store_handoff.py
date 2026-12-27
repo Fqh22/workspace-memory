@@ -198,11 +198,13 @@ class HandoffMixin:
     def _managed_disk_drifted(
         disk_text: str | None, disk_rev: str, prev_cp: Any | None,
     ) -> bool:
-        """Detect whether a managed checkpoint HANDOFF.md was edited externally since last sync."""
-        if prev_cp is None or disk_text is None:
+        """Detect whether a managed checkpoint HANDOFF.md differs from SQLite state."""
+        if disk_text is None:
             return False
         if not projects_mod.is_managed_checkpoint_handoff(disk_text):
             return False
+        if prev_cp is None:
+            return True
         prev_meta = prev_cp.meta if isinstance(prev_cp.meta, dict) else {}
         pub_rev = prev_meta.get("published_revision")
         if isinstance(pub_rev, str) and pub_rev:
@@ -322,7 +324,14 @@ class HandoffMixin:
         outcome = publication if publication is not None else {}
         base_text = str(meta.get("baseline") or "").strip()
 
+        prev_disk_bytes: bytes | None = None
+        wrote_disk = False
         if render_handoff:
+            if ho_path.is_file() and not ho_path.is_symlink():
+                try:
+                    prev_disk_bytes = ho_path.read_bytes()
+                except OSError:
+                    prev_disk_bytes = None
             md_content = (
                 projects_mod.checkpoint_baseline_header() + base_text
                 + projects_mod.CHECKPOINT_CARD_SEPARATOR + card_text
@@ -339,6 +348,7 @@ class HandoffMixin:
             if status in ("conflict", "failed"):
                 return (prev.id if prev else 0), False, card_text
             if status == "synced":
+                wrote_disk = True
                 _, new_rev = projects_mod.read_handoff_md(ho_path)
                 if new_rev and new_rev != projects_mod.MISSING_REVISION:
                     meta["published_revision"] = new_rev
@@ -346,86 +356,103 @@ class HandoffMixin:
                 meta.pop("published_revision", None)
             meta_json = json.dumps(meta, ensure_ascii=False, sort_keys=True)
 
-        with self._lock:
-            try:
-                created = prev is None
-                body_changed = False
-                if created:
-                    mid, _ = self.remember(
-                        project, "checkpoint", title, card_text,
-                        session_id=session_id, source=source, meta=meta,
-                    )
-                else:
-                    mid = prev.id
-                    new_hash = self._hash(project, title, card_text)
-                    dup = self._conn.execute(
-                        "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
-                        (new_hash, mid),
-                    ).fetchone()
-                    if dup:
-                        mid = int(dup["id"])
-                        pre_old = [
-                            int(r["id"])
-                            for r in self._conn.execute(
-                                "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active' AND id != ?",
-                                (project, mid),
-                            ).fetchall()
-                        ]
-                        for i in range(0, len(pre_old), 400):
-                            chunk = pre_old[i : i + 400]
-                            ph = ",".join("?" * len(chunk))
+        try:
+            with self._lock:
+                try:
+                    created = prev is None
+                    body_changed = False
+                    if created:
+                        mid, is_new = self.remember(
+                            project, "checkpoint", title, card_text,
+                            session_id=session_id, source=source, meta=meta, revive=True,
+                        )
+                        if not is_new:
                             self._conn.execute(
-                                f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? WHERE id IN ({ph})",
-                                (mid, ts, *chunk),
+                                "UPDATE memories SET kind='checkpoint', title=?, content=?, meta_json=?, "
+                                "status='active', superseded_by=NULL, updated_at=?, source=?, session_id=? WHERE id=?",
+                                (title, card_text, meta_json, ts, source, session_id, mid),
                             )
-                            self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
-                        self._conn.execute(
-                            "UPDATE memories SET title=?, status='active', meta_json=?, updated_at=?, session_id=? WHERE id=?",
-                            (title, meta_json, ts, session_id, mid),
-                        )
-                        body_changed = True
-                    else:
-                        body_changed = (prev.content or "") != card_text
-                        self._conn.execute(
-                            "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, "
-                            "status='active', updated_at=?, source=?, session_id=? WHERE id=?",
-                            (title, card_text, new_hash, meta_json, ts, source, session_id, mid),
-                        )
-                        if body_changed:
                             self._fts_put(mid, title, card_text)
-                    self._touch_project(project, ts)
+                            self._touch_project(project, ts)
+                            body_changed = True
+                    else:
+                        mid = prev.id
+                        new_hash = self._hash(project, title, card_text)
+                        dup = self._conn.execute(
+                            "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
+                            (new_hash, mid),
+                        ).fetchone()
+                        if dup:
+                            mid = int(dup["id"])
+                            pre_old = [
+                                int(r["id"])
+                                for r in self._conn.execute(
+                                    "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active' AND id != ?",
+                                    (project, mid),
+                                ).fetchall()
+                            ]
+                            for i in range(0, len(pre_old), 400):
+                                chunk = pre_old[i : i + 400]
+                                ph = ",".join("?" * len(chunk))
+                                self._conn.execute(
+                                    f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? WHERE id IN ({ph})",
+                                    (mid, ts, *chunk),
+                                )
+                                self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                            self._conn.execute(
+                                "UPDATE memories SET kind='checkpoint', title=?, content=?, meta_json=?, "
+                                "status='active', superseded_by=NULL, updated_at=?, source=?, session_id=? WHERE id=?",
+                                (title, card_text, meta_json, ts, source, session_id, mid),
+                            )
+                            self._fts_put(mid, title, card_text)
+                            body_changed = True
+                        else:
+                            body_changed = (prev.content or "") != card_text
+                            self._conn.execute(
+                                "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, "
+                                "status='active', superseded_by=NULL, updated_at=?, source=?, session_id=? WHERE id=?",
+                                (title, card_text, new_hash, meta_json, ts, source, session_id, mid),
+                            )
+                            if body_changed:
+                                self._fts_put(mid, title, card_text)
+                        self._touch_project(project, ts)
 
-                old_cp = [
-                    int(r["id"])
-                    for r in self._conn.execute(
-                        "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active' AND id != ?",
-                        (project, mid),
-                    ).fetchall()
-                ]
-                for i in range(0, len(old_cp), 400):
-                    chunk = old_cp[i : i + 400]
-                    ph = ",".join("?" * len(chunk))
-                    self._conn.execute(
-                        f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? WHERE id IN ({ph})",
-                        (mid, ts, *chunk),
-                    )
-                    self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-            if body_changed or old_cp:
-                self._invalidate_vec_cache()
+                    old_cp = [
+                        int(r["id"])
+                        for r in self._conn.execute(
+                            "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active' AND id != ?",
+                            (project, mid),
+                        ).fetchall()
+                    ]
+                    for i in range(0, len(old_cp), 400):
+                        chunk = old_cp[i : i + 400]
+                        ph = ",".join("?" * len(chunk))
+                        self._conn.execute(
+                            f"UPDATE memories SET status='superseded', superseded_by=?, updated_at=? WHERE id IN ({ph})",
+                            (mid, ts, *chunk),
+                        )
+                        self._conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
+                if body_changed or old_cp:
+                    self._invalidate_vec_cache()
+
+            if render_handoff:
+                self.put_handoff(
+                    project, card_text, session_id=session_id,
+                    source=f"checkpoint#{mid}", meta={"checkpoint_id": mid},
+                    expected_revision=expected_revision, publication=outcome,
+                    _write_file=False, _baseline_override=base_text,
+                )
+        except Exception:
+            if wrote_disk:
+                projects_mod.restore_raw_bytes(ho_path, prev_disk_bytes)
+            raise
 
         if reembed:
             self.schedule_reembed(mid, title, card_text)
-        if render_handoff:
-            self.put_handoff(
-                project, card_text, session_id=session_id,
-                source=f"checkpoint#{mid}", meta={"checkpoint_id": mid},
-                expected_revision=expected_revision, publication=outcome,
-                _write_file=False, _baseline_override=base_text,
-            )
         if draft and (not render_handoff or outcome.get("status") == "synced"):
             draft_meta = json.dumps(draft.meta, ensure_ascii=False, sort_keys=True)
             with self._lock:

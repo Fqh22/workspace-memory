@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
+import socket
 import socketserver
 import sys
 import threading
@@ -25,9 +27,19 @@ _LOOPBACK_NAMES = frozenset({
 TOKEN_ENV = "DSH_RAG_TOKEN"
 TOKEN_SUFFIX = "TOKEN"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+_PROTO_VER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MAX_SESSIONS = 1024
 MAX_BODY_BYTES = 4 * 1024 * 1024
 CONN_TIMEOUT_SEC = 60.0
+
+
+def sanitize_protocol_version(raw: Any) -> str:
+    """Allow only safe ASCII protocol version tokens to prevent header injection/splitting."""
+    if isinstance(raw, str):
+        val = raw.strip()
+        if _PROTO_VER_RE.fullmatch(val):
+            return val
+    return DEFAULT_PROTOCOL_VERSION
 
 
 class _BodyTooLarge(ValueError):
@@ -207,10 +219,16 @@ def evaluate_request(
 
 
 class LocalThreadingHTTPServer(ThreadingHTTPServer):
-    """Loopback-friendly HTTP server avoiding blocking reverse-DNS in socket.getfqdn()."""
+    """Loopback-friendly HTTP server (IPv4/IPv6) avoiding blocking reverse-DNS in socket.getfqdn()."""
 
     allow_reuse_address = True
     daemon_threads = True
+
+    def __init__(self, server_address: Any, RequestHandlerClass: Any, bind_and_activate: bool = True) -> None:
+        host = str(server_address[0]) if isinstance(server_address, tuple) and server_address else ""
+        if ":" in host:
+            self.address_family = socket.AF_INET6
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
 
     def server_bind(self) -> None:
         socketserver.TCPServer.server_bind(self)

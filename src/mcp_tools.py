@@ -103,6 +103,8 @@ def make_handlers(
                 active_only=not bool(args.get("include_superseded")),
                 include_workspace=bool(args.get("include_workspace")),
             )
+            if ms and args.get("record_usage") is not False:
+                get_store()._touch_usage([m.id for m in ms])
             if not ms:
                 return ok(_t("No matching active memories found.", "未检索到匹配的生效记忆。"))
             head = _t(
@@ -149,7 +151,7 @@ def make_handlers(
         if prio_arg and prio_arg not in ("normal", "guardrail"):
             return err(_t("priority must be 'normal' or 'guardrail'.", "priority 只能是 normal 或 guardrail"))
         raw_proj = (args.get("project") or "").strip()
-        if not raw_proj and scope_arg == "workspace":
+        if scope_arg == "workspace" and raw_proj not in ("工作区", "workspace"):
             project = "工作区" if envcfg.lang() == "zh" else "workspace"
         else:
             project = raw_proj or default_proj

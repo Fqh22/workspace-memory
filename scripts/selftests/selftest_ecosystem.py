@@ -626,7 +626,7 @@ def main() -> int:
                 subprocess.run(
                     [PY, "-B", "-c", title_script, str(base / "zh.db")],
                     cwd=ROOT,
-                    env=clean_env(**env_base, WORKSPACE_MEMORY_LANG="zh"),
+                    env=clean_env(**{**env_base, "WORKSPACE_MEMORY_HANDOFFS_ROOT": str(base / "cards-zh")}, WORKSPACE_MEMORY_LANG="zh"),
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

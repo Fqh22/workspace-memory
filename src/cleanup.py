@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import envcfg
+import schema
 
 
 def _t(en: str, zh: str) -> str:
@@ -45,12 +46,11 @@ _TEST_NOISE_PREFIXES = ("【自检】", "[self-test]", "[selftest]")
 
 
 def _age_days(iso: str | None) -> float | None:
-    if not iso:
+    now = datetime.now().astimezone()
+    dt = schema.parse_iso_aware(iso, ref=now)
+    if dt is None:
         return None
-    try:
-        return (datetime.now().astimezone() - datetime.fromisoformat(iso)).total_seconds() / 86400
-    except ValueError:
-        return None
+    return (now - dt).total_seconds() / 86400
 
 
 def _has_checkpoint(conn: sqlite3.Connection, project: str) -> bool:
@@ -128,9 +128,13 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
                 f"第 {seen[r.namespace]} 张失效卡（保留最近 {policy['keep_handoffs']} 张）",
             ))
 
-    # 3) 失效 checkpoint：每项目只留最近 N 条
+    # 3) 失效 checkpoint：每项目只留最近 N 条（排除草稿历史，避免草稿挤掉正式 checkpoint）
     seen = {}
     for r in repo.scan(kinds=["checkpoint"], status="superseded"):
+        r_meta = getattr(r, "meta", None) or {}
+        r_src = str(getattr(r, "source", "") or "")
+        if (isinstance(r_meta, dict) and r_meta.get("draft")) or "draft" in r_src or r_src.endswith("-stop"):
+            continue
         seen[r.namespace] = seen.get(r.namespace, 0) + 1
         if seen[r.namespace] > policy["keep_superseded"]:
             add(r, "checkpoint-history", _t(
@@ -138,9 +142,9 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
                 f"第 {seen[r.namespace]} 条失效状态",
             ))
 
-    # 4) 过期草稿：写了没人确认
+    # 4) 过期草稿：按最近刷新时间 updated_at 判定
     for r in repo.scan(kinds=["checkpoint"], status="draft"):
-        age = _age_days(r.created_at) or 0
+        age = _age_days(r.updated_at or r.created_at) or 0
         if age >= policy["draft_days"]:
             add(r, "draft-expired", _t(
                 f"unconfirmed draft ({age:.0f} day(s) old)",
@@ -222,6 +226,12 @@ def plan(store=None, *, repo=None, **overrides: Any) -> dict[str, Any]:
             continue
         for g in globs:
             try:
+                # Literal bracket path (e.g. Next.js app/users/[id]/page.tsx) takes precedence over globbing.
+                if "[" in g and "*" not in g and "?" not in g:
+                    lit = (root / g).resolve()
+                    if lit.is_relative_to(root_res) and lit.exists():
+                        uncertain = True
+                        break
                 if any(root.glob(g)):
                     uncertain = True
                     break
@@ -402,9 +412,12 @@ def apply(store, result: dict[str, Any], drop_vectors: bool = True) -> dict[str,
                     chunk = draft_ids[i : i + 400]
                     ph = ",".join("?" * len(chunk))
                     conn.execute(
-                        f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
+                        f"UPDATE memories SET status='archived', updated_at=? WHERE id IN ({ph})",
                         (ts, *chunk),
                     )
+                    if drop_vectors:
+                        conn.execute(f"DELETE FROM vectors WHERE memory_id IN ({ph})", chunk)
+                store._fts_delete_many(draft_ids)
             conn.commit()
         except Exception:
             conn.rollback()

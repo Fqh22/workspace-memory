@@ -308,19 +308,20 @@ def test_file_first_crash_safety_and_manual_honesty(tmp_path: Path, monkeypatch)
     try:
         handlers = _make_handlers(store)
 
-        # 1. File-first crash safety: DB failure after file write leaves new file intact & triggers drift guard
+        # 1. File-first crash safety with rollback: DB failure after file write restores v1 & avoids disk_drifted lock
         store.checkpoint_put("crash-proj", {"goal": "v1"}, render_handoff=True, reembed=False)
         _, rev1 = store.published_handoff("crash-proj")
         with patch.object(store, "_touch_project", side_effect=sqlite3.OperationalError("simulated crash")):
             with pytest.raises(sqlite3.OperationalError):
                 store.checkpoint_put("crash-proj", {"goal": "v2"}, expected_revision=rev1)
         ho_text, rev2 = store.published_handoff("crash-proj")
-        assert "v2" in ho_text and rev2 != rev1
+        assert "v1" in ho_text and rev2 == rev1
         assert store.get_checkpoint("crash-proj").meta["goal"] == "v1"
-        with pytest.raises(projects_mod.HandoffConflict) as exc:
-            store.checkpoint_put("crash-proj", {"done": ["oops"]}, expected_revision=rev2)
-        assert exc.value.code == "disk_drifted"
-        assert "v2" in (proj / "HANDOFF.md").read_text(encoding="utf-8")
+        assert store.publish_state("crash-proj")["state"] == "synced"
+        # Next valid write with rev1 still succeeds cleanly without getting permanently wedged
+        pub_ok: dict[str, str] = {}
+        store.checkpoint_put("crash-proj", {"done": ["recovered"]}, expected_revision=rev1, publication=pub_ok)
+        assert pub_ok["status"] == "synced"
 
         # 2. Manual HANDOFF.md honesty: no fake snapshot, draft preserved, published_revision cleared
         did = store.checkpoint_draft("manual-honest", {"goal": "draft goal"})

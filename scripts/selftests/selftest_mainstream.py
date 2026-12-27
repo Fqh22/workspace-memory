@@ -177,6 +177,8 @@ def main() -> int:
                 "s = Store()\n"
                 "pub = {}\n"
                 "with closing(s._conn):\n"
+                "    s.sync_from_file('legacy')\n"
+                "    assert s.get_checkpoint('legacy').meta.get('baseline') == 'Legacy stack'\n"
                 "    s.checkpoint_put('legacy', {'goal': 'Upgraded'}, expected_revision=rev, publication=pub)\n"
                 "en_tok = card.est_tokens('a' * 1200)\n"
                 "zh_tok = card.est_tokens('测' * 320)\n"

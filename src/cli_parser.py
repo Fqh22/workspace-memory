@@ -160,6 +160,7 @@ def build_parser(server_version: str) -> argparse.ArgumentParser:
     p_bak = sub.add_parser("backup", help="Create a verified local backup of memory.db and project metadata")
     p_bak.add_argument("--output-dir", type=Path, default=None, help="Backup snapshots directory")
     p_bak.add_argument("--mirror-dir", type=Path, default=None, help="Optional off-repo private mirror directory")
+    p_bak.add_argument("--allow-mirror-failure", action="store_true", help="Keep primary snapshot ok flag when mirror copy fails")
     p_bak.add_argument("--keep", type=int, default=14, help="Number of snapshots to retain (default 14)")
 
     p_brs = sub.add_parser("backup-restore", help="Verify or restore a backup snapshot (dry-run by default)")
