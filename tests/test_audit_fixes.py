@@ -205,6 +205,11 @@ def test_snapshot_drift_sync_trim_and_server_disk_drifted(tmp_path: Path, monkey
         assert store.publish_state("proj")["state"] == "disk_drifted"
 
         # server.dispatch preserves code="disk_drifted" without misleading merge hint.
+        log_dir = tmp_path / "data" / "logs"
+        monkeypatch.setattr(server_mod, "_LOG_DIR", log_dir)
+        monkeypatch.setattr(server_mod, "_LOG_FILE", log_dir / "mcp.log")
+        monkeypatch.setattr(server_mod, "_ERROR_LOG_FILE", log_dir / "errors.log")
+        server_mod._configure_logging()
         monkeypatch.setattr(server_mod, "store", store)
         resp = server_mod.dispatch({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -214,6 +219,7 @@ def test_snapshot_drift_sync_trim_and_server_disk_drifted(tmp_path: Path, monkey
         assert sc["code"] == "disk_drifted"
         assert "Merge hint:" not in resp["result"]["content"][0]["text"]
     finally:
+        server_mod.close_logging()
         store.close()
 
 
