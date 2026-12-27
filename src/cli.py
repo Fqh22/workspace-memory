@@ -15,7 +15,6 @@
 """
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sqlite3
@@ -25,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cli_parser
 import envcfg
 import projects as projects_mod
 from store import DB_PATH, Store
@@ -78,182 +78,8 @@ def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] in HOOK_COMMANDS:
         return _run_hook(sys.argv[1])
     from mcp_schemas import SERVER_VERSION
-    ap = argparse.ArgumentParser(
-        description="Try demo, connect with setup, then run init, resume and doctor --plain.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "More commands (use COMMAND --help for options)\n"
-            "  Inspect      state  projects  overview  recent  get  schema  sessions\n"
-            "  Handoffs     handoff  handoff_put  pack  checkpoint  draft  relay\n"
-            "  Maintenance  update  prune  cleanup  restore  cache  hook  ingest\n\n"
-            "Run workspace-memory without arguments to serve MCP on stdio.\n"
-            "Use uvx workspace-memory --lite for a five-tool stdio server."
-        ),
-    )
-    ap.add_argument("--version", action="version", version=f"workspace-memory {SERVER_VERSION}")
-    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND", title="Commands")
-
+    ap = cli_parser.build_parser(SERVER_VERSION)
     import wm_onboard
-    wm_onboard.register(sub)
-    sub.add_parser("antigravity-hook", help="Read a native Antigravity event from stdin")
-    sub.add_parser("codex-hook", help="Read a Codex hook event from stdin")
-    sub.add_parser("claude-hook", help="Read a Claude Code hook event from stdin")
-    sub.add_parser("state")
-    sub.add_parser("projects")
-    sub.add_parser("overview")
-
-    p_h = sub.add_parser("handoff")
-    p_h.add_argument("--project", required=True)
-
-    p_r = sub.add_parser("recent")
-    p_r.add_argument("--project", default=None)
-    p_r.add_argument("--limit", type=int, default=30)
-
-    p_q = sub.add_parser("recall", help="Find decisions by query or --path in this project")
-    p_q.add_argument("--query", default="")
-    p_q.add_argument("--path")
-    p_q.add_argument("--all-projects", action="store_true")
-    p_q.add_argument("--project", default=None)
-    p_q.add_argument("--limit", type=int, default=10)
-
-    p_m = sub.add_parser("remember", help="Save a decision, optionally bound to a path")
-    p_m.add_argument("--project", required=True)
-    p_m.add_argument("--kind", default="fact")
-    p_m.add_argument("--path", action="append", help="Bind to a project-relative path or glob (repeatable)")
-    p_m.add_argument("--replace-paths", action="store_true", help="Replace all paths on a matching active memory")
-    p_m.add_argument("--supersedes-id", type=int, default=None, help="Mark an older memory id as superseded")
-    p_m.add_argument("--title", required=True)
-    p_m.add_argument("--content", required=True)
-
-    p_p = sub.add_parser("handoff_put")
-    p_p.add_argument("--project", required=True)
-    p_p.add_argument("--content", required=True)
-    p_p.add_argument("--expected-revision")
-
-    p_publish = sub.add_parser("handoff_publish", help="Publish a reviewed cross-client handoff summary")
-    p_publish.add_argument("--project", required=True)
-    p_publish.add_argument("--file", type=Path, required=True, help="Reviewed UTF-8 Markdown summary file")
-    p_publish.add_argument("--expected-revision", help="SHA-256 of existing HANDOFF.md")
-
-    p_u = sub.add_parser("update")
-    p_u.add_argument("--id", type=int, required=True)
-    p_u.add_argument("--title", default=None)
-    p_u.add_argument("--content", default=None)
-
-    # ---- 页面层（长文档：目录 + 块） ----
-    p_pg = sub.add_parser("pages", help="Long-document page layer: index/list/search/stats")
-    p_pg.add_argument("--project", required=True)
-    p_pg.add_argument("--dir", default=None, help="Directory to index")
-    p_pg.add_argument("--pattern", default="*.md")
-    p_pg.add_argument("--query", default=None)
-    p_pg.add_argument("--limit", type=int, default=20)
-    p_pg.add_argument("--reindex", action="store_true", help="Re-index unconditionally (ignore SHA)")
-
-    p_g = sub.add_parser("get")
-    p_g.add_argument("--id", type=int, required=True)
-
-    p_pr = sub.add_parser("prune")
-    p_pr.add_argument("--project", required=True)
-    p_pr.add_argument("--confirm", action="store_true")
-
-    # ---- v0.5：上下文包 / 结构化状态 / 缓存度量 ----
-    p_pk = sub.add_parser("pack")
-    p_pk.add_argument("--project", required=True)
-    p_pk.add_argument("--budget", type=int, default=3000)
-    p_pk.add_argument("--meta", action="store_true")
-
-    p_cp = sub.add_parser("checkpoint")
-    p_cp.add_argument("--project", required=True)
-    p_cp.add_argument("--json", default=None, help="JSON fields to write (omit to read)")
-    p_cp.add_argument("--session-id", default=None)
-    p_cp.add_argument("--expected-revision")
-
-    p_ca = sub.add_parser("cache")
-    p_ca.add_argument("--project", default=None)
-    p_ca.add_argument("--limit", type=int, default=20)
-
-    p_rl = sub.add_parser("relay")
-    p_rl.add_argument("--project", default=None)
-    p_rl.add_argument("--limit", type=int, default=100)
-
-    p_se = sub.add_parser("sessions")
-    p_se.add_argument("--project", default=None)
-    p_se.add_argument("--limit", type=int, default=20)
-
-    sub.add_parser("schema")
-
-    # ---- v0.6：体检 / 清理 / 恢复 / 草稿 ----
-    p_doc = sub.add_parser("doctor", help="Verify local configuration and store routing with --plain")
-    p_doc.add_argument("--plain", action="store_true", help="Show local client setup and diagnostic checks")
-    p_doc.add_argument("--probe", type=int, help="Opt in to inspecting N local DSH session logs")
-
-    p_cl = sub.add_parser("cleanup")
-    p_cl.add_argument("--apply", action="store_true", help="Apply soft-archival (default is dry-run plan)")
-    p_cl.add_argument("--purge", action="store_true", help="Hard-delete expired archived rows (irreversible)")
-    p_cl.add_argument("--session-days", type=int, default=None)
-    p_cl.add_argument("--hard-days", type=int, default=None)
-    p_cl.add_argument("--keep-handoffs", type=int, default=None)
-    p_cl.add_argument("--keep-superseded", type=int, default=None)
-    p_cl.add_argument("--draft-days", type=int, default=None)
-    p_cl.add_argument("--purge-days", type=int, default=None)
-    p_cl.add_argument("--stale-paths", action="store_true", help="Include decisions whose bound paths no longer exist")
-    p_cl.add_argument("--stale-feedback", action="store_true", help="Include memories with net negative feedback (stale > helpful)")
-
-    p_fb = sub.add_parser("feedback", help="Record retrieval quality feedback for a memory")
-    p_fb.add_argument("--id", type=int, required=True)
-    p_fb.add_argument("--rating", choices=("helpful", "stale"), required=True)
-
-    p_exp = sub.add_parser("export", help="Export a portable project memory bundle (JSON)")
-    p_exp.add_argument("--project", required=True)
-    p_exp.add_argument("--output", type=Path, required=True)
-    p_exp.add_argument("--no-redact", action="store_true", help="Keep raw home paths and secret-like tokens")
-    p_exp.add_argument("--include-superseded", action="store_true", help="Include superseded memory records")
-
-    p_imp = sub.add_parser("import", help="Import a portable project memory bundle (JSON)")
-    p_imp.add_argument("--file", type=Path, required=True)
-    p_imp.add_argument("--project", default=None, help="Override target project name")
-    p_imp.add_argument("--write-handoff", action="store_true", help="Write/sync HANDOFF.md on import")
-    p_imp.add_argument("--dry-run", action="store_true", help="Preview import counts without writing")
-
-    p_rs = sub.add_parser("restore")
-    p_rs.add_argument("--id", type=int, required=True)
-
-    p_dr = sub.add_parser("draft")
-    p_dr.add_argument("--project", required=True)
-    p_dr.add_argument("--promote", action="store_true")
-    p_dr.add_argument("--drop", action="store_true")
-    p_dr.add_argument("--expected-revision")
-
-    p_hk = sub.add_parser("hook")
-    p_hk.add_argument("--text", default="")
-    p_hk.add_argument("--cwd", default="")
-
-    # 轻量 Hook 入口：输出单行新鲜度红绿灯与在途打卡（供 SessionStart / post-commit 使用）
-    p_st = sub.add_parser("status", help="Check freshness and hook activity with --stats --plain")
-    p_st.add_argument("--project", default="")
-    p_st.add_argument("--worktree", default="")
-    p_st.add_argument("--plain", action="store_true")
-    p_st.add_argument("--stats", action="store_true", help="Include recent MCP writes and cumulative hook counts")
-
-    # 变更记录 → 记忆（增量、不调模型）
-    p_ing = sub.add_parser("ingest")
-    p_ing.add_argument("--project", default="")
-    p_ing.add_argument("--file", default="")
-    p_ing.add_argument("--root", default="")
-    p_ing.add_argument("--limit", type=int, default=0)
-    p_ing.add_argument("--all-entries", action="store_true")
-    p_ing.add_argument("--dry-run", action="store_true")
-
-    # 项目注册与合并
-    p_proj = sub.add_parser("project", help="Register subdirectory projects or merge renamed projects")
-    p_proj_sub = p_proj.add_subparsers(dest="project_cmd", required=True)
-    p_proj_merge = p_proj_sub.add_parser("merge", help="Merge old project records into target project (with backup)")
-    p_proj_merge.add_argument("old", help="Source project name")
-    p_proj_merge.add_argument("new", help="Target project name")
-    p_proj_reg = p_proj_sub.add_parser("register", help="Register a subdirectory inside PROJECTS_ROOT")
-    p_proj_reg.add_argument("name", help="Project name")
-    p_proj_reg.add_argument("path", help="Directory path relative to PROJECTS_ROOT (or absolute inside it)")
-
     args = ap.parse_args()
     if args.cmd in wm_onboard.COMMANDS:
         return wm_onboard.run(args)
@@ -348,13 +174,37 @@ def main() -> int:
                 project, _ = wm_onboard.current()
             except ValueError:
                 ap.error("specify --project or opt into --all-projects")
-        ms = s.recall(args.query, project=project, limit=args.limit, path=args.path)
+        ms = s.recall(
+            args.query,
+            project=project,
+            limit=args.limit,
+            path=args.path,
+            include_workspace=bool(args.include_workspace),
+            workspace_path=args.workspace_path,
+        )
         emit({"ok": True, "items": [m.as_dict() for m in ms]})
 
     elif args.cmd == "remember":
+        mem_meta: dict[str, str | list[str]] = {}
+        if args.path:
+            mem_meta["paths"] = args.path
+        if args.expires_at:
+            from store import _parse_expiry_date
+
+            try:
+                mem_meta["expires_at"] = _parse_expiry_date(args.expires_at)
+            except ValueError as exc:
+                emit({"ok": False, "error": str(exc)})
+                return 1
+        if args.revisit_when and str(args.revisit_when).strip():
+            mem_meta["revisit_when"] = str(args.revisit_when).strip()[:240]
+        if args.scope:
+            mem_meta["scope"] = args.scope
+        if args.priority:
+            mem_meta["priority"] = args.priority
         try:
             mid, created = s.remember(args.project, args.kind, args.title, args.content,
-                                      meta={"paths": args.path} if args.path else None,
+                                      meta=mem_meta or None,
                                       supersedes_id=args.supersedes_id, replace_paths=args.replace_paths)
         except ValueError as exc:
             emit({"ok": False, "error": str(exc)})
@@ -385,7 +235,7 @@ def main() -> int:
         try:
             with s.handoff_update(args.project, args.expected_revision) as (revision, _):
                 mid = s.put_handoff(args.project, args.content, expected_revision=revision, publication=publication)
-                if publication.get("status") in ("synced", "manual"):
+                if publication.get("status") == "synced":
                     try:
                         s.save_publish_snapshot(args.project, include_checkpoint_meta=False)
                     except Exception:  # noqa: BLE001
@@ -456,9 +306,9 @@ def main() -> int:
                 with s.handoff_update(args.project, args.expected_revision) as (revision, file_only):
                     mid, created, card = s.checkpoint_put(
                         args.project, patch, session_id=args.session_id, expected_revision=revision,
-                        publication=publication, reset_fields=file_only,
+                        publication=publication, reset_fields=file_only, realign=bool(args.realign),
                     )
-                    if publication.get("status") in ("synced", "manual"):
+                    if publication.get("status") == "synced":
                         try:
                             s.save_publish_snapshot(args.project, include_checkpoint_meta=True)
                         except Exception:  # noqa: BLE001
@@ -576,8 +426,23 @@ def main() -> int:
                 target_project=args.project,
                 write_handoff=args.write_handoff,
                 dry_run=args.dry_run,
+                force=bool(args.force),
+                expected_revision=args.expected_revision,
             )
+        except projects_mod.HandoffConflict as exc:
+            emit({"ok": False, "error": str(exc), "publication": {"status": "conflict"}})
+            return 1
         except (OSError, ValueError, json.JSONDecodeError) as exc:
+            emit({"ok": False, "error": str(exc)})
+            return 1
+        emit(res)
+
+    elif args.cmd == "backup":
+        import bundle as bundle_mod
+
+        try:
+            res = bundle_mod.backup_workspace_data(s, args.output_dir, keep=args.keep)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             emit({"ok": False, "error": str(exc)})
             return 1
         emit(res)
@@ -586,7 +451,12 @@ def main() -> int:
         if args.promote:
             publication: dict[str, str] = {}
             try:
-                res = s.promote_draft(args.project, expected_revision=args.expected_revision, publication=publication)
+                res = s.promote_draft(
+                    args.project,
+                    expected_revision=args.expected_revision,
+                    publication=publication,
+                    realign=bool(args.realign),
+                )
             except projects_mod.HandoffConflict as exc:
                 emit({"ok": False, "promoted": False, "error": str(exc), "publication": {"status": "conflict"}})
                 return 1
@@ -645,7 +515,17 @@ def main() -> int:
         import freshness as freshness_mod
 
         wt = (args.worktree or "").strip() or os.getcwd()
-        project = (args.project or "").strip() or (projects_mod.project_from_cwd(wt) or "")
+        if (args.project or "").strip() and (args.worktree or "").strip():
+            resolved = projects_mod.resolve_project(args.project, args.worktree, strict_nested_git=False)
+            if resolved["status"] == "ambiguous":
+                if args.plain:
+                    print(f"workspace-memory: {resolved['reason']}", file=sys.stderr)
+                else:
+                    emit({"ok": False, "error": resolved["reason"]})
+                return 1
+            project = resolved["project"]
+        else:
+            project = (args.project or "").strip() or (projects_mod.project_from_cwd(wt) or "")
         if not project:
             if args.plain:
                 return 0
@@ -660,15 +540,22 @@ def main() -> int:
         tracked = tracked_files_from_cp((saved_snap or {}).get("checkpoint_meta"))
         fresh = freshness_mod.evaluate_freshness(saved_snap, target_dir, tracked_files=tracked)
         claims = s.active_claims(project, limit=3)
-        lines = freshness_mod.format_tail(fresh, claims)
+        expired_claims = s.recent_expired_claims(project, limit=2)
+        pub_state = s.publish_state(project)
+        lines = freshness_mod.format_tail(
+            fresh, claims, publish_state=pub_state, expired_claims=expired_claims,
+        )
         stats = {}
         if args.stats:
             import wm_hooks
             pubs = wm_hooks.publication_stats(project)
             stats["mcp_7d"] = pubs
+            extra_pub = ""
+            if pubs.get("manual") or pubs.get("failed"):
+                extra_pub = f" · {pubs.get('manual', 0)} manual · {pubs.get('failed', 0)} failed"
             lines.append(
                 f"MCP (7 UTC days) · {pubs['synced']} handoffs synced · "
-                f"{pubs['merged']} auto-merged · {pubs['conflicts']} conflicting writes blocked"
+                f"{pubs['merged']} auto-merged · {pubs['conflicts']} conflicting writes blocked{extra_pub}"
             )
             stats["activity"] = wm_hooks.activity(project)
             if stats["activity"]:
@@ -684,11 +571,44 @@ def main() -> int:
             "matched": True,
             "project": project,
             "revision": rev,
+            "publishState": pub_state,
             "freshness": fresh,
             "claims": claims,
+            "expiredClaims": expired_claims,
             "lines": lines,
             **stats,
         })
+
+    elif args.cmd == "preview":
+        wt = (args.worktree or "").strip() or os.getcwd()
+        resolved = projects_mod.resolve_project(args.project or None, wt, strict_nested_git=False)
+        if resolved["status"] == "ambiguous":
+            if args.plain:
+                print(f"workspace-memory: {resolved['reason']}", file=sys.stderr)
+            else:
+                emit({"ok": False, "error": resolved["reason"]})
+            return 1
+        project = resolved["project"] or (args.project or "").strip()
+        if not project:
+            msg = "Unable to determine project; pass --project or run inside a registered project."
+            if args.plain:
+                print(f"workspace-memory: {msg}", file=sys.stderr)
+            else:
+                emit({"ok": False, "error": msg})
+            return 1
+        import wm_hooks
+
+        pv = s.handoff_preview(
+            project,
+            worktree=(args.worktree or "").strip() or None,
+            budget_tokens=args.budget,
+            activity=wm_hooks.activity(project),
+            activity_formatter=wm_hooks.summary,
+        )
+        if args.plain:
+            sys.stdout.write(pv["text"] + "\n")
+            return 0
+        emit(pv)
 
     elif args.cmd == "project":
         if args.project_cmd == "merge":

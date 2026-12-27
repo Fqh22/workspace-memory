@@ -215,6 +215,154 @@ def project_from_cwd(cwd: str | None) -> str | None:
     return None
 
 
+def nested_git_root(cwd: str | Path, project_root: Path) -> Path | None:
+    """Return nearest nested .git repository root strictly inside project_root, if any."""
+    try:
+        cwd_res = Path(cwd).resolve(strict=True)
+        root_res = project_root.resolve(strict=True)
+        if not cwd_res.is_relative_to(root_res):
+            return None
+        git_root = next((p for p in (cwd_res, *cwd_res.parents) if (p / ".git").exists()), None)
+        if git_root is not None:
+            gr = git_root.resolve()
+            if gr != root_res and gr.is_relative_to(root_res):
+                return gr
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def _nested_git_reason(nested_root: Path, parent_project: str) -> str:
+    hint = unregistered_handoff_hint(nested_root)
+    if hint:
+        return hint
+    try:
+        rel = nested_root.resolve(strict=True).relative_to(PROJECTS_ROOT.resolve(strict=True)).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        rel = nested_root.name
+    if envcfg.lang() == "zh":
+        return (
+            f"检测到未独立登记的嵌套 Git 仓库「{rel}」（父项目：{parent_project}）。"
+            f"请先登记后再操作：workspace-memory project register {nested_root.name} \"{rel}\""
+        )
+    return (
+        f"Nested Git repository '{rel}' is not registered separately from '{parent_project}'. "
+        f"Register it with: workspace-memory project register {nested_root.name} \"{rel}\""
+    )
+
+
+def resolve_project(
+    project: str | None = None,
+    worktree: str | None = None,
+    *,
+    strict_nested_git: bool = True,
+    known: list[str] | None = None,
+) -> dict[str, Any]:
+    """Unified project identity resolver returning ok / ambiguous / unknown.
+
+    Distinguishes verified matches from ambiguous mismatches (project vs worktree
+    pointing to different registered projects, or unregistered nested git repos)
+    while still allowing legitimate external git worktrees outside PROJECTS_ROOT.
+    """
+    proj_raw = (project or "").strip()
+    wt_raw = (worktree or "").strip()
+    wt_path: Path | None = None
+    if wt_raw:
+        cand = Path(wt_raw)
+        if cand.is_absolute() and cand.is_dir():
+            try:
+                wt_path = cand.resolve(strict=True)
+            except (OSError, RuntimeError):
+                wt_path = None
+
+    zh = envcfg.lang() == "zh"
+    if proj_raw:
+        norm_proj = normalize(proj_raw, known)
+        if wt_path is not None:
+            wt_proj = project_from_cwd(str(wt_path))
+            if wt_proj is not None and wt_proj.lower() != norm_proj.lower():
+                reason = (
+                    f"项目参数「{norm_proj}」与 worktree 所属已登记项目「{wt_proj}」不一致：{wt_path}。"
+                    "请确认目标项目后再操作。"
+                    if zh else
+                    f"Project '{norm_proj}' conflicts with worktree belonging to registered project '{wt_proj}': {wt_path}."
+                )
+                return {
+                    "status": "ambiguous",
+                    "project": "",
+                    "worktree": wt_path,
+                    "reason": reason,
+                    "candidates": [norm_proj, wt_proj],
+                }
+            if wt_proj is not None and strict_nested_git:
+                wt_root = project_dir(wt_proj)
+                ng = nested_git_root(wt_path, wt_root) if wt_root is not None else None
+                if ng is not None:
+                    return {
+                        "status": "ambiguous",
+                        "project": "",
+                        "worktree": wt_path,
+                        "reason": _nested_git_reason(ng, wt_proj),
+                        "candidates": [wt_proj, ng.name],
+                    }
+            return {
+                "status": "ok",
+                "project": proj_raw,
+                "worktree": wt_path,
+                "reason": "",
+                "candidates": [norm_proj],
+            }
+        return {
+            "status": "ok",
+            "project": proj_raw,
+            "worktree": project_dir(norm_proj),
+            "reason": "",
+            "candidates": [norm_proj],
+        }
+
+    if wt_path is not None:
+        wt_proj = project_from_cwd(str(wt_path))
+        if not wt_proj:
+            reason = (
+                f"无法从 worktree 识别已登记项目：{wt_path}"
+                if zh else
+                f"Unable to infer a registered project from worktree: {wt_path}"
+            )
+            return {
+                "status": "unknown",
+                "project": "",
+                "worktree": wt_path,
+                "reason": reason,
+                "candidates": [],
+            }
+        wt_root = project_dir(wt_proj)
+        if strict_nested_git and wt_root is not None:
+            ng = nested_git_root(wt_path, wt_root)
+            if ng is not None:
+                return {
+                    "status": "ambiguous",
+                    "project": "",
+                    "worktree": wt_path,
+                    "reason": _nested_git_reason(ng, wt_proj),
+                    "candidates": [wt_proj, ng.name],
+                }
+        return {
+            "status": "ok",
+            "project": wt_proj,
+            "worktree": wt_path,
+            "reason": "",
+            "candidates": [wt_proj],
+        }
+
+    return {
+        "status": "unknown",
+        "project": "",
+        "worktree": None,
+        "reason": "",
+        "candidates": [],
+    }
+
+
 def _replace_with_retry(src: Path, dst: Path) -> None:
     """Replace dst with src, retrying briefly on transient file/reader locks."""
     delays = (0.02, 0.05, 0.1)
@@ -243,6 +391,15 @@ def register_project(name: str, directory: str | Path) -> Path:
         raise ValueError(f"项目目录必须位于工作区根目录 {root} 内：{resolved}") from exc
     if not resolved.is_dir() or not rel or rel == ".":
         raise ValueError(f"项目目录必须是工作区内的真实子目录：{resolved}")
+    had_dir = project_dir(clean_name) is not None
+    fallback_bytes: bytes | None = None
+    if not had_dir:
+        fallback_path = handoff_path(clean_name)
+        if not fallback_path.is_symlink() and fallback_path.is_file():
+            try:
+                fallback_bytes = fallback_path.read_bytes()
+            except OSError:
+                fallback_bytes = None
     with handoff_lock(REGISTRY_FILE):
         try:
             data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
@@ -262,6 +419,23 @@ def register_project(name: str, directory: str | Path) -> Path:
         _replace_with_retry(staged, REGISTRY_FILE)
     _CACHE["at"] = 0.0
     _CACHE["dirs"] = []
+    if fallback_bytes is not None:
+        dest = resolved / "HANDOFF.md"
+        with handoff_lock(dest):
+            if not dest.exists() and not dest.is_symlink():
+                staged_ho: Path | None = None
+                try:
+                    with NamedTemporaryFile(
+                        dir=resolved, prefix=".handoff-", suffix=".tmp",
+                        mode="wb", delete=False,
+                    ) as tmp_ho:
+                        staged_ho = Path(tmp_ho.name)
+                        tmp_ho.write(fallback_bytes)
+                    _replace_with_retry(staged_ho, dest)
+                finally:
+                    if staged_ho is not None:
+                        with suppress(OSError):
+                            staged_ho.unlink(missing_ok=True)
     return resolved
 
 
@@ -323,10 +497,12 @@ class HandoffConflict(ValueError):
         *,
         conflicts: list[str] | None = None,
         diffs: dict[str, Any] | None = None,
+        code: str = "",
     ) -> None:
         super().__init__(message)
         self.conflicts = list(conflicts) if conflicts else []
         self.diffs = dict(diffs) if diffs else {}
+        self.code = code
 
 
 def read_handoff_md(path: Path) -> tuple[str | None, str]:
@@ -372,6 +548,16 @@ def is_file_only_handoff(text: str | None) -> bool:
         return False
     # Older file-only exports share the same heading but lack SQLite's source note.
     return _LEGACY_STORE_NOTE not in lines[:7]
+
+
+def is_managed_checkpoint_handoff(text: str | None) -> bool:
+    """Return True when text carries managed checkpoint markers (not manual or file-only)."""
+    if text is None:
+        return False
+    lines = text.splitlines()
+    if not lines or lines[0].strip() not in HANDOFF_MARKERS:
+        return False
+    return not is_file_only_handoff(text)
 
 
 def checkpoint_handoff_parts(text: str) -> tuple[str, str] | None:
@@ -469,6 +655,33 @@ def write_handoff_md(
         return "synced", str(path)
     except (OSError, UnicodeError, RuntimeError) as exc:
         return "failed", f"{path}: {exc}"
+    finally:
+        if staged is not None:
+            with suppress(OSError):
+                staged.unlink(missing_ok=True)
+
+
+def write_raw_handoff_md(name: str, raw_content: str) -> tuple[str, str, str]:
+    """Write HANDOFF.md verbatim (no added headers/markers/timestamps) under handoff_lock."""
+    path = handoff_path(name)
+    data = raw_content.encode("utf-8")
+    new_rev = hashlib.sha256(data).hexdigest()
+    staged = None
+    try:
+        with handoff_lock(path):
+            if path.is_symlink():
+                return "failed", f"{path}: symlink refused", ""
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(
+                dir=path.parent, prefix=".handoff-", suffix=".tmp",
+                mode="wb", delete=False,
+            ) as tmp:
+                staged = Path(tmp.name)
+                tmp.write(data)
+            _replace_with_retry(staged, path)
+        return "synced", str(path), new_rev
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        return "failed", f"{path}: {exc}", ""
     finally:
         if staged is not None:
             with suppress(OSError):

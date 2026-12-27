@@ -293,6 +293,10 @@ def _pack_matches_project(pack, project):
     )
 
 
+def _block_allowed(block_tail: str, project: str) -> bool:
+    return any(block_tail.startswith(p + "] ") for p in (project, "工作区", "workspace"))
+
+
 def remote(url, root, project, name, targets):
     paths = list(dict.fromkeys(targets)) if name == "PreToolUse" else []
     if name == "PreToolUse" and not paths:
@@ -306,12 +310,29 @@ def remote(url, root, project, name, targets):
             line for line in pack.splitlines()
             if not line.startswith(("（server pid=", "(server pid="))
         )[:8000], []
+
+    import projects as projects_mod
+
+    def ws_rel(path):
+        try:
+            return (root / path).resolve().relative_to(projects_mod.PROJECTS_ROOT.resolve()).as_posix()
+        except (OSError, ValueError, RuntimeError):
+            return f"{root.name}/{path}".replace("\\", "/")
+
     def fetch(path):
-        text = _call(url, "recall", project=project, path=path, query="", limit=3)
+        try:
+            text = _call(
+                url, "recall", project=project, path=path, query="", limit=3,
+                include_workspace=True, workspace_path=ws_rel(path),
+            )
+        except ValueError as exc:
+            if "rejected" not in str(exc):
+                raise
+            text = _call(url, "recall", project=project, path=path, query="", limit=3)
         # The HTTP service returns Markdown, not structured memory objects.
         matches = re.split(r"(?m)^### \[", text)[1:]
         for m in matches:
-            if not m.startswith(project + "] "):
+            if not _block_allowed(m, project):
                 continue
             yield ("### [" + m).strip()[:650]
     return "", select_rules((path, fetch(path)) for path in paths)
@@ -352,22 +373,27 @@ def remote_by_ids(url, root, project, ids):
     if not _pack_matches_project(pack, project):
         raise ValueError("Server project mismatch")
     try:
-        text = _call(url, "recall", project=project, query="", ids=wanted)
+        text = _call(url, "recall", project=project, query="", ids=wanted, include_workspace=True)
     except ValueError as exc:
         if "rejected" not in str(exc):
             raise
-        # Backward compatibility: v1.0/v1.2.0 HTTP servers reject recall(query="", ids=...).
+        # Backward compatibility: older HTTP servers reject include_workspace or ids.
         try:
-            text = _call(url, "memory_recent", project=project, limit=50)
-        except ValueError as exc2:
-            if "rejected" in str(exc2):
-                return []
-            raise
+            text = _call(url, "recall", project=project, query="", ids=wanted)
+        except ValueError as exc1:
+            if "rejected" not in str(exc1):
+                raise
+            try:
+                text = _call(url, "memory_recent", project=project, limit=50)
+            except ValueError as exc2:
+                if "rejected" in str(exc2):
+                    return []
+                raise
     matches = re.split(r"(?m)^### \[", text)[1:]
     wanted_set = set(wanted)
     out = []
     for m in matches:
-        if not m.startswith(project + "] "):
+        if not _block_allowed(m, project):
             continue
         block = ("### [" + m).strip()[:650]
         mid = extract_id(block)

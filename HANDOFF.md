@@ -21,9 +21,9 @@
 
 ## Next
 
-1. Record real-session adoption metrics across Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode (separating config installed, event observed, and model acted on the handoff).
-2. Compare `lite` vs. `core` vs. `full` tool-selection accuracy and prompt overhead on identical tasks.
-3. Measure hook startup, Git freshness, and FTS5 latency on large monorepos and multi-file patches.
+1. Stages 1–4 implemented locally on `1.5.x` (version frozen at `1.5.0` per [docs/product-charter.md](docs/product-charter.md); no self-initiated version bumps or tags). Verify in real daily usage across Claude Code, Codex, and Antigravity before considering any release bump.
+2. Optionally wire `cli.py backup` into `_services/workspace-memory/health-watch.ps1` so `memory.db`, `project-registry.json`, and `project-aliases.json` are backed up periodically.
+3. Observe real-world hit rates of workspace-scoped rules (`scope=workspace`, `priority=guardrail`), expiry markers, interruption clues, and HTTP `Stop` auto-drafts.
 
 ## Non-Goals (Do Not Re-propose)
 

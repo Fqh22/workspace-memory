@@ -62,8 +62,7 @@ def current():
         root = root.resolve()
     if not root or not cwd.is_relative_to(root):
         raise ValueError("Unknown project. Run inside a project under WORKSPACE_MEMORY_PROJECTS_ROOT / DSH_RAG_PROJECTS_ROOT.")
-    git_root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
-    if git_root and root != git_root.resolve() and git_root.resolve().is_relative_to(root):
+    if projects.nested_git_root(cwd, root) is not None:
         raise ValueError("Nested repository. Register it or set WORKSPACE_MEMORY_PROJECTS_ROOT / DSH_RAG_PROJECTS_ROOT to its parent.")
     return name, root
 
@@ -330,6 +329,8 @@ def report(store=None):
     if local_id:
         identities["cli"] = local_id
         lines.append("Verified stores: " + ", ".join(f"{c}={sid[:8]}" for c, sid in identities.items()))
+    if history:
+        lines.append("Note: hook counts reflect returned context only; model adoption is unknown.")
     lines.extend("Warning: " + warning for warning in warnings)
     return {
         "matched": True,

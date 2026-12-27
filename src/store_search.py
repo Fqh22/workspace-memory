@@ -29,6 +29,7 @@ _SEG = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
 # 值 = (权重, 单次最多占几条)。见 SearchMixin._rerank。
 LOG_KINDS = {"changelog": (0.78, 2), "session": (0.88, 2)}
 DERIVED_HANDOFF_EXCLUDE_SQL = "NOT (m.kind = 'handoff' AND m.source LIKE 'checkpoint#%')"
+WORKSPACE_NAMES = ("工作区", "workspace")
 
 
 def tokenize_zh(text: str) -> str:
@@ -271,20 +272,31 @@ class SearchMixin:
         include_superseded: bool = False,
         path: str | None = None,
         record_usage: bool = True,
+        include_workspace: bool = False,
+        workspace_path: str | None = None,
     ) -> list[Any]:
-        """混合检索：关键词 + 向量 + 路径绑定决策，RRF 融合，项目隔离。"""
+        """混合检索：关键词 + 向量 + 路径绑定决策（可选继承工作区规则），RRF 融合。"""
         limit = max(1, min(int(limit), 50))
         if project:
             project = self.normalize_project(project)
+        with_ws = bool(include_workspace and project and project not in WORKSPACE_NAMES)
         # Filter before ranking. Otherwise a busy sibling project can occupy every candidate slot.
-        scope = "" if include_superseded else " AND status = 'active'"
-        params: list[Any] = []
-        if project:
-            scope += " AND project = ?"
-            params.append(project)
+        base_scope = "" if include_superseded else " AND status = 'active'"
+        base_params: list[Any] = []
         if kinds:
-            scope += f" AND kind IN ({','.join('?' * len(kinds))})"
-            params.extend(kinds)
+            base_scope += f" AND kind IN ({','.join('?' * len(kinds))})"
+            base_params.extend(kinds)
+
+        scope = base_scope
+        params = list(base_params)
+        if project:
+            if with_ws:
+                scope += " AND project IN (?, ?, ?)"
+                params.extend([project, *WORKSPACE_NAMES])
+            else:
+                scope += " AND project = ?"
+                params.append(project)
+
         pool = max(limit * 3, 24)
         q_clean = (query or "").strip()
         kw = self._keyword_search(q_clean, pool, scope, params) if q_clean else []
@@ -300,21 +312,55 @@ class SearchMixin:
         # 路径绑定精准召回（纯本地零向量也能命中）
         path_clean = (path or "").strip()
         if path_clean:
-            psql = "SELECT id, meta_json FROM memories WHERE meta_json LIKE '%\"paths\"%'"
-            with self._lock:
-                prows = self._conn.execute(psql + scope, params).fetchall()
             import json as _json
 
+            psql = "SELECT id, meta_json FROM memories WHERE meta_json LIKE '%\"paths\"%'"
+            proj_scope = base_scope + (" AND project = ?" if project else "")
+            proj_params = [*base_params, project] if project else list(base_params)
+            with self._lock:
+                prows = self._conn.execute(psql + proj_scope, proj_params).fetchall()
+
+            proj_path_matched = False
             for pr in prows:
                 try:
                     pm = _json.loads(pr["meta_json"] or "{}")
                 except ValueError:
                     continue
                 pats = pm.get("paths") if isinstance(pm, dict) else None
-                score = path_score(pats, path_clean) if isinstance(pats, list) else 0
+                score = path_score(pats, path_clean) if isinstance(pats, list) else 0.0
                 if score:
                     mid = int(pr["id"])
                     fused[mid] = fused.get(mid, 0.0) + score
+                    proj_path_matched = True
+
+            if with_ws:
+                ws_scope = base_scope + " AND project IN (?, ?)"
+                ws_params = [*base_params, *WORKSPACE_NAMES]
+                with self._lock:
+                    wrows = self._conn.execute(psql + ws_scope, ws_params).fetchall()
+                ws_path_clean = (workspace_path or "").strip()
+                ws_hits: list[tuple[int, float, bool]] = []
+                for wr in wrows:
+                    try:
+                        wm = _json.loads(wr["meta_json"] or "{}")
+                    except ValueError:
+                        continue
+                    if not isinstance(wm, dict) or wm.get("scope") == "project_only":
+                        continue
+                    pats = wm.get("paths")
+                    if not isinstance(pats, list):
+                        continue
+                    s1 = path_score(pats, ws_path_clean) if ws_path_clean else 0.0
+                    s2 = path_score(pats, path_clean)
+                    ws_score = max(s1, s2)
+                    if ws_score:
+                        is_guardrail = wm.get("priority") == "guardrail"
+                        eff = (ws_score * 0.95 + 0.15) if is_guardrail else (ws_score * 0.75)
+                        ws_hits.append((int(wr["id"]), eff, is_guardrail))
+                ws_hits.sort(key=lambda item: (item[2], item[1]), reverse=True)
+                ws_cap = max(1, limit - 1) if proj_path_matched else limit
+                for mid, eff, _ in ws_hits[:ws_cap]:
+                    fused[mid] = fused.get(mid, 0.0) + eff
 
         if not fused:
             return []

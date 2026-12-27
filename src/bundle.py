@@ -1,13 +1,18 @@
 """Portable project export/import bundle (JSON) with optional redaction."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shutil
+import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
+import card as card_mod
 import envcfg
 import projects as projects_mod
 import schema
@@ -132,7 +137,11 @@ def export_project(
     published, rev = store.published_handoff(norm)
     handoff_obj = None
     if published is not None:
-        handoff_obj = {"markdown": published, "revision": rev}
+        handoff_obj = {
+            "markdown": published,
+            "revision": rev,
+            "managed": projects_mod.is_managed_checkpoint_handoff(published),
+        }
 
     snapshots: list[dict[str, Any]] = []
     for sr in snap_rows:
@@ -187,9 +196,41 @@ def export_project(
 
 
 def _checkpoint_semantic_equal(cur_meta: dict[str, Any], incoming_meta: dict[str, Any]) -> bool:
-    a = {k: v for k, v in cur_meta.items() if k != "updated_at"}
-    b = {k: v for k, v in incoming_meta.items() if k != "updated_at"}
+    skip = ("updated_at", "published_revision")
+    a = {k: v for k, v in cur_meta.items() if k not in skip}
+    b = {k: v for k, v in incoming_meta.items() if k not in skip}
     return json.dumps(a, ensure_ascii=False, sort_keys=True) == json.dumps(b, ensure_ascii=False, sort_keys=True)
+
+
+def _handoff_matches_checkpoint(project: str, handoff_md: str, cp_meta: dict[str, Any]) -> bool:
+    parts = projects_mod.checkpoint_handoff_parts(handoff_md)
+    if parts is None:
+        return False
+    disk_base, disk_card = parts
+    exp_base = str(cp_meta.get("baseline") or "").strip()
+    exp_card = card_mod.render_card(project, cp_meta).strip()
+    return disk_base.strip() == exp_base and disk_card.strip() == exp_card
+
+
+def _set_checkpoint_published_revision(store: Any, project: str, revision: str | None) -> None:
+    cp = store.get_checkpoint(project)
+    if cp is None:
+        return
+    meta = dict(cp.meta) if isinstance(cp.meta, dict) else {}
+    if revision:
+        meta["published_revision"] = revision
+    else:
+        meta.pop("published_revision", None)
+    with store._lock:
+        try:
+            store._conn.execute(
+                "UPDATE memories SET meta_json=? WHERE id=?",
+                (json.dumps(meta, ensure_ascii=False, sort_keys=True), cp.id),
+            )
+            store._conn.commit()
+        except Exception:
+            store._conn.rollback()
+            raise
 
 
 def import_project(
@@ -199,6 +240,8 @@ def import_project(
     target_project: str | None = None,
     write_handoff: bool = False,
     dry_run: bool = False,
+    force: bool = False,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     """Import a workspace-memory-bundle/v1 JSON archive idempotently."""
     bpath = Path(bundle_path)
@@ -253,6 +296,37 @@ def import_project(
             "snapshots": len(raw_snaps),
         }
 
+    cur_cp = store.get_checkpoint(project)
+    cur_meta = cur_cp.meta if (cur_cp and isinstance(cur_cp.meta, dict)) else None
+    cp_differs = cp_meta is not None and (cur_meta is None or not _checkpoint_semantic_equal(cur_meta, cp_meta))
+    existing_md, existing_rev = projects_mod.read_handoff_md(projects_mod.handoff_path(project))
+
+    skip_handoff_write = False
+    handoff_status: str | None = None
+    if write_handoff and existing_md is not None:
+        if handoff_md is not None:
+            same_file = existing_md == handoff_md
+        elif cp_meta is not None:
+            same_file = cur_meta is not None and not cp_differs
+        else:
+            same_file = False
+        if not same_file and not force and (expected_revision is None or expected_revision != existing_rev):
+            existing_is_manual = (
+                existing_md.split("\n", 1)[0].strip() not in projects_mod.HANDOFF_MARKERS
+            )
+            if existing_is_manual:
+                skip_handoff_write = True
+                handoff_status = "manual"
+            else:
+                zh = envcfg.lang() == "zh"
+                raise projects_mod.HandoffConflict(
+                    f"目标项目「{project}」已存在不同的托管 HANDOFF.md（当前版本 {existing_rev}）。"
+                    "为防止覆盖较新状态，请传 --force 或匹配的 expected_revision。"
+                    if zh else
+                    f"Target project '{project}' already has a different managed HANDOFF.md (current revision {existing_rev}). "
+                    "Pass --force or a matching expected_revision to overwrite."
+                )
+
     created = 0
     skipped = 0
     for item in raw_memories:
@@ -281,11 +355,42 @@ def import_project(
 
     checkpoint_imported = False
     handoff_written = False
-    if cp_meta is not None:
-        cur_cp = store.get_checkpoint(project)
-        cur_meta = cur_cp.meta if (cur_cp and isinstance(cur_cp.meta, dict)) else None
-        cp_differs = cur_meta is None or not _checkpoint_semantic_equal(cur_meta, cp_meta)
-        need_handoff = bool(write_handoff and store.published_handoff(project)[0] is None)
+    if skip_handoff_write:
+        if cp_meta is not None and cp_differs:
+            store.checkpoint_put(
+                project,
+                cp_meta,
+                source="bundle-import",
+                render_handoff=False,
+                reembed=True,
+                reset_fields=True,
+            )
+            checkpoint_imported = True
+            _set_checkpoint_published_revision(store, project, None)
+    elif write_handoff and handoff_md is not None:
+        written_rev = existing_rev
+        if existing_md != handoff_md or cp_differs:
+            st, _detail, new_rev = projects_mod.write_raw_handoff_md(project, handoff_md)
+            handoff_written = st == "synced"
+            if handoff_written:
+                written_rev = new_rev
+        if cp_meta is not None:
+            if cp_differs:
+                store.checkpoint_put(
+                    project,
+                    cp_meta,
+                    source="bundle-import",
+                    render_handoff=False,
+                    reembed=True,
+                    reset_fields=True,
+                )
+                checkpoint_imported = True
+            if _handoff_matches_checkpoint(project, handoff_md, cp_meta):
+                _set_checkpoint_published_revision(store, project, written_rev)
+            else:
+                _set_checkpoint_published_revision(store, project, None)
+    elif cp_meta is not None:
+        need_handoff = bool(write_handoff and existing_md is None)
         if cp_differs or need_handoff:
             pub: dict[str, str] = {}
             store.checkpoint_put(
@@ -296,16 +401,11 @@ def import_project(
                 reembed=cp_differs,
                 publication=pub,
                 reset_fields=True,
+                expected_revision=(existing_rev if write_handoff else None),
+                realign=bool(force),
             )
             checkpoint_imported = cp_differs
             handoff_written = bool(write_handoff and pub.get("status") == "synced")
-    elif write_handoff and handoff_md is not None:
-        st, _ = projects_mod.write_handoff_md(
-            project, handoff_md, schema.now_iso(),
-            file_only=not (handoff_md.split("\n", 1)[0].strip() in projects_mod.HANDOFF_MARKERS),
-            checkpoint=(handoff_md.split("\n", 1)[0].strip() in projects_mod.HANDOFF_MARKERS),
-        )
-        handoff_written = st == "synced"
 
     snapshots_imported = 0
     if raw_snaps:
@@ -339,7 +439,7 @@ def import_project(
                 store._conn.rollback()
                 raise
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "dryRun": False,
         "project": project,
@@ -349,4 +449,93 @@ def import_project(
         "checkpointImported": checkpoint_imported,
         "handoffWritten": handoff_written,
         "snapshotsImported": snapshots_imported,
+    }
+    if handoff_status is not None:
+        result["handoffStatus"] = handoff_status
+    return result
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def backup_workspace_data(
+    store: Any,
+    dest_dir: str | Path | None = None,
+    *,
+    keep: int = 14,
+) -> dict[str, Any]:
+    """Create a verified WAL-merged local backup of memory.db and project metadata."""
+    root = Path(dest_dir) if dest_dir is not None else (store.db_path.parent / "backup" / "snapshots")
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    snap_dir = root / f"wm-backup-{stamp}"
+    seq = 1
+    while snap_dir.exists():
+        snap_dir = root / f"wm-backup-{stamp}-{seq}"
+        seq += 1
+    snap_dir.mkdir(parents=True, exist_ok=False)
+
+    snap_db = snap_dir / "memory.db"
+    src_conn = sqlite3.connect(str(store.db_path))
+    dst_conn = sqlite3.connect(str(snap_db))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    chk_conn = sqlite3.connect(str(snap_db))
+    try:
+        quick = str((chk_conn.execute("PRAGMA quick_check").fetchone() or [""])[0])
+    finally:
+        chk_conn.close()
+    if quick.lower() != "ok":
+        raise RuntimeError(f"Backup SQLite quick_check failed: {quick}")
+
+    files: list[dict[str, Any]] = [{
+        "name": snap_db.name,
+        "bytes": snap_db.stat().st_size,
+        "sha256": _file_sha256(snap_db),
+    }]
+    for extra in (projects_mod.REGISTRY_FILE, projects_mod.ALIAS_FILE):
+        if extra.is_file() and not extra.is_symlink():
+            dst = snap_dir / extra.name
+            shutil.copy2(extra, dst)
+            files.append({
+                "name": dst.name,
+                "bytes": dst.stat().st_size,
+                "sha256": _file_sha256(dst),
+            })
+
+    manifest = {
+        "created_at": schema.now_iso(),
+        "store_id": store.store_id(),
+        "stats": store.stats(),
+        "quick_check": quick,
+        "files": files,
+    }
+    _atomic_write_json(snap_dir / "manifest.json", manifest)
+
+    pruned = 0
+    if int(keep) > 0:
+        existing = sorted(
+            (p for p in root.iterdir() if p.is_dir() and p.name.startswith("wm-backup-")),
+            key=lambda p: p.name,
+        )
+        excess = len(existing) - int(keep)
+        for old_dir in existing[:max(0, excess)]:
+            shutil.rmtree(old_dir, ignore_errors=False)
+            pruned += 1
+
+    return {
+        "ok": True,
+        "path": str(snap_dir),
+        "files": [f["name"] for f in files],
+        "quickCheck": quick,
+        "pruned": pruned,
     }

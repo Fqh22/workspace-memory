@@ -148,9 +148,37 @@ def _dirty_digest(
     return h.hexdigest()[:16], file_hashes, partial
 
 
-def _fs_fingerprint(target_dir: Path, handoff_rel: str) -> tuple[str, list[tuple[str, int]]]:
-    """非 Git 目录的轻量两层文件摘要（最多 FS_SCAN_LIMIT 个文件）。"""
-    items: list[tuple[str, int, int]] = []
+def _fs_fingerprint(
+    target_dir: Path,
+    handoff_rel: str,
+    tracked_files: list[str] | None = None,
+) -> tuple[str, list[tuple[str, int]], bool, int]:
+    """非 Git 目录的文件摘要：优先全深度核对 tracked_files，再扫两层目录（最多 FS_SCAN_LIMIT 个）。"""
+    items_map: dict[str, tuple[int, int]] = {}
+    root_res = target_dir.resolve()
+    tracked_checked = 0
+    truncated = False
+
+    for raw in tracked_files or []:
+        rel = str(raw or "").strip().replace("\\", "/").removeprefix("./")
+        if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+            continue
+        if _is_ignored_rel(rel, handoff_rel):
+            continue
+        cand = target_dir / rel
+        tracked_checked += 1
+        try:
+            if cand.is_symlink():
+                if not cand.resolve().is_relative_to(root_res):
+                    continue
+            if cand.is_file():
+                st = cand.stat()
+                items_map[rel] = (int(st.st_size), int(st.st_mtime_ns))
+            else:
+                items_map[rel] = (-1, 0)
+        except OSError:
+            items_map[rel] = (-1, 0)
+
     try:
         for p in sorted(target_dir.iterdir()):
             if p.name in _IGNORE_NAMES or p.name.startswith("."):
@@ -159,37 +187,49 @@ def _fs_fingerprint(target_dir: Path, handoff_rel: str) -> tuple[str, list[tuple
             if p.is_file():
                 if _is_ignored_rel(rel, handoff_rel):
                     continue
-                try:
-                    st = p.stat()
-                    items.append((rel, int(st.st_size), int(st.st_mtime_ns)))
-                except OSError:
-                    continue
+                if rel not in items_map:
+                    try:
+                        st = p.stat()
+                        items_map[rel] = (int(st.st_size), int(st.st_mtime_ns))
+                    except OSError:
+                        continue
             elif p.is_dir():
                 try:
                     for sub in sorted(p.iterdir()):
-                        if sub.name in _IGNORE_NAMES or sub.name.startswith(".") or not sub.is_file():
+                        if sub.name in _IGNORE_NAMES or sub.name.startswith("."):
+                            continue
+                        if sub.is_dir():
+                            truncated = True
+                            continue
+                        if not sub.is_file():
                             continue
                         sub_rel = f"{rel}/{sub.name}"
                         if _is_ignored_rel(sub_rel, handoff_rel):
                             continue
-                        try:
-                            st = sub.stat()
-                            items.append((sub_rel, int(st.st_size), int(st.st_mtime_ns)))
-                        except OSError:
-                            continue
-                        if len(items) >= FS_SCAN_LIMIT:
+                        if sub_rel not in items_map:
+                            try:
+                                st = sub.stat()
+                                items_map[sub_rel] = (int(st.st_size), int(st.st_mtime_ns))
+                            except OSError:
+                                continue
+                        if len(items_map) >= FS_SCAN_LIMIT:
+                            truncated = True
                             break
                 except OSError:
+                    truncated = True
                     continue
-            if len(items) >= FS_SCAN_LIMIT:
+            if len(items_map) >= FS_SCAN_LIMIT:
+                truncated = True
                 break
     except OSError:
-        return "", []
+        return "", [], True, tracked_checked
+
     h = hashlib.sha256()
-    for rel, sz, mt in items:
+    for rel in sorted(items_map):
+        sz, mt = items_map[rel]
         h.update(f"{rel}|{sz}|{mt}\n".encode("utf-8"))
-    recent = sorted([(rel, mt) for rel, _, mt in items], key=lambda x: x[1], reverse=True)
-    return h.hexdigest()[:16], recent
+    recent = sorted([(rel, mt) for rel, (_, mt) in items_map.items() if mt > 0], key=lambda x: x[1], reverse=True)
+    return h.hexdigest()[:16], recent, truncated, tracked_checked
 
 
 def capture_snapshot(
@@ -237,7 +277,14 @@ def capture_snapshot(
                 "captured_at": ts,
             }
 
-    fs_dig, recent = _fs_fingerprint(resolved, handoff_rel)
+    fs_dig, recent, truncated, tracked_checked = _fs_fingerprint(
+        resolved, handoff_rel, tracked_files=tracked_files,
+    )
+    clean_tracked = sorted({
+        str(f).strip().replace("\\", "/").removeprefix("./")
+        for f in (tracked_files or [])
+        if str(f).strip()
+    })
     return {
         "kind": "fs",
         "worktree": str(resolved),
@@ -245,6 +292,9 @@ def capture_snapshot(
         "head_commit": "",
         "dirty_digest": fs_dig,
         "recent_files": [r for r, _ in recent[:MAX_ITEMS]],
+        "partial": truncated,
+        "tracked_checked": tracked_checked,
+        "tracked_files": clean_tracked,
         "actor": actor,
         "captured_at": ts,
     }
@@ -294,16 +344,29 @@ def evaluate_freshness(
         return base
 
     if cur["kind"] == "fs":
+        partial = bool(cur.get("partial") or saved.get("partial"))
+        base["partial"] = partial
         if saved.get("dirty_digest") == cur.get("dirty_digest"):
             base["state"] = "fresh"
-            base["reason"] = _msg("non-Git directory digest unchanged", "非 Git 目录摘要未变")
+            if partial:
+                base["reason"] = _msg(
+                    "non-Git directory unchanged within checked scope (2 levels + tracked files)",
+                    "非 Git 目录已检查范围未变（两层目录与关键文件）",
+                )
+            else:
+                base["reason"] = _msg("non-Git directory digest unchanged", "非 Git 目录摘要未变")
             return base
         base["state"] = "unknown"
         base["reason"] = _msg(
             "files changed in non-Git directory (weak signal; verify latest outputs)",
             "非 Git 目录文件有变动（弱信号，建议核对最新产物）",
         )
-        base["changed_files"] = list(cur.get("recent_files") or [])[:MAX_ITEMS]
+        tracked_set = {f.replace("\\", "/").removeprefix("./") for f in (tracked_files or []) if f}
+        ranked = sorted(
+            list(cur.get("recent_files") or []),
+            key=lambda r: (0 if r in tracked_set else 1),
+        )
+        base["changed_files"] = ranked[:MAX_ITEMS]
         base["changed_total"] = len(base["changed_files"])
         return base
 
@@ -418,16 +481,48 @@ def evaluate_freshness(
     return base
 
 
+def format_publish_status(pub_state: dict[str, Any] | None) -> str | None:
+    """Render Lamp 1 (publish status) only when disk and SQLite state diverge or need attention."""
+    if not isinstance(pub_state, dict):
+        return None
+    st = pub_state.get("state")
+    zh = envcfg.lang() == "zh"
+    if st == "disk_drifted":
+        return (
+            "发布状态：⚠️ 托管 HANDOFF.md 已被外部直接修改（与数据库上次同步不一致；写入需 realign）"
+            if zh else
+            "Publish status: ⚠️ managed HANDOFF.md edited externally (differs from last DB sync; realign required)"
+        )
+    if st == "manual_unpublished":
+        return (
+            "发布状态：△ SQLite 有未发布的更新（当前读到的仍是手工 HANDOFF.md）"
+            if zh else
+            "Publish status: △ unpublished DB update exists (readers still see the manual HANDOFF.md)"
+        )
+    if st == "unpublished_db":
+        return (
+            "发布状态：△ 数据库已有交接状态，但 HANDOFF.md 尚未发布"
+            if zh else
+            "Publish status: △ checkpoint exists in DB, but HANDOFF.md has not been published"
+        )
+    return None
+
+
 def format_tail(
     freshness: dict[str, Any],
     claims: list[dict[str, Any]],
     *,
     manual_bloat_chars: int = 0,
     manual_warn_threshold: int = 4000,
+    publish_state: dict[str, Any] | None = None,
+    expired_claims: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Render freshness indicator, active claims, and long manual-card notice."""
+    """Render publish-status lamp, freshness lamp, active/interrupted claims, and long-card notice."""
     zh = envcfg.lang() == "zh"
     lines: list[str] = []
+    pub_line = format_publish_status(publish_state)
+    if pub_line:
+        lines.append(pub_line)
     state = freshness.get("state", "unknown")
     ref = ""
     if freshness.get("branch") and freshness.get("head_short"):
@@ -504,6 +599,17 @@ def format_tail(
             fpart = f"; files {', '.join(c['files'][:3])}" if c.get("files") else ""
             lines.append(
                 f"🟡 Active claim: [{c.get('actor', 'agent')}] {c.get('focus', '')}{fpart} (id={c.get('claim_id', '')}{rem})"
+            )
+
+    if expired_claims and state in ("stale", "unknown"):
+        for ec in expired_claims[:2]:
+            fpart = f"；涉及 {', '.join(ec['files'][:3])}" if (zh and ec.get("files")) else (
+                f"; files {', '.join(ec['files'][:3])}" if ec.get("files") else ""
+            )
+            lines.append(
+                f"⚠️ 疑似上次意外中断：[{ec.get('actor', 'agent')}] {ec.get('focus', '')}{fpart}（声明过期未释放，请先核对现场改动）"
+                if zh else
+                f"⚠️ Possible interrupted work: [{ec.get('actor', 'agent')}] {ec.get('focus', '')}{fpart} (claim expired unreleased; verify changes)"
             )
 
     if manual_bloat_chars > manual_warn_threshold:

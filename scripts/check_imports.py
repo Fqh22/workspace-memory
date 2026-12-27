@@ -38,6 +38,12 @@ CORE = (
 # Core modules may read settings through envcfg; any other internal import is a leak.
 CORE_ALLOWED = {"envcfg"}
 
+# Line-count ratchet: keep modules focused and prevent re-bloating.
+MAX_FILE_LINES = 700
+LINE_LIMIT_EXCEPTIONS: dict[str, int] = {
+    "transport_http": 830,
+}
+
 # 已知的越界依赖：(from, to) -> 为什么留着、什么时候修
 # 目前是空的——P2 把 store→pages 收掉之后，边界是干净的。
 # 保留这个机制：将来真的需要临时例外时，写在这里并注明出口。
@@ -123,6 +129,19 @@ def main() -> int:
         problems.append(f"核心层越界：{mod} 依赖了 {', '.join(deps)}")
     if not core_bad:
         print("  ✓ 核心层纯净：" + " / ".join(CORE))
+
+    line_bad = []
+    for p in sorted(SRC.rglob("*.py")):
+        if p.name == "__init__.py":
+            continue
+        cnt = len(p.read_text(encoding="utf-8").splitlines())
+        limit = LINE_LIMIT_EXCEPTIONS.get(p.stem, MAX_FILE_LINES)
+        if cnt > limit:
+            line_bad.append((p.relative_to(ROOT).as_posix(), cnt, limit))
+    for rel, cnt, limit in line_bad:
+        problems.append(f"文件超行数上限：{rel} ({cnt} > {limit})")
+    if not line_bad:
+        print(f"  ✓ 单文件行数受控：默认 <= {MAX_FILE_LINES} 行（例外 {len(LINE_LIMIT_EXCEPTIONS)} 项）")
 
     for (src, dst), why in sorted(BASELINE.items()):
         if dst in edges.get(src, ()):

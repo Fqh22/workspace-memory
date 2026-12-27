@@ -343,3 +343,46 @@ class CollabMixin:
             if len(out) >= limit:
                 break
         return out
+
+    def recent_expired_claims(
+        self, project: str, *, within_hours: int = 24, limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        """返回最近过期且未显式释放的工作声明，作为意外中断恢复线索。"""
+        project = self.normalize_project(project)
+        now_dt = datetime.now(timezone.utc).astimezone()
+        cutoff = now_dt - timedelta(hours=max(1, int(within_hours)))
+        with self._lock:
+            expired = self._expire_stale_claims(project, now_dt=now_dt)
+            if expired:
+                self._conn.commit()
+            rows = self._conn.execute(
+                "SELECT * FROM work_claims WHERE project=? AND status='expired' "
+                "ORDER BY expires_at DESC LIMIT 10",
+                (project,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                exp = datetime.fromisoformat(r["expires_at"])
+                if exp < cutoff:
+                    continue
+            except ValueError:
+                continue
+            try:
+                files = json.loads(r["files_json"] or "[]")
+                if not isinstance(files, list):
+                    files = []
+            except ValueError:
+                files = []
+            out.append({
+                "claim_id": r["claim_id"],
+                "project": r["project"],
+                "actor": r["actor"],
+                "worktree": r["worktree"],
+                "focus": r["focus"],
+                "files": files,
+                "expires_at": r["expires_at"],
+            })
+            if len(out) >= max(1, int(limit)):
+                break
+        return out

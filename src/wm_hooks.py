@@ -13,6 +13,7 @@ from datetime import datetime
 from itertools import islice
 from pathlib import Path
 
+import envcfg
 import freshness
 import projects
 import wm_antigravity as ag
@@ -23,6 +24,8 @@ EVENTS = ("SessionStart", "PreToolUse")
 PATCH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 _COMMIT_RE = re.compile(r"commit:\s*([0-9a-f]{7,40})\b")
 _PATHS_RE = re.compile(r"paths:\s*([^|\n]+)")
+_EXPIRES_RE = re.compile(r"\bexpires:\s*(\d{4}-\d{2}-\d{2})\b")
+WORKSPACE_NAMES = ("工作区", "workspace")
 
 
 def _key(*items):
@@ -44,35 +47,60 @@ def _open_state_rw(path: Path, timeout: float = 1.0) -> sqlite3.Connection:
     return db
 
 
+def _ensure_publication_table(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS publication_days (
+        project TEXT, day INTEGER, synced INTEGER, merged INTEGER, conflicts INTEGER,
+        manual INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, PRIMARY KEY(project,day))""")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(publication_days)").fetchall()}
+    for col in ("manual", "failed"):
+        if col not in cols:
+            db.execute(f"ALTER TABLE publication_days ADD COLUMN {col} INTEGER DEFAULT 0")
+
+
 def record_publication(db_path, project, status, merged):
-    """Count only confirmed MCP outcomes. Keep no revisions, actors or card content."""
-    if not project or status not in ("synced", "conflict"):
+    """Count confirmed MCP outcomes (incl. manual/failed). Keep no revisions, actors or card content."""
+    if not project or status not in ("synced", "conflict", "manual", "failed"):
         return
     day = int(time.time()) // 86400
     with closing(_open_state_rw(_state(db_path), timeout=0.5)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS publication_days (
-            project TEXT, day INTEGER, synced INTEGER, merged INTEGER, conflicts INTEGER,
-            PRIMARY KEY(project,day))""")
+        _ensure_publication_table(db)
         db.execute(
-            """INSERT INTO publication_days VALUES (?,?,?,?,?)
-            ON CONFLICT(project,day) DO UPDATE SET synced=synced+excluded.synced,
-            merged=merged+excluded.merged, conflicts=conflicts+excluded.conflicts""",
-            (project, day, int(status == "synced"), int(status == "synced" and merged), int(status == "conflict")),
+            """INSERT INTO publication_days (project, day, synced, merged, conflicts, manual, failed)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(project,day) DO UPDATE SET
+            synced=synced+excluded.synced, merged=merged+excluded.merged,
+            conflicts=conflicts+excluded.conflicts, manual=manual+excluded.manual,
+            failed=failed+excluded.failed""",
+            (
+                project, day, int(status == "synced"), int(status == "synced" and merged),
+                int(status == "conflict"), int(status == "manual"), int(status == "failed"),
+            ),
         )
         db.execute("DELETE FROM publication_days WHERE day < ?", (day - 6,))
 
 
 def publication_stats(project):
-    totals = {"synced": 0, "merged": 0, "conflicts": 0}
+    totals = {"synced": 0, "merged": 0, "conflicts": 0, "manual": 0, "failed": 0}
     if _state().is_file():
         day = int(time.time()) // 86400
         try:
             with closing(sqlite3.connect(_state().resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
-                row = db.execute(
-                    "SELECT SUM(synced), SUM(merged), SUM(conflicts) FROM publication_days "
-                    "WHERE project=? AND day BETWEEN ? AND ?", (project, day - 6, day),
-                ).fetchone()
-                totals = {key: value or 0 for key, value in zip(totals, row)}
+                cols = {r[1] for r in db.execute("PRAGMA table_info(publication_days)").fetchall()}
+                if "manual" in cols and "failed" in cols:
+                    row = db.execute(
+                        "SELECT SUM(synced), SUM(merged), SUM(conflicts), SUM(manual), SUM(failed) "
+                        "FROM publication_days WHERE project=? AND day BETWEEN ? AND ?",
+                        (project, day - 6, day),
+                    ).fetchone()
+                    totals = {key: value or 0 for key, value in zip(totals, row)}
+                else:
+                    row = db.execute(
+                        "SELECT SUM(synced), SUM(merged), SUM(conflicts) FROM publication_days "
+                        "WHERE project=? AND day BETWEEN ? AND ?",
+                        (project, day - 6, day),
+                    ).fetchone()
+                    for key, value in zip(("synced", "merged", "conflicts"), row):
+                        totals[key] = value or 0
         except sqlite3.Error:
             pass  # An older hooks database may have no publication table yet.
     return totals
@@ -172,6 +200,39 @@ def _read_activity(project):
         ]
 
 
+def _workspace_rel(root: Path, rel_path: str) -> str:
+    try:
+        return (root / rel_path).resolve().relative_to(projects.PROJECTS_ROOT.resolve()).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return f"{root.name}/{rel_path}".replace("\\", "/")
+
+
+def _expiry_note(item) -> str:
+    exp_s = ""
+    if isinstance(item, str):
+        m = _EXPIRES_RE.search(item)
+        if m:
+            exp_s = m.group(1)
+    else:
+        meta = getattr(item, "meta", None) or {}
+        raw = meta.get("expires_at") or meta.get("review_by")
+        if isinstance(raw, str) and raw.strip():
+            exp_s = raw.strip()[:10]
+    if not exp_s:
+        return ""
+    try:
+        exp_date = datetime.strptime(exp_s, "%Y-%m-%d").date()
+        if exp_date < datetime.now().astimezone().date():
+            return (
+                f"[已过期 {exp_s}，请核实]"
+                if envcfg.lang() == "zh" else
+                f"[expired {exp_s}; verify]"
+            )
+    except ValueError:
+        return ""
+    return ""
+
+
 def context(store, project, root, budget=1000, *, human=False):
     pack = store.handoff_pack(project, budget_tokens=budget)
     rev = pack.get("handoffRevision")
@@ -181,9 +242,22 @@ def context(store, project, root, budget=1000, *, human=False):
     snap = store.get_snapshot(project, rev) if rev and rev != "missing" else None
     tracked = tracked_files_from_cp((snap or {}).get("checkpoint_meta"))
     fresh = freshness.evaluate_freshness(snap, root, tracked_files=tracked)
-    lines = freshness.format_tail(fresh, claims)
+    expired_claims = store.recent_expired_claims(project, limit=2)
+    lines = freshness.format_tail(
+        fresh, claims,
+        publish_state=pack.get("publishState"),
+        expired_claims=expired_claims,
+    )
     if fresh["state"] != "fresh":
         lines.append("Verify this handoff against the current checkout before relying on it.")
+    expiring = pack.get("expiring") or []
+    if expiring:
+        exp_parts = []
+        for it in expiring[:3]:
+            dleft = int(it.get("days_left") or 0)
+            tag = f"expired {-dleft}d ago" if dleft < 0 else ("due today" if dleft == 0 else f"due in {dleft}d")
+            exp_parts.append(f"#{it['id']} {str(it.get('title') or '')[:28]} ({tag})")
+        lines.append("Review/expiry reminder: " + "; ".join(exp_parts))
     if pack.get("draft"):
         lines.append(f"Unpublished draft available. Review with uvx workspace-memory draft --project \"{project}\"")
     if human:
@@ -206,10 +280,18 @@ def preview_path(store, project, root, filename):
     if not paths:
         raise ValueError("Choose a path within this project, outside nested repositories.")
     path = paths[0]
-    items = store.recall("", project=project, path=path, limit=3, record_usage=False)
+    items = store.recall(
+        "",
+        project=project,
+        path=path,
+        limit=3,
+        record_usage=False,
+        include_workspace=True,
+        workspace_path=_workspace_rel(root, path),
+    )
     lines = [f"\n{path} · {len(items)} matching decision(s) · local preview"]
     for item in items:
-        note = _stale_note(root, item, path)
+        note = " ".join(x for x in (_stale_note(root, item, path), _expiry_note(item)) if x)
         patterns = ", ".join(item.meta.get("paths", []))
         lines.append(f"- {item.title[:120]}: {item.content[:500]}\n  {patterns} {note}".rstrip())
     return "\n".join(lines)
@@ -351,28 +433,38 @@ def _resolve_pending(route, root, project, ids):
         for block in blocks:
             pm = _PATHS_RE.search(block)
             pats = [x.strip() for x in pm.group(1).split(",") if x.strip()] if pm else []
-            stale = _stale_note_for_patterns(root, block, pats) if pats else ""
-            lines.append(f"{block}\n{stale}" if stale else block)
+            notes = [x for x in (
+                _stale_note_for_patterns(root, block, pats) if pats else "",
+                _expiry_note(block),
+            ) if x]
+            lines.append(f"{block}\n{' '.join(notes)}" if notes else block)
         return "\n".join(lines), blocks
     store = Store()
     with closing(store._conn):
-        if store.normalize_project(project) != project:
+        norm_proj = store.normalize_project(project)
+        if norm_proj.lower() != project.lower():
             return "", []
+        allowed_projects = {norm_proj, *WORKSPACE_NAMES}
         lines = []
         items = []
         for mid in ids:
             m = store.get_memory(mid)
-            if not m or m.project != project or m.status != "active":
+            if not m or m.project not in allowed_projects or m.status != "active":
                 continue
             meta_paths = (m.meta or {}).get("paths") or []
             label_path = next((str(p) for p in meta_paths if isinstance(p, str) and p.strip()), "")
-            stale = _stale_note_for_patterns(root, m, meta_paths) if meta_paths else ""
-            suffix = f" {stale}" if stale else ""
-            head = f"{project} / {label_path}{suffix}" if label_path else f"{project}{suffix}"
+            notes = [x for x in (
+                _stale_note_for_patterns(root, m, meta_paths) if meta_paths else "",
+                _expiry_note(m),
+            ) if x]
+            suffix = f" {' '.join(notes)}" if notes else ""
+            head = f"{m.project} / {label_path}{suffix}" if label_path else f"{m.project}{suffix}"
             lines.append(f"{head}\n- {m.title[:120]}: {m.content[:500]}")
             items.append(m)
             if len(lines) >= 3:
                 break
+        if items:
+            store._touch_usage([m.id for m in items])
         return "\n".join(lines), items
 
 
@@ -511,6 +603,13 @@ def hook_output(event, client="claude"):
             store = Store()
             with closing(store._conn):
                 created_draft = _stop_draft(store, project, root, client, session)
+        else:
+            remote_sid = ag.remote_store_id(route)
+            if remote_sid:
+                store = Store()
+                with closing(store._conn):
+                    if store.store_id() == remote_sid:
+                        created_draft = _stop_draft(store, project, root, client, session)
         try:
             with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
                 _count(db, project, client, "Stop", int(created_draft))
@@ -522,17 +621,32 @@ def hook_output(event, client="claude"):
     else:
         store = Store()
         with closing(store._conn):
-            if store.normalize_project(project) != project:
+            norm_proj = store.normalize_project(project)
+            if norm_proj.lower() != project.lower():
                 return {}
+            project = norm_proj
             if name == "SessionStart":
                 text = context(store, project, root)
                 hits = []
             else:
                 hits = ag.select_rules(
-                    (path, store.recall("", project=project, path=path, limit=3)) for path in targets
+                    (
+                        path,
+                        store.recall(
+                            "",
+                            project=project,
+                            path=path,
+                            limit=3,
+                            record_usage=False,
+                            include_workspace=True,
+                            workspace_path=_workspace_rel(root, path),
+                        ),
+                    )
+                    for path in targets
                 )
+    defer_seen = client == "antigravity" and name == "PreToolUse"
     try:
-        queue_key = _store_key(route) if client == "antigravity" and name == "PreToolUse" and hits else ""
+        queue_key = _store_key(route) if defer_seen and hits else ""
         pending_ids = _peek_pending(project, client, session, queue_key) if queue_key else None
         hits = _record(
             project,
@@ -541,11 +655,17 @@ def hook_output(event, client="claude"):
             session,
             hits,
             reset=name == "SessionStart" and event.get("source") in ("compact", "clear"),
-            defer_seen=client == "antigravity" and name == "PreToolUse",
+            defer_seen=defer_seen,
             pending_ids=pending_ids,
         )
     except sqlite3.Error:
         pass  # Diagnostics must never suppress useful context.
+    if name == "PreToolUse" and route == "stdio" and hits and not defer_seen:
+        delivered_ids = [m.id for _, m in hits if not isinstance(m, str) and getattr(m, "id", None)]
+        if delivered_ids:
+            store = Store()
+            with closing(store._conn):
+                store._touch_usage(delivered_ids)
     if name == "SessionStart" and event.get("source") in ("compact", "clear") and client == "antigravity":
         try:
             _ack_pending(project, client, session, _store_key(route))
@@ -554,12 +674,13 @@ def hook_output(event, client="claude"):
     if name == "PreToolUse":
         lines = []
         for path, m in hits:
-            stale = _stale_note(root, m, path)
-            suffix = f" {stale}" if stale else ""
+            notes = [x for x in (_stale_note(root, m, path), _expiry_note(m)) if x]
+            suffix = f" {' '.join(notes)}" if notes else ""
             if isinstance(m, str):
                 lines.append(f"{path}{suffix}\n{m}")
             else:
-                lines.append(f"{project} / {path}{suffix}\n- {m.title[:120]}: {m.content[:500]}")
+                owner = m.project if getattr(m, "project", None) else project
+                lines.append(f"{owner} / {path}{suffix}\n- {m.title[:120]}: {m.content[:500]}")
         text = "\n".join(lines)
     if not text:
         return {}

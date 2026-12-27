@@ -22,7 +22,7 @@ python -B scripts/rehearse_prod_db.py
 python -B scripts/run_selftests.py --plugin
 
 # Fast targeted check
-python -B scripts/selftest_projects.py
+python -B scripts/selftests/selftest_projects.py
 
 # Offline wheel and README/install.md contract verification
 uv build --out-dir dist/check

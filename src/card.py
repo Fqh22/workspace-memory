@@ -55,6 +55,50 @@ PRIORITY_HEADINGS = (
     "### 当前目标", "### 下一步", "### 验收结果",
 )
 
+_HEADING_RANK_RULES: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (0, (
+        "current state", "current status", "goal", "status", "summary", "core question",
+        "当前目标", "当前状态", "现状", "核心问题", "目标",
+    )),
+    (1, (
+        "open question", "next", "todo", "action", "blocker",
+        "下一步", "待办", "阻塞", "未决", "后续",
+    )),
+    (2, (
+        "validation", "verification", "test", "finding",
+        "验收", "验证", "测试", "已有发现",
+    )),
+)
+
+
+def _classify_heading(heading_line: str) -> int | None:
+    """Classify a ## or ### heading into priority rank 0 (state/goal), 1 (next/open), 2 (validation)."""
+    m = re.match(r"^#{2,3}\s+(.+)$", heading_line.strip())
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    raw = re.sub(r"^\d+[\.、·:\s-]*", "", raw)
+    raw = re.sub(r"\s*[（(].*?[）)]\s*", " ", raw)
+    norm = re.sub(r"[\s:：·—-]+$", "", raw.strip().lower())
+    if not norm:
+        return None
+    for rank, keywords in _HEADING_RANK_RULES:
+        for kw in keywords:
+            if norm == kw or norm.startswith((kw + " ", kw + ":", kw + "：", kw + "/", kw + "s")):
+                return rank
+            if kw[0] > "\x7f" and norm.startswith(kw):
+                return rank
+    return None
+
+
+def extract_headings(text: str) -> list[str]:
+    """Return ordered ## / ### heading lines present in markdown text."""
+    return [
+        line.strip()
+        for line in (text or "").splitlines()
+        if re.match(r"^#{2,3}\s+\S", line.strip())
+    ]
+
 
 def _labels() -> dict[str, Any]:
     if envcfg.lang() == "zh":
@@ -271,15 +315,20 @@ def _shrink_card(section: str, budget: int, labels: dict[str, Any] | None = None
     matched_hdr, raw_body = _strip_prefix(section, ALL_CARD_HEADERS)
     use_hdr = matched_hdr or card_hdr
     body = raw_body.rstrip()
-    prioritized: dict[str, str] = {}
-    remainder = []
-    for block in re.split(r"\n\n(?=### )", body):
+    prioritized: list[tuple[int, int, str, str]] = []
+    seen_headings: set[str] = set()
+    remainder: list[str] = []
+    for idx, block in enumerate(re.split(r"\n+(?=#{2,3}\s+)", body)):
         heading, _, text = block.partition("\n")
-        if heading in PRIORITY_HEADINGS and text and heading not in prioritized:
-            prioritized[heading] = text
+        h_clean = heading.strip()
+        rank = _classify_heading(h_clean) if text.strip() else None
+        if rank is not None and h_clean not in seen_headings:
+            seen_headings.add(h_clean)
+            prioritized.append((rank, idx, h_clean, text.rstrip()))
         else:
             remainder.append(block)
-    priority = [(heading, prioritized[heading]) for heading in PRIORITY_HEADINGS if heading in prioritized]
+    prioritized.sort(key=lambda item: (item[0], item[1]))
+    priority = [(h, t) for _, _, h, t in prioritized]
     opening = "\n\n".join(f"{heading}\n{text}" for heading, text in priority)
     ordered = "\n\n".join([opening, *remainder]) if opening and remainder else opening or body
     prefix = _trim_at_boundary(ordered, keep)

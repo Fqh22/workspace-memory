@@ -115,6 +115,14 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "Natural-language query or keywords (optional when filtering by path or ids)."},
                 "project": {"type": "string", "description": "Project name; defaults to the stdio working directory project."},
                 "all_projects": {"type": "boolean", "description": "Search across all projects explicitly; cannot be combined with project."},
+                "include_workspace": {
+                    "type": "boolean",
+                    "description": "Include shared workspace-level rules/decisions when searching within a project.",
+                },
+                "workspace_path": {
+                    "type": "string",
+                    "description": "Optional workspace-relative file path used to match workspace-scoped rules.",
+                },
                 "path": {"type": "string", "description": "Optional file or directory path to match path-scoped decisions and pitfalls."},
                 "ids": {
                     "type": "array",
@@ -199,6 +207,20 @@ TOOLS: list[dict[str, Any]] = [
                 "expires_at": {
                     "type": "string",
                     "description": "Optional review/expiration date (YYYY-MM-DD or ISO-8601) surfaced in handoff_pack and doctor.",
+                },
+                "revisit_when": {
+                    "type": "string",
+                    "description": "Optional condition explaining when a decision should be reconsidered.",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["project", "workspace"],
+                    "description": "Optional rule scope: project (default) or workspace.",
+                },
+                "priority": {
+                    "type": "string",
+                    "enum": ["normal", "guardrail"],
+                    "description": "Optional rule priority: normal (default) or guardrail (prioritized safety rule).",
                 },
             },
             "required": ["project", "kind", "title", "content"],
@@ -377,6 +399,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "When true, append and deduplicate list fields instead of replacing existing entries.",
                 },
+                "realign": {
+                    "type": "boolean",
+                    "description": "When true, explicitly realign an externally edited managed HANDOFF.md from the supplied full fields (resetting stale DB fields).",
+                },
                 "source_refs": {
                     "type": "array",
                     "description": "Verified session event pointers.",
@@ -474,6 +500,10 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project": {"type": "string", "description": "Project name."},
                 "expected_revision": HANDOFF_REVISION_SCHEMA,
+                "realign": {
+                    "type": "boolean",
+                    "description": "When true, explicitly realign an externally edited managed HANDOFF.md from the draft.",
+                },
             },
             "required": ["project"],
         },

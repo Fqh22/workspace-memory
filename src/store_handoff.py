@@ -1,11 +1,10 @@
-"""交接与看板域：checkpoint 读写、草稿采纳、HANDOFF.md 发布与上下文包组装。
+"""交接与看板域：checkpoint 读写、HANDOFF.md 发布、外部编辑防回滚与三路合并。
 
-作为 Mixin 组合进 Store。
+作为 Mixin 组合进 Store（pack/preview/draft 位于 store_pack.py）。
 """
 from __future__ import annotations
 
 import json
-import os
 from contextlib import contextmanager
 from typing import Any
 
@@ -14,14 +13,13 @@ import envcfg
 import merge as merge_mod
 import projects as projects_mod
 import schema
+from store_pack import FACT_KINDS  # noqa: F401 (backwards-compat re-export)
 
-# 进 pack 的「长期事实」类型；handoff/checkpoint/session 由各自通道处理
-FACT_KINDS = ("decision", "pitfall", "fact", "todo")
 MAX_SUPERSEDED_HANDOFFS = 15
 
 
 class HandoffMixin:
-    """结构化状态（checkpoint）、草稿（draft）与交接看板发布。"""
+    """结构化状态（checkpoint）与交接看板发布。"""
 
     def _prune_superseded_handoffs(self, project: str, keep: int = MAX_SUPERSEDED_HANDOFFS) -> int:
         """保留最近 N 条失效 handoff，超出部分连带 FTS 与向量一并清理（须持有 self._lock）。"""
@@ -75,7 +73,7 @@ class HandoffMixin:
             status, detail = projects_mod.write_handoff_md(
                 project, md_content, schema.now_iso(),
                 expected_revision=expected_revision,
-                file_only=expected_revision is not None and not from_checkpoint,
+                file_only=expected_revision is not None and not from_checkpoint and projects_mod.project_dir(project) is not None,
                 checkpoint=from_checkpoint,
             )
             if publication is not None:
@@ -94,9 +92,20 @@ class HandoffMixin:
                     (project, h),
                 ).fetchall()
             ]
+            old_cp_ids = (
+                [
+                    int(r["id"])
+                    for r in self._conn.execute(
+                        "SELECT id FROM memories WHERE project=? AND kind='checkpoint' AND status='active'",
+                        (project,),
+                    ).fetchall()
+                ]
+                if not from_checkpoint else []
+            )
             try:
-                for i in range(0, len(old_active), 400):
-                    chunk = old_active[i : i + 400]
+                stale_ids = old_active + old_cp_ids
+                for i in range(0, len(stale_ids), 400):
+                    chunk = stale_ids[i : i + 400]
                     ph = ",".join("?" * len(chunk))
                     self._conn.execute(
                         f"UPDATE memories SET status='superseded', updated_at=? WHERE id IN ({ph})",
@@ -119,6 +128,7 @@ class HandoffMixin:
                             f"UPDATE memories SET superseded_by=? WHERE id IN ({ph})",
                             (mid, *chunk),
                         )
+                if old_active or old_cp_ids:
                     self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -129,7 +139,7 @@ class HandoffMixin:
             except Exception:
                 self._conn.rollback()
                 raise
-            if old_active:
+            if old_active or old_cp_ids:
                 self._invalidate_vec_cache()
         return mid
 
@@ -184,6 +194,45 @@ class HandoffMixin:
             ).fetchone()
         return self._memory_from_row(r) if r else None
 
+    @staticmethod
+    def _managed_disk_drifted(
+        disk_text: str | None, disk_rev: str, prev_cp: Any | None,
+    ) -> bool:
+        """Detect whether a managed checkpoint HANDOFF.md was edited externally since last sync."""
+        if prev_cp is None or disk_text is None:
+            return False
+        if not projects_mod.is_managed_checkpoint_handoff(disk_text):
+            return False
+        prev_meta = prev_cp.meta if isinstance(prev_cp.meta, dict) else {}
+        pub_rev = prev_meta.get("published_revision")
+        if isinstance(pub_rev, str) and pub_rev:
+            return disk_rev != pub_rev
+        # Legacy checkpoint without published_revision: compare rendered baseline & card body.
+        parts = projects_mod.checkpoint_handoff_parts(disk_text)
+        if parts is None:
+            return True
+        disk_base, disk_card = parts
+        exp_base = str(prev_meta.get("baseline") or "").strip()
+        exp_card = str(prev_cp.content or "").strip()
+        return disk_base.strip() != exp_base or disk_card.strip() != exp_card
+
+    @staticmethod
+    def _drift_conflict_message(project: str, disk_rev: str) -> str:
+        if envcfg.lang() == "zh":
+            return (
+                f"检测到项目「{project}」的托管 HANDOFF.md 在上次同步后已被外部直接修改（当前版本 {disk_rev}）。"
+                "为防止旧 SQLite 状态静默回滚你的改动，已阻止覆盖。"
+                "请先读取最新 HANDOFF.md，然后选择："
+                f"1) 传齐字段并带 expected_revision={disk_rev} 与 realign=true 重新对齐；"
+                "2) 或移除文件首行托管标记以转为手工看板。"
+            )
+        return (
+            f"Managed HANDOFF.md for '{project}' was edited externally since the last sync (current revision {disk_rev}). "
+            "Blocked write to avoid silently reverting disk edits from stale SQLite state. "
+            f"Re-read HANDOFF.md, then either call checkpoint_put with full fields, expected_revision={disk_rev}, "
+            "and realign=true to realign, or remove the top managed marker line to keep it as a manual board."
+        )
+
     def checkpoint_put(
         self,
         project: str,
@@ -198,6 +247,7 @@ class HandoffMixin:
         reset_fields: bool = False,
         trim_report: list[str] | None = None,
         append: bool = False,
+        realign: bool = False,
     ) -> tuple[int, bool, str]:
         """写入/合并结构化状态，返回 (id, 是否新建, 渲染出的卡正文)。"""
         project = self.normalize_project(project)
@@ -207,6 +257,7 @@ class HandoffMixin:
                 render_handoff=render_handoff, reembed=reembed,
                 expected_revision=expected_revision, publication=publication,
                 reset_fields=reset_fields, trim_report=trim_report, append=append,
+                realign=realign,
             )
 
     def _checkpoint_put_locked(
@@ -223,12 +274,24 @@ class HandoffMixin:
         reset_fields: bool = False,
         trim_report: list[str] | None = None,
         append: bool = False,
+        realign: bool = False,
     ) -> tuple[int, bool, str]:
         prev = self.get_checkpoint(project)
         draft = self.get_draft(project)
+        ho_path = projects_mod.handoff_path(project)
+        if render_handoff:
+            disk_text, disk_rev = projects_mod.read_handoff_md(ho_path)
+            if self._managed_disk_drifted(disk_text, disk_rev, prev):
+                if not realign:
+                    raise projects_mod.HandoffConflict(
+                        self._drift_conflict_message(project, disk_rev),
+                        code="disk_drifted",
+                    )
+                reset_fields = True
         if session_id is None and prev and not reset_fields:
             session_id = prev.session_id
         meta: dict[str, Any] = dict(prev.meta) if prev and not reset_fields else {}
+        meta.pop("published_revision", None)
         # The first inventory is historical evidence. Never carry it into a user's progress report.
         if source == "init" and patch.get("recent_commits"):
             meta["recent_commits"] = patch["recent_commits"][:5]
@@ -275,6 +338,13 @@ class HandoffMixin:
             outcome.update(status=status, detail=detail)
             if status in ("conflict", "failed"):
                 return (prev.id if prev else 0), False, card_text
+            if status == "synced":
+                _, new_rev = projects_mod.read_handoff_md(ho_path)
+                if new_rev and new_rev != projects_mod.MISSING_REVISION:
+                    meta["published_revision"] = new_rev
+            else:
+                meta.pop("published_revision", None)
+            meta_json = json.dumps(meta, ensure_ascii=False, sort_keys=True)
 
         with self._lock:
             try:
@@ -356,7 +426,7 @@ class HandoffMixin:
                 expected_revision=expected_revision, publication=outcome,
                 _write_file=False, _baseline_override=base_text,
             )
-        if draft and (not render_handoff or outcome.get("status") in ("synced", "manual")):
+        if draft and (not render_handoff or outcome.get("status") == "synced"):
             draft_meta = json.dumps(draft.meta, ensure_ascii=False, sort_keys=True)
             with self._lock:
                 try:
@@ -380,8 +450,6 @@ class HandoffMixin:
         include_checkpoint_meta: bool = True,
     ) -> bool:
         """在文件锁内采集并保存当前已发布 HANDOFF.md 版本对应的现场快照。"""
-        from pathlib import Path as _Path
-
         import freshness as freshness_mod
 
         project = self.normalize_project(project)
@@ -390,12 +458,9 @@ class HandoffMixin:
             return False
         target_dir = None
         if worktree and isinstance(worktree, str) and worktree.strip():
-            p = _Path(worktree.strip())
-            if p.is_absolute() and p.is_dir():
-                try:
-                    target_dir = p.resolve(strict=True)
-                except (OSError, RuntimeError):
-                    target_dir = None
+            res = projects_mod.resolve_project(project, worktree, strict_nested_git=False)
+            if res["status"] == "ok" and res["worktree"] is not None:
+                target_dir = res["worktree"]
         if target_dir is None:
             target_dir = projects_mod.project_dir(project)
         cp_meta: dict[str, Any] = {}
@@ -423,193 +488,9 @@ class HandoffMixin:
         cp = self.get_checkpoint(project)
         return str(cp.meta.get("baseline") or "") if cp else ""
 
-    def get_draft(self, project: str) -> Any | None:
-        project = self.normalize_project(project)
-        with self._lock:
-            r = self._conn.execute(
-                "SELECT * FROM memories WHERE project=? AND kind='checkpoint' "
-                "AND status='draft' ORDER BY id DESC LIMIT 1",
-                (project,),
-            ).fetchone()
-        return self._memory_from_row(r) if r else None
-
-    def checkpoint_draft(
-        self,
-        project: str,
-        meta: dict[str, Any],
-        session_id: str | None = None,
-        source: str = "archive-draft",
-        *,
-        only_if_stop_or_missing: bool = False,
-        stop_fingerprint: str | None = None,
-    ) -> int | None:
-        """写一份状态草稿（不覆盖生效状态）。同项目只留最新一份草稿。"""
-        project = self.normalize_project(project)
-        payload = dict(meta)
-        payload["draft"] = True
-        payload["updated_at"] = schema.now_iso()
-        ts = payload["updated_at"]
-        text = card_mod.render_card(project, payload)
-        meta_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-        with projects_mod.handoff_lock(projects_mod.handoff_path(project)), self._lock:
-            prev = self.get_draft(project)
-            if only_if_stop_or_missing and prev is not None:
-                prev_meta = prev.meta if isinstance(prev.meta, dict) else {}
-                if (
-                    not str(prev.source or "").endswith("-stop")
-                    or not prev_meta.get("stop_fingerprint")
-                    or (stop_fingerprint and prev_meta.get("stop_fingerprint") == stop_fingerprint)
-                ):
-                    return None
-            draft_title = "项目状态草稿" if envcfg.lang() == "zh" else "Project Checkpoint Draft"
-            try:
-                if prev is not None:
-                    mid = prev.id
-                    h = self._hash(project, draft_title, text)
-                    dup = self._conn.execute(
-                        "SELECT id FROM memories WHERE content_hash = ? AND id != ?",
-                        (h, mid),
-                    ).fetchone()
-                    if not dup:
-                        self._conn.execute(
-                            "UPDATE memories SET title=?, content=?, content_hash=?, meta_json=?, "
-                            "status='draft', updated_at=?, source=?, session_id=? WHERE id=?",
-                            (draft_title, text, h, meta_json, ts, source, session_id, mid),
-                        )
-                        self._fts_put(mid, draft_title, text)
-                        self._invalidate_vec_cache()
-                else:
-                    mid, _ = self.remember(
-                        project, "checkpoint", draft_title, text,
-                        session_id=session_id, status="draft", source=source, meta=payload,
-                    )
-                self._conn.execute(
-                    "UPDATE memories SET status='superseded', updated_at=? "
-                    "WHERE project=? AND kind='checkpoint' AND status='draft' AND id != ?",
-                    (ts, project, mid),
-                )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-        return mid
-
-    def drop_draft(self, project: str) -> int:
-        project = self.normalize_project(project)
-        with self._lock:
-            try:
-                cur = self._conn.execute(
-                    "UPDATE memories SET status='superseded', updated_at=? "
-                    "WHERE project=? AND kind='checkpoint' AND status='draft'",
-                    (schema.now_iso(), project),
-                )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-            return int(cur.rowcount or 0)
-
-    def promote_draft(
-        self, project: str, session_id: str | None = None, *,
-        expected_revision: str | None = None, publication: dict[str, str] | None = None,
-        worktree: str | None = None, actor: str = "",
-    ) -> tuple[int, bool, str] | None:
-        """把草稿并入生效状态（草稿字段优先），作废草稿并在锁内记录现场快照。"""
-        project = self.normalize_project(project)
-        if not self.get_draft(project):
-            return None
-        outcome = publication if publication is not None else {}
-        with self.handoff_update(project, expected_revision) as (revision, file_only):
-            draft = self.get_draft(project)
-            if not draft:
-                return None
-            res = self.checkpoint_put(
-                project, draft.meta, session_id=session_id or draft.session_id, source="draft-promote",
-                expected_revision=revision, publication=outcome, reset_fields=file_only,
-            )
-            if outcome.get("status") in ("synced", "manual"):
-                try:
-                    self.save_publish_snapshot(
-                        project, worktree=worktree, actor=actor, include_checkpoint_meta=True,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-            return res
-
-    def project_authority(self) -> bool:
-        """`project` 键是否可信到能拿来决定注入 facts 段（默认关闭）。"""
-        if envcfg.get("PROJECT_AUTHORITY").lower() in ("1", "true", "yes", "on"):
-            return True
-        if os.environ.get("RAG_PROJECT_AUTHORITY", "").strip().lower() in ("1", "true", "yes", "on"):
-            return True
-        return False
-
-    def facts_for_pack(self, project: str, limit: int = 40) -> list[Any]:
-        """长期事实：只取 active 的 decision/pitfall/fact/todo，按 id 升序。"""
-        kinds = ",".join("?" * len(FACT_KINDS))
-        with self._lock:
-            rows = self._conn.execute(
-                f"""SELECT * FROM memories
-                    WHERE project=? AND status='active' AND kind IN ({kinds})
-                    ORDER BY id DESC LIMIT ?""",
-                (project, *FACT_KINDS, int(limit)),
-            ).fetchall()
-        return [self._memory_from_row(r) for r in reversed(rows)]
-
-    def handoff_pack(
-        self,
-        project: str,
-        budget_tokens: int = 3000,
-        with_meta: bool = False,
-        fact_limit: int = 40,
-    ) -> dict[str, Any]:
-        project = self.normalize_project(project)
-        cp = self.get_checkpoint(project)
-        h = self.get_handoff(project)
-        published, revision = self.published_handoff(project)
-        authority = self.project_authority()
-        facts = self.facts_for_pack(project, fact_limit) if authority else []
-        card = published if published is not None else h.content if h else None
-        checkpoint = cp.meta if cp and published is None else None
-        if published is not None:
-            parts = projects_mod.checkpoint_handoff_parts(published)
-            if parts is not None:
-                baseline, card = parts
-                checkpoint = {"baseline": baseline}
-        pack = card_mod.build_pack(
-            project,
-            card=card,
-            checkpoint=checkpoint,
-            facts=[m.as_dict() for m in facts],
-            budget_tokens=budget_tokens,
-            with_meta=with_meta,
-        )
-        sess = self.latest_session(project)
-        if sess and projects_mod.project_from_cwd(sess.get("cwd")) != project:
-            sess = None
-        pack["project"] = project
-        pack["projectAuthority"] = authority
-        pack["hasHandoff"] = published is not None or bool(h)
-        pack["handoffRevision"] = revision
-        pack["checkpoint"] = bool(cp)
-        pack["factCount"] = len(facts)
-        pack["expiring"] = self.expiring_memories(project, within_days=7)
-        pack["resume"] = self._resume_hint(project, sess)
-        draft = self.get_draft(project)
-        pack["draft"] = None if not draft else {
-            "id": draft.id,
-            "updated_at": draft.updated_at,
-            "preview": (draft.content or "").splitlines()[0][:80] if draft.content else "",
-        }
-        return pack
-
     def published_handoff(self, project: str) -> tuple[str | None, str | None]:
         project = self.normalize_project(project)
-        directory = projects_mod.project_dir(project)
-        if directory is None:
-            return None, None
-        return projects_mod.read_handoff_md(directory / "HANDOFF.md")
+        return projects_mod.read_handoff_md(projects_mod.handoff_path(project))
 
     @contextmanager
     def handoff_update(self, project: str, expected_revision: str | None):
@@ -618,12 +499,9 @@ class HandoffMixin:
         directory = projects_mod.project_dir(project)
         path = projects_mod.handoff_path(project)
         with projects_mod.handoff_lock(path):
-            if directory is None:
-                yield None, False
-                return
             text, revision = projects_mod.read_handoff_md(path)
             status = projects_mod.handoff_write_status(
-                text, revision, expected_revision, require_revision=True,
+                text, revision, expected_revision, require_revision=(directory is not None),
             )
             if status == "conflict":
                 raise projects_mod.HandoffConflict(
@@ -683,6 +561,11 @@ class HandoffMixin:
                     "HANDOFF.md was updated externally/manually without managed structure. Re-read HANDOFF.md and pass expected_revision."
                 )
             cur_cp = self.get_checkpoint(project)
+            if self._managed_disk_drifted(text, cur_rev, cur_cp):
+                raise projects_mod.HandoffConflict(
+                    self._drift_conflict_message(project, cur_rev),
+                    code="disk_drifted",
+                )
             cur_meta = dict(cur_cp.meta) if cur_cp else {}
             merged_patch, auto_merged, conflicts = merge_mod.three_way_merge(
                 base_meta, cur_meta, patch, append=append,
@@ -717,61 +600,3 @@ class HandoffMixin:
                 except Exception:  # noqa: BLE001
                     pass
             return mid, created, card_text, auto_merged
-
-    def _resume_hint(self, project: str, sess: dict[str, Any] | None) -> dict[str, Any]:
-        """判断最近会话是否适合直接恢复。"""
-        if not sess:
-            return {"sessionId": None, "advice": None}
-        compact = int(sess.get("compact_count") or 0)
-        started = sess.get("started_at") or ""
-        summary = str(sess.get("title") or "")[:60]
-
-        age_hours: float | None = None
-        if started:
-            try:
-                from datetime import datetime as _dt
-
-                age_hours = (_dt.now().astimezone() - _dt.fromisoformat(started)).total_seconds() / 3600
-            except (ValueError, TypeError):
-                age_hours = None
-
-        zh = envcfg.lang() == "zh"
-        if age_hours is not None and age_hours > 24:
-            advice = (
-                f"最近会话是 {age_hours / 24:.0f} 天前的（{summary}），缓存早已过期、现场也凉了；"
-                "按这个 pack 开新局。"
-                if zh else
-                f"Latest session is {age_hours / 24:.0f} day(s) old ({summary}); "
-                "start a fresh session from this pack."
-            )
-        elif compact == 0:
-            if age_hours is not None:
-                advice = (
-                    f"最近会话 {sess['session_id']}（{started}，{summary}）没有被压缩过，"
-                    f"距今 {age_hours:.0f} 小时；优先在 DSH 里恢复它，而不是开新会话。"
-                    if zh else
-                    f"Latest session {sess['session_id']} ({started}, {summary}) was not compacted "
-                    f"({age_hours:.0f}h ago); resume it in DSH instead of starting over."
-                )
-            else:
-                advice = (
-                    f"最近会话 {sess['session_id']}（{started}，{summary}）没有被压缩过，优先恢复它。"
-                    if zh else
-                    f"Latest session {sess['session_id']} ({started}, {summary}) was not compacted; prefer resuming it."
-                )
-        else:
-            advice = (
-                f"最近会话 {sess['session_id']}（{started}）压缩过 {compact} 次，"
-                "现场已被截断；按这个 pack 开新会话更稳。"
-                if zh else
-                f"Latest session {sess['session_id']} ({started}) was compacted {compact} time(s); "
-                "start a fresh session from this pack."
-            )
-        return {
-            "sessionId": sess["session_id"],
-            "startedAt": started,
-            "title": summary,
-            "compactCount": compact,
-            "ageHours": round(age_hours, 1) if age_hours is not None else None,
-            "advice": advice,
-        }

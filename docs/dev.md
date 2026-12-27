@@ -20,7 +20,7 @@ python -B scripts/rehearse_prod_db.py
 最小检查：
 
 ```sh
-python -B scripts/selftest_projects.py
+python -B scripts/selftests/selftest_projects.py
 ```
 
 完整 CI 清单由 `scripts/run_selftests.py` 执行，覆盖导入边界、默认离线后端、存储、Hook、MCP、HTTP 与体验回归。Ubuntu 上运行 Python 3.10 与 3.12 的自测，另有独立的面板检查和发行包检查。发行包检查安装构建好的 wheel，离开源码目录后执行中英文首页的练习命令，并将文档中的 JSON 配置与安装器的产物逐项比对。
