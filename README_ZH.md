@@ -148,6 +148,7 @@ uvx workspace-memory resume --path src/pay.py
 
 - **清缓存后离线 Hook 报错**。执行 `uvx --refresh workspace-memory --help`，重启客户端，再运行 `uvx workspace-memory doctor --plain`。
 - **多端共用本机服务**。在项目根目录运行 `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`，让客户端连接 `http://127.0.0.1:8765/mcp`。用 `doctor --plain` 核对各端的数据库标识。若客户端配置中禁用了该服务，或本机 HTTP 服务不可达，Hook 会跳过注入，编辑照常进行。
+- **已有库升级到 1.5.2**。新写入内容支持驼峰子词检索。需要检索历史子词或遇到索引告警时，按[旧库索引维护](https://github.com/Fqh22/workspace-memory/blob/main/docs/ops.md#旧库索引维护)操作。
 - **从 1.3（或 1.2）升级**。`1.4` 起默认输出改为英文（设 `WORKSPACE_MEMORY_LANG=zh` 恢复中文），stdio 默认启用 13 工具 `core` 档，托管 MCP 配置去掉 `--offline`（兼容旧配置）。检索纯走本地 SQLite FTS5 + 确定性路径/通配符匹配。若从 `1.2` 升级：`recall` 默认限定当前 stdio 项目（HTTP 需传 `project` 或 `all_projects=true`），单个 `*` 只匹配一级路径，跨目录请用 `**`（详见[路径示例](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)）。
 - **仅在本地保留 `HANDOFF.md` / 切换中文输出**。执行 `uvx workspace-memory init --git-exclude` 可将 `HANDOFF.md` 幂等写入 `.git/info/exclude`，不污染 `.gitignore`。看板与新鲜度默认英文输出，设 `WORKSPACE_MEMORY_LANG=zh` 切换中文（兼容旧版 `<!-- dsh-rag: ... -->` 中文看板）。
 - **本地会保存什么**。安装版默认把记忆、Hook 状态和安装记录保存在 `~/.workspace-memory/<hash>/`（按仓库父目录哈希隔离，linked Git worktree 自动共享主仓库数据目录）。交接卡和项目配置留在仓库里，分享前请审阅。检索纯走本地 SQLite FTS5 + 确定性路径/通配符匹配，零外部向量请求。客户端可能将返回的上下文发送给模型服务商。安装版仅在设置 `WORKSPACE_MEMORY_SAVE_LAST_PACK=1`（或旧名 `DSH_RAG_SAVE_LAST_PACK=1`）后保存 `last_pack.txt` 调试副本。

@@ -30,7 +30,7 @@ def _resolve_server_version() -> str:
     try:
         return _pkg_version("workspace-memory")
     except PackageNotFoundError:
-        return "1.5.1"
+        return "1.5.2"
 
 
 SERVER_VERSION = _resolve_server_version()

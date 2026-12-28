@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-28
+
+### Added
+- Ask for relevant board lines and project rules with `handoff_pack(query=...)` or `pack --query`.
+- Add a short `summary` to a memory. Checkpoint pins also accept `revisit_when` and report skipped entries. A goal can record its stage. Check the current request before acting on a past authorization.
+- See how many eligible guardrails were omitted from a handoff and use `preview` to check coverage before switching agents.
+
+### Changed
+- The CLI `pack` default is now 1,000 estimated tokens, matching MCP and session start. With a verified worktree and an existing board, `auto` prioritizes eligible guardrails and includes at most one recent decision or pitfall at this budget. Path rules remain available before edits or via `recall(path=...)`.
+- Search indexes CamelCase components alongside full identifiers. Queries give less weight to generic wording and require stronger matches for automatic excerpts. File matches rank ahead of single-level globs, recursive globs and directory prefixes in the base path score.
+
+### Fixed
+- Project scope now applies consistently to shared rules, including direct ID lookups. Mixed Chinese and Latin text is budgeted together. A stale checkpoint update keeps the goal and its stage together.
+- `doctor` warns about a missing project index. The maintenance script repairs it and rebuilds full-text search in one transaction.
+
+### Upgrading an existing database
+- Schema v8 and the four runtime dependencies are unchanged. New writes use the new tokenizer immediately. Opening an existing database leaves historical entries indexed as before.
+- To search older names such as `HTTPServerError` by `server`, or to repair an index warning, [back up, verify and rebuild the index](https://github.com/Fqh22/workspace-memory/blob/v1.5.2/docs/en/ops.md#existing-databases-and-search-indexes) ([中文步骤](https://github.com/Fqh22/workspace-memory/blob/v1.5.2/docs/ops.md#旧库索引维护)). Healthy databases that do not need historical component search can skip this step.
+
 ## [1.5.1] - 2026-12-27
 
 ### Added

@@ -1,6 +1,6 @@
 # 日常运维与排障
 
-以下运维命令均同时给出 `uvx workspace-memory`（推荐安装版）与源码仓库入口。
+日常操作可使用安装版 `uvx workspace-memory`。标注源码路径的维护命令请在对应版本的源码根目录运行。
 
 ## 体检与状态观测
 
@@ -30,7 +30,6 @@ uvx workspace-memory resume --full
 python src/cli.py doctor
 python src/cli.py status --stats
 python src/cli.py preview
-python src/cli.py backup --dry-run
 ```
 
 ## 常见排障
@@ -68,11 +67,55 @@ python src/cli.py backup --dry-run
 - **数据文件清单**：`memory.db`（主 SQLite 库）、`*.hooks.sqlite3`（Hook 去重与计数状态）、可选的 `last_pack.txt`（库旁的交接包全文，由 `WORKSPACE_MEMORY_SAVE_LAST_PACK` 控制，兼容旧名 `DSH_RAG_SAVE_LAST_PACK`，安装版默认关闭，源码默认开启）、`integrations/`（安装收据）、`handoffs/`（无项目根时的导出目录），以及各项目根的 `HANDOFF.md`。
 - **WAL 一致性**：服务启用 SQLite WAL 模式，建议在停写后复制文件，或使用 SQLite 在线备份 API 取一致快照。
 - **恢复校验**：恢复前先保留旧库副本；替换后运行 `uvx workspace-memory doctor --plain` 与 `uvx workspace-memory resume` 核对可读性。
-- **本地校验备份与恢复**：
-  ```sh
-  python src/cli.py backup
-  python src/cli.py backup-restore --backup <备份目录>
-  ```
+- `backup` 通过 SQLite 在线备份创建一致快照，并附上已有的项目注册表和别名文件。各项目的 `HANDOFF.md`、Hook 状态和客户端配置需另存。下文给出备份、校验和恢复命令。
+
+## 旧库索引维护
+
+**按需执行一次。** v1.5.2 沿用数据库结构 v8。新写入和更新的记录直接使用新分词，打开旧库不会批量重建。需要用 `server` 查到历史记录中的 `HTTPServerError`，或者 `doctor` 报项目索引缺失、全文索引有缺行或多余行时，再安排维护。其他库可跳过。
+
+**1. 确认目标。** 安装版用户在原项目目录运行 `uvx workspace-memory doctor`，核对 JSON 中的 `db`。共享 HTTP 服务以目标实例的 `/healthz` 为准。在[对应版本源码](https://github.com/Fqh22/workspace-memory/tree/v1.5.2)根目录，用已装好 `requirements.txt` 的 Python 环境操作。维护脚本随源码提供。源码与安装版默认数据目录不同。
+
+在临时终端中选择一组命令，先把示例路径换成实际路径。`WORKSPACE_MEMORY_DATA` 指向原项目注册表所在目录，`WORKSPACE_MEMORY_DB` 指向已有数据库。自定义库名或目录时，直接指定数据库绝对路径。
+
+```powershell
+$env:WORKSPACE_MEMORY_DATA = 'C:\private\wm'
+$env:WORKSPACE_MEMORY_DB = Join-Path $env:WORKSPACE_MEMORY_DATA 'memory.db'
+```
+
+```sh
+export WORKSPACE_MEMORY_DATA="/private/wm"
+export WORKSPACE_MEMORY_DB="$WORKSPACE_MEMORY_DATA/memory.db"
+```
+
+**2. 只读预检。** 逐条运行。确认首条命令输出的路径正确且结构版本为 `8`。其他版本先单独备份并核对迁移方案。`--dry-run` 只统计记录、提示缺失的项目索引，不验证结构版本或分词新旧。路径不符、条数异常或任一步失败时停止。
+
+```sh
+python -B -c "import os, pathlib, sqlite3; p=pathlib.Path(os.environ['WORKSPACE_MEMORY_DB']).resolve(); c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); print(p, c.execute('PRAGMA user_version').fetchone()[0]); c.close()"
+python -B scripts/rebuild_fts.py --dry-run
+```
+
+**3. 暂停写入并备份。** `--keep 0` 保留原有快照。记下返回的 `path`，并确认 `quickCheck` 为 `ok`。
+
+```sh
+python -B src/cli.py backup --keep 0
+```
+
+将 `SNAPSHOT_PATH` 替换成该 `path` 指向的快照目录，内含 `manifest.json`。仅在 `verified` 为 `true` 时继续。
+
+```sh
+python -B src/cli.py backup-restore --snapshot "SNAPSHOT_PATH" --verify-only
+```
+
+**4. 重建并复核。** 脚本在同一事务中重建全文索引、补齐缺失的项目索引，保留原文、状态和使用计数。其他写入可能等待，失败时事务回滚。
+
+```sh
+python -B scripts/rebuild_fts.py
+python -B src/cli.py doctor
+```
+
+重建条数应与预检一致。`doctor` 应指向同一库，全文索引缺失和多余均为 0，项目索引告警消失。恢复写入前，用已知历史标识符的子词复查一条记录。可在同库 MCP 的 `recall` 中指定项目和 `record_usage=false`，避免增加计数。
+
+**需要恢复时**，先停止所有使用该库的进程，保留当前副本。把上文校验命令中的 `--verify-only` 换成 `--dry-run` 预演，核对目标和快照后才换成 `--apply`。恢复会覆盖快照之后的变更。完成后重新执行 `doctor`，关闭临时终端。
 
 ## 升级与回滚
 

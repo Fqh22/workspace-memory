@@ -10,6 +10,7 @@
 | `v1.4.0` | 英文默认输出（`WORKSPACE_MEMORY_LANG=zh` 切中文）、7 客户端一键接入、标准 MCP Prompts/Resources 与 Agent Skill |
 | `v1.4.1`–`v1.5.0` | SQLite Schema v8 引擎级约束、到期复审（`expires_at`）、检索反馈（`helpful`/`stale`）、并发与模糊测试矩阵 |
 | `v1.5.1` | 架构大瘦身（收敛至 4 个轻量依赖 + 纯本地 FTS5）、默认无状态 Streamable HTTP、pitfall `resolve`/`reopen` 闭环、`disk_drifted` 人工编辑防覆盖 |
+| `v1.5.2` | 按需检索项目历史、交接预算与护栏省略提示、项目范围校验和[旧库索引维护](ops.md#旧库索引维护) |
 
 ## 当前迭代（`1.5.x` 检索质量维护）
 

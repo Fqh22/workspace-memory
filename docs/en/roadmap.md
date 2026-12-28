@@ -10,6 +10,7 @@
 | `v1.4.0` | English-first defaults (`WORKSPACE_MEMORY_LANG=zh` for Chinese), 7-client setup, MCP Prompts/Resources, and `agentskills.io` skill |
 | `v1.4.1`–`v1.5.0` | SQLite Schema v8 invariants, `expires_at` review reminders, `helpful`/`stale` feedback reranking, concurrency & Hypothesis fuzz suites |
 | `v1.5.1` | Core slimming (4 lightweight runtime deps + pure local FTS5), stateless Streamable HTTP default, pitfall `resolve`/`reopen` lifecycle, and `disk_drifted` manual-edit protection |
+| `v1.5.2` | On-demand history, handoff budgets and omitted guardrails, scoped retrieval and [index maintenance](ops.md#existing-databases-and-search-indexes) |
 
 ## Active Iteration (`1.5.x` Retrieval Quality)
 

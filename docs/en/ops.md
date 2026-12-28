@@ -53,11 +53,55 @@ Do not blindly delete `~/.workspace-memory/`—it may serve multiple repositorie
 - Files to back up: `memory.db`, `*.hooks.sqlite3`, `integrations/`, `handoffs/`, optional `last_pack.txt`, and each repository's `HANDOFF.md`.
 - SQLite runs in WAL mode: stop writers or use the SQLite online backup API for consistent snapshots.
 - Verify restored databases with `uvx workspace-memory doctor --plain` and `uvx workspace-memory resume`.
-- **Verified local backups & restore** (dry-run by default on restore):
-  ```sh
-  python src/cli.py backup
-  python src/cli.py backup-restore --backup <backup-dir>
-  ```
+- `backup` uses SQLite's online backup API and includes the project registry and aliases when present. Save handoffs, hook state and client settings separately. The procedure below includes snapshot and recovery commands.
+
+## Existing databases and search indexes
+
+**Rebuild only when needed.** Version 1.5.2 keeps schema v8. New and updated records use the new tokenizer. Opening a database leaves existing index entries in place. Rebuild once to find older identifiers such as `HTTPServerError` by `server`, or if `doctor` reports a missing project index or missing or stray full-text rows. Otherwise skip this procedure.
+
+**1. Identify the database.** With an installed CLI, run `uvx workspace-memory doctor` from the original project and check `db` in the JSON output. For shared HTTP, check the target server's `/healthz`. Run the remaining commands from the [v1.5.2 source checkout](https://github.com/Fqh22/workspace-memory/tree/v1.5.2) with `requirements.txt` installed. The maintenance script ships in the checkout. Source and installed defaults can point to different databases.
+
+Choose one shell block in a temporary terminal. Replace the examples with your actual paths. Set `WORKSPACE_MEMORY_DATA` to the original registry directory and `WORKSPACE_MEMORY_DB` to the existing file. For a custom filename or location, set the absolute database path directly.
+
+```powershell
+$env:WORKSPACE_MEMORY_DATA = 'C:\private\wm'
+$env:WORKSPACE_MEMORY_DB = Join-Path $env:WORKSPACE_MEMORY_DATA 'memory.db'
+```
+
+```sh
+export WORKSPACE_MEMORY_DATA="/private/wm"
+export WORKSPACE_MEMORY_DB="$WORKSPACE_MEMORY_DATA/memory.db"
+```
+
+**2. Run the read-only checks one at a time.** Confirm the first command prints the intended path and schema version `8`. For other versions, take a separate backup and check migration requirements first. The dry run counts rows and flags a missing project index. It cannot confirm schema compatibility or how old rows were tokenized. Stop on any error, unexpected path or suspicious count.
+
+```sh
+python -B -c "import os, pathlib, sqlite3; p=pathlib.Path(os.environ['WORKSPACE_MEMORY_DB']).resolve(); c=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True); print(p, c.execute('PRAGMA user_version').fetchone()[0]); c.close()"
+python -B scripts/rebuild_fts.py --dry-run
+```
+
+**3. Pause writes and back up.** `--keep 0` preserves existing snapshots. Save the returned `path` and check that `quickCheck` is `ok`.
+
+```sh
+python -B src/cli.py backup --keep 0
+```
+
+Replace `SNAPSHOT_PATH` with that snapshot directory containing `manifest.json`. Proceed only if `verified` is `true`.
+
+```sh
+python -B src/cli.py backup-restore --snapshot "SNAPSHOT_PATH" --verify-only
+```
+
+**4. Rebuild and verify.** One transaction refreshes full-text search and repairs a missing project index. Memory text, status and usage counts are preserved. Other writers may wait. Failure rolls back the transaction.
+
+```sh
+python -B scripts/rebuild_fts.py
+python -B src/cli.py doctor
+```
+
+Confirm the count matches the dry run. Check that `doctor` reports the same file, zero missing and stray FTS rows, and no missing project index warning. Before resuming writes, try a component of a known older identifier. On an MCP server using that database, pass the project and `record_usage=false` to `recall` to preserve usage counts.
+
+**If recovery is necessary**, stop all processes using the database and keep a copy of its current state. Replace `--verify-only` in the verification command with `--dry-run` for a preview. Confirm both target and snapshot before substituting `--apply`. Restoration overwrites changes since the snapshot. Run `doctor` again and close the temporary terminal.
 
 ## Upgrades & Rollback
 

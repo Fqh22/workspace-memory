@@ -49,6 +49,6 @@ SQLite FTS5 在项目和状态范围内按 BM25 取候选。中文连续文本�
 
 ### 旧索引维护
 
-新写入和更新的记录使用新分词。现有库不会在打开时批量重写。若 `doctor` 提示缺少项目索引，或需要让历史驼峰标识符支持子词查询，确认目标库后先备份。源码目录下用 `python -B scripts/rebuild_fts.py --dry-run` 只读检查，再按需运行 `python -B scripts/rebuild_fts.py`。脚本读取 `WORKSPACE_MEMORY_DB`，兼容 `DSH_RAG_DB`。它在同一事务内重建全文索引并补齐缺失的项目索引，失败时回滚，保留原文、状态和使用计数。重建期间其他写入可能需要等待。
+新写入和更新的记录使用新分词。现有库不会在打开时批量重写。若 `doctor` 提示缺少项目索引，或需要让历史驼峰标识符支持子词查询，确认目标库后先备份。源码目录下用 `python -B scripts/rebuild_fts.py --dry-run` 只读检查，再按需运行 `python -B scripts/rebuild_fts.py`。脚本读取 `WORKSPACE_MEMORY_DB`，兼容 `DSH_RAG_DB`。它在同一事务内重建全文索引并补齐缺失的项目索引，失败时回滚，保留原文、状态和使用计数。重建期间其他写入可能需要等待。详见[旧库索引维护与验证](ops.md#旧库索引维护)。
 
 上下文包段序与预算裁剪见 [上下文包格式](pack-format.md)。
