@@ -12,10 +12,12 @@
 
 ```sh
 ruff check src
+python -B scripts/check_imports.py
 python -B -m pytest tests/ -v
 python -B scripts/run_selftests.py
-python -B scripts/rehearse_prod_db.py
 ```
+
+如需演练升级，用 `python -B scripts/rehearse_prod_db.py "快照目录/memory.db"` 指定已有快照。脚本会在临时副本上执行。新克隆的仓库没有数据库。
 
 最小检查：
 

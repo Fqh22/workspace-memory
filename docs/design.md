@@ -20,7 +20,7 @@
 ## 读写与并发模型
 
 - **单一发布真相**：对存在项目目录的仓库，根目录 `HANDOFF.md` 是跨客户端已发布状态。`handoff_get` 与 `handoff_pack` 优先读取该文件，无项目目录时回退 SQLite 并导出副本至 `WORKSPACE_MEMORY_HANDOFFS_ROOT`。
-- **无状态 Streamable HTTP**：默认不签发 `Mcp-Session-Id`，不因旧/未知会话 ID 返回 404，服务重启对长连接客户端零感知（设 `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1` 可开启严格会话校验）。
+- **无状态 Streamable HTTP**：默认不签发 `Mcp-Session-Id`，不因旧/未知会话 ID 返回 404，服务重启后可发起新请求。进行中的请求仍可能中断（设 `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1` 可开启严格会话校验）。
 - **原子写入与锁**：`checkpoint_put`、`checkpoint_promote` 与 `Stop` 本地草稿共用按项目路径派生的 `handoff_lock` 与进程内 `_lock`，人工维护的无托管标记 `HANDOFF.md` 始终原样保留。
 
 ## Hook 与诊断隔离

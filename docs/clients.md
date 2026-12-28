@@ -1,6 +1,6 @@
 # 客户端兼容与生态接入指南
 
-Workspace Memory 兼容所有支持 **stdio** 或 **Streamable HTTP**（`2025-06-18`）的标准 MCP 客户端。支持原生 Hook 的客户端可自动注入交接包与文件级防坑提醒；无原生 Hook 的客户端不会在编辑文件时自动注入，但服务端内置暴露 MCP **Prompts**、**Resources** 与标准 **Agent Skill**，可供按需触发。
+Workspace Memory 通过 **stdio** 和 **Streamable HTTP** 提供 MCP 工具。下表里的 Codex、Claude Code 和 Antigravity 接入会配置开场与编辑 Hook。其他客户端可让 Agent 主动调用 `handoff_pack` 和 `recall(path=...)`。提示词和资源入口以客户端实际支持为准。
 
 ## 一键安装
 
@@ -125,7 +125,7 @@ Workspace Memory 兼容所有支持 **stdio** 或 **Streamable HTTP**（`2025-06
 npx skills add Fqh22/workspace-memory
 ```
 
-也可以将 [`skills/workspace-memory-handoff/SKILL.md`](../../skills/workspace-memory-handoff/SKILL.md)（与 [`docs/SKILL.md`](../SKILL.md) 同步）手动复制到 `.claude/skills/workspace-memory-handoff/`、`.cursor/skills/workspace-memory-handoff/` 或 `.agents/skills/workspace-memory-handoff/`。
+也可以将 [`skills/workspace-memory-handoff/SKILL.md`](../skills/workspace-memory-handoff/SKILL.md)（与 [`docs/SKILL.md`](SKILL.md) 同步）手动复制到 `.claude/skills/workspace-memory-handoff/`、`.cursor/skills/workspace-memory-handoff/` 或 `.agents/skills/workspace-memory-handoff/`。
 
 ## 内置 MCP Prompts 与 Resources
 
@@ -143,5 +143,5 @@ npx skills add Fqh22/workspace-memory
 ## 发行包与目录索引
 
 - **PyPI**：[`workspace-memory`](https://pypi.org/project/workspace-memory/)
-- **官方 MCP Registry**：仓库根目录 [`server.json`](../../server.json)（`io.github.Fqh22/workspace-memory`，`README.md` 已含归属标记）
+- **官方 MCP Registry**：仓库根目录 [`server.json`](../server.json)（`io.github.Fqh22/workspace-memory`，`README.md` 已含归属标记）
 - **Glama**：[`Fqh22/workspace-memory`](https://glama.ai/mcp/servers/Fqh22/workspace-memory)（`glama.json`）

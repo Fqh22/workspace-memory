@@ -15,8 +15,9 @@ ruff check src
 python -B scripts/check_imports.py
 python -B -m pytest tests/ -v
 python -B scripts/run_selftests.py
-python -B scripts/rehearse_prod_db.py
 ```
+
+For an optional upgrade rehearsal, pass an existing database snapshot to `python -B scripts/rehearse_prod_db.py "PATH_TO_SNAPSHOT/memory.db"`. The script tests a temporary copy. A fresh clone contains no database.
 
 Targeted checks:
 

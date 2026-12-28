@@ -1,6 +1,6 @@
 # Client Compatibility & Ecosystem Guide
 
-Workspace Memory works with every standard MCP client over **stdio** or **Streamable HTTP** (`2025-06-18`). Clients with native lifecycle hooks can inject handoffs and file-scoped reminders automatically; hookless clients do not auto-inject on file edits, but the server exposes built-in MCP **Prompts**, **Resources**, and a standard **Agent Skill** for on-demand handoffs.
+Workspace Memory exposes MCP tools over **stdio** and **Streamable HTTP**. The setup commands below install session and edit hooks for Codex, Claude Code and Antigravity. For the other clients, ask the agent to call `handoff_pack` and `recall(path=...)`. Availability of prompts and resources in the UI depends on the client.
 
 ## One-Click Install
 

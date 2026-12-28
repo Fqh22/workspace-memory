@@ -133,7 +133,7 @@ python src/server.py --http 127.0.0.1:8765
 | `WORKSPACE_MEMORY_LANG` / `DSH_RAG_LANG` | 看板、上下文包与新鲜度输出语言：`en`（默认）或 `zh`（兼容旧版 `dsh-rag` 中文看板） |
 | `WORKSPACE_MEMORY_TOOL_PROFILE` / `DSH_RAG_TOOL_PROFILE` | 工具集档位：`lite`（5 工具）、`core`（stdio 与 HTTP 均默认，13 工具）、`full`（15 工具，另含 `checkpoint_promote` 与 `cleanup`） |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | 可选 HTTP Bearer 令牌；未设置时依赖本机回环与跨站校验 |
-| `WORKSPACE_MEMORY_HTTP_STRICT_SESSION` / `DSH_RAG_HTTP_STRICT_SESSION` | 可选 HTTP 严格会话校验开关（默认关闭：完全无状态，服务重启不断联） |
+| `WORKSPACE_MEMORY_HTTP_STRICT_SESSION` / `DSH_RAG_HTTP_STRICT_SESSION` | 可选 HTTP 严格会话校验开关（默认关闭：无状态，重启后忽略旧会话 ID） |
 | `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | 默认 `auto` 只向已核实的工作目录注入项目决策与踩坑经验。`off` 禁用，`on` 允许仅凭项目名注入全部四类长期事实。显式配置优先于旧版 `RAG_PROJECT_AUTHORITY`。 |
 
 共用同一个看板的 MCP 服务与离线 CLI 应保持相同的项目根与数据目录。

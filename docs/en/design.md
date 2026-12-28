@@ -20,7 +20,7 @@ Core modules maintain zero circular imports (enforced by `scripts/check_imports.
 ## Read/Write & Concurrency Model
 
 - **Single published truth**: When a project directory exists, `<repo>/HANDOFF.md` is the cross-client published state. `handoff_get` and `handoff_pack` read it first; missing project directories fall back to SQLite and export to `WORKSPACE_MEMORY_HANDOFFS_ROOT`.
-- **Stateless Streamable HTTP**: `initialize` omits `Mcp-Session-Id` by default and stale/unknown `Mcp-Session-Id` headers are ignored so server restarts never break long-lived MCP clients (set `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1` to opt into stateful session enforcement).
+- **Stateless Streamable HTTP**: `initialize` omits `Mcp-Session-Id` by default and stale/unknown `Mcp-Session-Id` headers are ignored so clients can send a new request after a restart. In-flight requests can still be interrupted (set `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1` to opt into stateful session enforcement).
 - **Atomic writes & locking**: `checkpoint_put`, `checkpoint_promote`, and local `Stop` drafts share the path-derived `handoff_lock` and in-process `_lock`, verifying SHA-256 revisions and performing disjoint-field three-way merges. Unmanaged `HANDOFF.md` files are always left untouched.
 
 ## Hook Isolation

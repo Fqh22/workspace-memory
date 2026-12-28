@@ -131,7 +131,7 @@ Prefer `WORKSPACE_MEMORY_*`. Legacy `DSH_RAG_*` names continue to work; when bot
 | `WORKSPACE_MEMORY_SAVE_LAST_PACK` / `DSH_RAG_SAVE_LAST_PACK` | Set to `1` to write `last_pack.txt` beside the database (`0` default installed, `1` default from source) |
 | `WORKSPACE_MEMORY_HANDOFFS_ROOT` / `DSH_RAG_HANDOFFS_ROOT` | Export directory when a project has no directory on disk |
 | `WORKSPACE_MEMORY_TOKEN` / `DSH_RAG_TOKEN` | Optional Bearer token for HTTP mode |
-| `WORKSPACE_MEMORY_HTTP_STRICT_SESSION` / `DSH_RAG_HTTP_STRICT_SESSION` | Opt into stateful `Mcp-Session-Id` validation in HTTP mode (default off: stateless so restarts never break clients) |
+| `WORKSPACE_MEMORY_HTTP_STRICT_SESSION` / `DSH_RAG_HTTP_STRICT_SESSION` | Opt into stateful `Mcp-Session-Id` validation in HTTP mode (default off: stateless, ignores stale session IDs after a restart) |
 | `WORKSPACE_MEMORY_PROJECT_AUTHORITY` / `DSH_RAG_PROJECT_AUTHORITY` | Default `auto` includes project decisions and pitfalls only for verified worktrees. Use `off` to disable or `on` to allow all four fact types by project name alone. |
 
 **Privacy boundaries**:

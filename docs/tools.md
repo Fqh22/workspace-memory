@@ -4,16 +4,23 @@
 
 | 场景 | 工具 | 说明 |
 | --- | --- | --- |
-| 开场接手 / 复核 | `handoff_pack(project?, budget_tokens?, with_meta?, worktree?)` | 返回分层上下文包、Git 新鲜度红绿灯（🟢/🔴/⚪）、7 天内到期/已过期复审提醒、活跃打卡与 `expected_revision`；省略 `project` 时可按 `worktree` 自动反推 |
+| 开场接手 / 复核 | `handoff_pack(project?, budget_tokens?, with_meta?, worktree?, query?)` | 返回分层上下文包、Git 新鲜度红绿灯（🟢/🔴/⚪）、7 天内到期/已过期复审提醒、活跃打卡与 `expected_revision`；省略 `project` 时可按 `worktree` 自动反推 |
 | 读取完整交接 | `handoff_get(project?, worktree?)` | 优先读取项目根 `HANDOFF.md`，缺失时回退 SQLite 历史交接 |
 | 查看结构化状态 | `checkpoint_get(project)` | 查看 SQLite 中的结构化字段与待审核草稿 |
 | 发布结构化交接 | `checkpoint_put(project?, expected_revision?, worktree?, actor?, claim_id?, append?, pin_decisions?, …)` | 更新状态并同步 `HANDOFF.md`；支持 `append=true` 增量去重、非重叠字段三路自动合并、防膨胀裁剪、`pin_decisions`（支持 `expires_at`）、`synced` 时锚定现场快照并自动释放 `claim_id` |
 | 直接发布正文 | `handoff_put(project, content, expected_revision?, session_id?, worktree?, actor?)` | 直接写入 Markdown 正文并同步看板 |
 | 多 Agent 打卡 | `work_claim` / `work_release` | 声明正在修改的模块与文件（默认 2 小时 TTL），避免双端撞车（不锁源码） |
 | 采纳草稿 | `checkpoint_promote(project, expected_revision?)` | 将本地候选草稿合并入正式状态并发布 |
-| 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?)` | 项目范围内按本地 SQLite FTS5 关键词 + 路径绑定精准召回；传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
-| 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?, expires_at?)`、`memory_update(id, title?, content?, expires_at?, feedback?)`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时自动记录 `source_commit`；传 `expires_at` 登记到期复审日）；`memory_update` 支持空串清除到期日及记录 `helpful`/`stale` 检索反馈（拒绝修改结构化 `handoff`/`checkpoint`/`baseline`） |
+| 检索记忆 | `recall(query?, project?, path?, all_projects?, ids?, limit?, kinds?, include_superseded?, record_usage?)` | 项目范围内按本地 SQLite FTS5 关键词 + 路径绑定精准召回；传 `ids` 可 O(k) 精确批量查验生效状态（`lite`/`core`/`full` 全档可用） |
+| 写入与维护记忆 | `remember(project, kind, title, content, paths?, replace_paths?, supersedes_id?, expires_at?, summary?, revisit_when?)`、`memory_update(id, title?, content?, expires_at?, feedback?)`、`memory_recent`、`memory_stats` | 写入记忆（绑定 `paths` 时自动记录 `source_commit`；传 `expires_at` 登记到期复审日）；`memory_update` 支持空串清除到期日及记录 `helpful`/`stale` 检索反馈（拒绝修改结构化 `handoff`/`checkpoint`/`baseline`） |
 | 体检与清理 | `doctor`、`cleanup` | 体检（含 v8 唯一性、FTS 一致性、快照对齐、到期复审检查）与默认 dry-run 软归档清理（含 `neverUsedOld.items` 与 `staleFeedback`） |
+
+### 如何找回决策依据
+
+- 开场调用 `handoff_pack(project, worktree)`，用工作树绝对路径核实项目。有历史问题时加 `query`，在预算内最多补充两条摘录。
+- 用 `recall(project="shop", path="src/pay.py", record_usage=false)` 核对路径规则，不增加使用计数。用 `ids` 看完整记录。改写问题可能漏召，必要时改用原始标识符或路径。
+- 依据保留在 `content`。可用 `summary` 写简短结论，用 `revisit_when` 写复核条件，各限 240 字符。`checkpoint_put` 的 `stage` 与 `goal` 一起提交，并检查 `skipped_pins`。历史授权不代表当前授权。
+- 参阅[交接预算](pack-format.md)、[清理与复核](ops.md#清理过期路径巡检与数据退场)和[旧库索引维护](ops.md#旧库索引维护)。
 
 ### 项目归属与路径召回规则
 
@@ -22,7 +29,7 @@
   - **HTTP 模式**：服务端工作目录不代表调用方项目，省略 `project` 时必须显式传入 `project` 或 `all_projects=true`。
   - `project` 与 `all_projects=true` 互斥，同时传入会返回错误。
 - **路径匹配与排序**：
-  - 精确文件路径优先于目录前缀与通配符规则，再按路径具体程度、更新时间和稳定 ID 排序，单次 Hook 返回上限为 3 条（同会话去重）。
+  - 路径基础分依次为精确文件、单层通配、递归通配、目录前缀。最终排序还考虑时效和反馈，单次 Hook 返回上限为 3 条（同会话去重）。
   - 各平台都忽略路径大小写，`*` 与 `?` 只匹配单个路径段。`src/pay*.py` 可匹配 `src/pay_retry.py`，不会匹配 `src/payroll/book.py`。从 1.2 升级时请检查旧规则，跨目录使用单独的 `**` 段，例如 `src/**/*.py` 覆盖 `src/pay.py` 和 `src/payroll/book.py`。
   - 同项目、同标题、同正文默认复用原记录，绑定不变。确需改绑时，用原类型、标题和正文再次调用 `remember`，传入 `replace_paths=true` 和完整的 `paths`（1 至 12 条）。CLI 使用 `--replace-paths` 并重复指定 `--path`。仅生效的普通记忆可改绑。此操作保留 ID，按现有 Git 提交刷新依据，不能与 `supersedes_id` 同用。
 - **新鲜度一致性与采样边界**：
@@ -57,11 +64,9 @@ uvx workspace-memory recall --path src/pay.py    # 默认当前项目；加 --al
 uvx workspace-memory doctor --plain
 uvx workspace-memory status --stats --plain
 
-# 检索反馈、低频清理与本地校验备份（源码或安装版）
-python src/cli.py feedback --id 123 --rating helpful   # 或 stale
-python src/cli.py cleanup --stale-feedback             # 仅预览；加 --apply 软归档
-python src/cli.py backup
-python src/cli.py backup-restore --backup <备份目录>
+# 将 SNAPSHOT_PATH 替换为上一步返回的快照目录
+uvx workspace-memory backup --keep 0
+uvx workspace-memory backup-restore --snapshot "SNAPSHOT_PATH" --verify-only
 ```
 
 ### 看板版本与发布结果
@@ -79,7 +84,7 @@ python src/cli.py backup-restore --backup <备份目录>
 
 ```sh
 uvx workspace-memory handoff --project my-project
-uvx workspace-memory draft --project my-project --promote --expected-revision <revision>
+uvx workspace-memory draft --project my-project --promote --expected-revision "REVISION_SHA256"
 ```
 
 ### 离线发布

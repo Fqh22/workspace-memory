@@ -19,10 +19,17 @@ All 15 tool definitions ship with concise English descriptions and MCP `2025-06-
 - **`lite` (5 tools)**: `uvx workspace-memory --lite` exposes `handoff_pack`, `checkpoint_put`, `remember`, `recall`, and `doctor`.
 - **`full` (15 tools)**: Set `WORKSPACE_MEMORY_TOOL_PROFILE=full` to also expose `checkpoint_promote` and `cleanup`.
 
+### Look up a decision
+
+- Start with `handoff_pack(project, worktree)`. Supply an absolute worktree for automatic project facts. A question in `query` requests up to two relevant excerpts within the pack budget.
+- Use `recall(project="shop", path="src/pay.py", record_usage=false)` to check a file rule without changing usage counts. Use `ids` for full records. Low-overlap paraphrases may miss. Try an original identifier or path.
+- Keep evidence in `content`. A short `summary` and a `revisit_when` condition help the next agent decide when to recheck. Each can hold up to 240 characters. For `checkpoint_put`, pair `stage` with `goal` and inspect `skipped_pins`. A past authorization cannot authorize a new action.
+- See [pack budgets](pack-format.md), [feedback and cleanup](ops.md#cleanup--removal) and [index maintenance](ops.md#existing-databases-and-search-indexes).
+
 ### Project Scoping & Path Matching
 
 - **`recall` scope**: Under stdio, omitting `project` scopes to the current working directory project. Under HTTP (or when no project matches), pass `project` explicitly or set `all_projects=true` (`project` and `all_projects=true` are mutually exclusive).
-- **Glob rules**: Matching is case-insensitive. Single `*` and `?` stay inside one path component (`src/pay*.py` matches `src/pay_retry.py`, not `src/payroll/book.py`). Use `**` to match across directories (`src/**/*.py`). Exact file rules outrank globs and directories.
+- **Glob rules**: Matching is case-insensitive. Single `*` and `?` stay inside one path component (`src/pay*.py` matches `src/pay_retry.py`, not `src/payroll/book.py`). Use `**` to match across directories (`src/**/*.py`). Base scores favor exact paths, then single-level globs, recursive globs and directory prefixes. Freshness and feedback also affect ranking.
 - **Rebinding paths**: Re-call `remember` with the same `project`, `kind`, `title`, and `content`, plus `replace_paths=true` and the complete new `paths` list (1–12 entries). CLI uses `--replace-paths` with repeated `--path`.
 - **Freshness boundary**: Git parsing uses `git status --porcelain=v1 -z -uall` (handles spaces, renames, and non-ASCII paths). Snapshots hash up to 25 dirty files; larger dirty trees explicitly report `unknown` instead of a false green status.
 
@@ -51,11 +58,9 @@ uvx workspace-memory recall --path src/pay.py
 uvx workspace-memory doctor --plain
 uvx workspace-memory status --stats --plain
 
-# feedback, low-frequency review & backups
-python src/cli.py feedback --id 123 --rating helpful   # or stale
-python src/cli.py cleanup --stale-feedback             # dry-run; add --apply to soft-archive
-python src/cli.py backup
-python src/cli.py backup-restore --backup <backup-dir>
+# Verify the exact snapshot directory returned by backup
+uvx workspace-memory backup --keep 0
+uvx workspace-memory backup-restore --snapshot "SNAPSHOT_PATH" --verify-only
 ```
 
 ### Offline Publishing
@@ -63,7 +68,7 @@ python src/cli.py backup-restore --backup <backup-dir>
 When MCP is unavailable, publish a reviewed UTF-8 markdown file via CLI:
 
 ```sh
-uvx workspace-memory handoff_publish --project my-project --file summary.md --expected-revision <sha256>
+uvx workspace-memory handoff_publish --project my-project --file summary.md --expected-revision "REVISION_SHA256"
 ```
 
 ## MCP Prompts & Resources
