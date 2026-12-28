@@ -26,7 +26,6 @@ summary = _hs.summary
 record_publication = _hs.record_publication
 _open_state_rw = _hs.open_state_rw
 _ensure_publication_table = _hs.ensure_publication_table
-_count = _hs.count_event
 
 
 def _state(db_path=DB_PATH):
@@ -61,19 +60,6 @@ def _fingerprint(m):
     )
 
 
-def _count(db, project, client, name, sent, skipped=0):
-    db.execute("""CREATE TABLE IF NOT EXISTS activity (
-        project TEXT, client TEXT, event TEXT, last_seen INTEGER,
-        calls INTEGER, sent INTEGER, skipped INTEGER, PRIMARY KEY(project,client,event))""")
-    db.execute(
-        """INSERT INTO activity VALUES (?,?,?,?,1,?,?)
-        ON CONFLICT(project,client,event) DO UPDATE SET
-        last_seen=excluded.last_seen, calls=calls+1, sent=sent+excluded.sent,
-        skipped=skipped+excluded.skipped""",
-        (project, client, name, int(time.time()), sent, skipped),
-    )
-
-
 def _record(project, client, name, session, hits, reset=False, defer_seen=False, pending_ids=None, context_sent=0):
     """Serialize decisions across hook processes. Keep no paths, prompts or raw IDs."""
     _state().parent.mkdir(parents=True, exist_ok=True)
@@ -102,7 +88,7 @@ def _record(project, client, name, session, hits, reset=False, defer_seen=False,
             elif db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (token, fingerprint, now)).rowcount:
                 unique.append((path, m))
         sent_n = int(context_sent) if name == "SessionStart" else (0 if defer_seen else len(unique))
-        _count(db, project, client, name, sent_n, len(hits) - len(unique))
+        _hs.count_event(db, project, client, name, sent_n, len(hits) - len(unique))
         return unique
 
 
@@ -166,6 +152,8 @@ def context(store, project, root, budget=1000, *, human=False):
             tag = f"expired {-dleft}d ago" if dleft < 0 else ("due today" if dleft == 0 else f"due in {dleft}d")
             exp_parts.append(f"#{it['id']} {str(it.get('title') or '')[:28]} ({tag})")
         lines.append("Review/expiry reminder: " + "; ".join(exp_parts))
+    if note := card_mod.guardrail_note(pack):
+        lines.append(note)
     if pack.get("draft"):
         lines.append(f"Unpublished draft available. Review with uvx workspace-memory draft --project \"{project}\"")
     if human:
@@ -255,7 +243,7 @@ def _queue_pending(project, client, session, ids, store_key=""):
                 prev = []
         candidates = list(dict.fromkeys([*prev, *clean]))
         merged = candidates[:6]
-        _count(db, project, client, "Queued", len(merged) - len(prev), len(candidates) - len(merged))
+        _hs.count_event(db, project, client, "Queued", len(merged) - len(prev), len(candidates) - len(merged))
         db.execute(
             "INSERT INTO pending_refs VALUES (?,?,?) ON CONFLICT(session) DO UPDATE SET refs=excluded.refs, ts=excluded.ts",
             (token, json.dumps(merged), now),
@@ -298,7 +286,7 @@ def _ack_pending(project, client, session, store_key="", batch=None, delivered=(
             for item in delivered:
                 db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",
                            (seen_token, _fingerprint(item), int(time.time())))
-            _count(db, project, client, "PreInvocation", len(delivered), len(batch) - len(delivered))
+            _hs.count_event(db, project, client, "PreInvocation", len(delivered), len(batch) - len(delivered))
             rest = current[len(batch):]
             if rest:
                 db.execute("UPDATE pending_refs SET refs=? WHERE session=?", (json.dumps(rest), token))
@@ -532,7 +520,7 @@ def hook_output(event, client="claude"):
                         created_draft = _stop_draft(store, project, root, client, session)
         try:
             with closing(_open_state_rw(_state(), timeout=1.0)) as db, db:
-                _count(db, project, client, "Stop", int(created_draft))
+                _hs.count_event(db, project, client, "Stop", int(created_draft))
         except sqlite3.Error:
             pass
         return {}

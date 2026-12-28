@@ -107,6 +107,8 @@ def make_handlers(
                 active_only=not bool(args.get("include_superseded")),
                 include_workspace=bool(args.get("include_workspace")),
             )
+            # include_superseded never opts in to archived memories.
+            ms = [m for m in ms if m.status in ("active", "superseded")]
             if ms and args.get("record_usage") is not False:
                 get_store()._touch_usage([m.id for m in ms])
             if not ms:

@@ -516,7 +516,7 @@ def main() -> int:
             return 1
         pv = s.handoff_preview(
             project,
-            worktree=(args.worktree or "").strip() or None,
+            worktree=(args.worktree or "").strip() or (None if args.project else os.getcwd()),
             budget_tokens=args.budget,
             activity=wm_hooks.activity(project),
             activity_formatter=wm_hooks.summary,

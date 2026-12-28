@@ -43,6 +43,13 @@ def run(store, session_probe: int | None = None, verbose: bool = False) -> dict[
             ),
         ))
 
+    if not schema.has_project_index(conn):
+        checks.append(_check(
+            _t("Project index", "项目索引"), "warn",
+            _t("Missing. Back up the database and run scripts/rebuild_fts.py.",
+               "缺失。备份后运行 scripts/rebuild_fts.py 补齐。"),
+        ))
+
     leftovers = info.get("leftovers") or []
     checks.append(_check(
         _t("Migration leftovers", "迁移残留"), "warn" if leftovers else "ok",

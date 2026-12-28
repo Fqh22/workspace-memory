@@ -20,7 +20,7 @@ from store_admin import AdminMixin, _chunks, _parse_expiry_date, now_iso  # noqa
 from store_collab import CollabMixin
 from store_handoff import HandoffMixin
 from store_pack import PackMixin
-from store_search import SearchMixin, tokenize_zh
+from store_search import WITH_WORKSPACE_SQL, WORKSPACE_NAMES, SearchMixin, tokenize_zh
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 DB_PATH = __import__("pathlib").Path(
@@ -202,9 +202,9 @@ class Store(SearchMixin, HandoffMixin, PackMixin, CollabMixin, AdminMixin):
         params: list[Any] = list(clean)
         if project:
             norm = self.normalize_project(project)
-            if include_workspace and norm not in ("工作区", "workspace"):
-                sql += " AND project IN (?, ?, ?)"
-                params.extend([norm, "工作区", "workspace"])
+            if include_workspace and norm not in WORKSPACE_NAMES:
+                sql += WITH_WORKSPACE_SQL
+                params.extend([norm, *WORKSPACE_NAMES])
             else:
                 sql += " AND project = ?"
                 params.append(norm)

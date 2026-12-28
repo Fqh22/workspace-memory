@@ -580,6 +580,10 @@ class HandoffMixin:
                     code="disk_drifted",
                 )
             cur_meta = dict(cur_cp.meta) if cur_cp else {}
+            # The direct Store API accepts stage too. Merge the same atomic
+            # goal representation as checkpoint_put and the MCP entry point.
+            if patch.get("stage") is not None:
+                patch = dict(patch, goal=card_mod.staged_goal(patch.get("goal"), patch["stage"]))
             merged_patch, auto_merged, conflicts = merge_mod.three_way_merge(
                 base_meta, cur_meta, patch, append=append,
             )

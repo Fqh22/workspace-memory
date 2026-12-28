@@ -43,6 +43,12 @@ Schema v8 enforces engine-level consistency: partial unique index `uniq_mem_acti
 
 ## Local Retrieval
 
-Retrieval is purely local with zero external API calls: SQLite FTS5 (`tokenize_zh`: CJK bigrams + ASCII/identifier tokens, BM25) plus deterministic exact/glob path scoring (`exact > glob/dir`), expiry/noise de-weighting, and retrieval feedback multipliers (`helpful`/`stale`, `0.45x`–`1.30x`). Unrelated queries cleanly return empty results.
+SQLite FTS5 ranks candidates by BM25 within the requested project and status. Continuous Chinese text uses bigrams. A single character may miss a longer word. The index preserves identifiers and adds CamelCase components. A search for `server` can find `HTTPServerError`. A full exception name cannot match an unrelated exception just because both end in `Error`. FTS5's `unicode61` handles underscores and path separators.
+
+`recall` and `handoff_pack(query)` share query analysis. The latter requires stronger evidence for long questions. Low-overlap paraphrases can miss and generic terms can still produce noise. Check the original identifier, file path, or known ID when in doubt. Path matches bypass the keyword filter. Base scores rank exact files above single-level globs, recursive `**` globs and directory prefixes. Expiry, log type, and `helpful`/`stale` feedback (0.45–1.30×) also affect the final order.
+
+### Existing indexes
+
+New and updated records use the new tokenizer. Opening an existing database does not automatically reindex its history. If `doctor` reports a missing project index or historical CamelCase components need to be searchable, verify the target database and back it up. In the source checkout, run `python -B scripts/rebuild_fts.py --dry-run` for a read-only check. Run `python -B scripts/rebuild_fts.py` to apply the rebuild. The script honors `WORKSPACE_MEMORY_DB` and the legacy `DSH_RAG_DB`. It rebuilds FTS and repairs a missing project index in one transaction, preserving text, status and usage counts. Other writers may wait until it commits or rolls back.
 
 Context pack ordering and budget trimming are documented in [pack-format.md](pack-format.md).

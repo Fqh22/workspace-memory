@@ -247,6 +247,8 @@ def make_handoff_handlers(
                 else f"(project authority off: automatic facts disabled or worktree unverified. "
                 f"use recall(project=\"{project}\", query=...) to query them)"
             )
+        if note := card_mod.guardrail_note(pack):
+            tail.append(note)
         if pack.get("resume", {}).get("advice"):
             advice = pack["resume"]["advice"]
             tail.append(f"（续接建议：{advice}）" if zh else f"(Resume advice: {advice})")

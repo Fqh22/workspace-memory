@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -458,7 +458,23 @@ def main() -> int:
         import socket
         import time
 
-        with tempfile.TemporaryDirectory(prefix="wm-shttp-") as tmp:
+        @contextmanager
+        def server_workspace():
+            # The Windows venv launcher may exit before mcp.log is released.
+            folder = tempfile.TemporaryDirectory(prefix="wm-shttp-")
+            try:
+                yield folder.name
+            finally:
+                for attempt in range(11):
+                    try:
+                        folder.cleanup()
+                        break
+                    except PermissionError as exc:
+                        if getattr(exc, "winerror", None) != 32 or attempt == 10:
+                            raise
+                        time.sleep(0.05)
+
+        with server_workspace() as tmp:
             base = Path(tmp).resolve()
             (base / "projects" / "shop").mkdir(parents=True)
             with socket.socket() as sock:

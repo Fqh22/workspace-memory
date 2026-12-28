@@ -158,22 +158,32 @@ def trim_checkpoint_meta(meta: dict[str, Any]) -> tuple[dict[str, Any], list[str
     return out, trimmed
 
 
+def _token_cost(text: str) -> float:
+    """Use one additive estimate for both admission and reporting."""
+    cjk = len(_CJK_RE.findall(text))
+    return cjk / CHARS_PER_TOKEN + (len(text) - cjk) / LATIN_CHARS_PER_TOKEN
+
+
 def est_tokens(text: str) -> int:
-    """Adaptive token estimate (~1.6 chars/token for CJK, ~4.0 chars/token for Latin/code)."""
-    s = text or ""
-    cjk = len(_CJK_RE.findall(s))
-    other = len(s) - cjk
-    return max(1, round(cjk / CHARS_PER_TOKEN + other / LATIN_CHARS_PER_TOKEN))
+    return max(1, round(_token_cost(text or "")))
 
 
-def _budget_chars(sample: str, budget_tokens: int) -> int:
-    if sample:
-        cjk = len(_CJK_RE.findall(sample))
-        ratio = cjk / len(sample)
-        cpt = ratio * CHARS_PER_TOKEN + (1.0 - ratio) * LATIN_CHARS_PER_TOKEN
-    else:
-        cpt = CHARS_PER_TOKEN if envcfg.lang() == "zh" else LATIN_CHARS_PER_TOKEN
-    return int(budget_tokens * cpt)
+def _fit_section(text: str, room: float, shrink) -> str:
+    """Preserve structural trimming while accounting for a changing CJK/Latin mix."""
+    if room <= 0 or not text:
+        return ""
+    cost = _token_cost(text)
+    if cost <= room:
+        return text
+    limit = int(len(text) * room / cost)
+    for _ in range(3):
+        result = shrink(limit)
+        cost = _token_cost(result)
+        if cost <= room:
+            return result
+        limit = min(limit - 1, int(len(result) * room / cost))
+    # A prefix may be entirely CJK even when most of the original was ASCII.
+    return shrink(int(room * CHARS_PER_TOKEN))
 
 
 def _hash(text: str) -> str:
@@ -254,27 +264,25 @@ def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> tuple[str, str]:
     return "", text
 
 
-def _shrink_facts(entries: list[tuple[int, str]], budget: int, labels: dict[str, Any], *, important_only: bool = False) -> str:
-    """Select whole records by priority and recency, then restore chronological order."""
+def _shrink_facts(entries: list[tuple[int, str]], budget: float, labels: dict[str, Any],
+                  *, important_only: bool = False) -> tuple[str, int]:
+    """Fit whole records, tracking selected guardrails by index, not substring."""
     header = labels["facts_trunc"]
-    if (not important_only or all(rank for rank, _ in entries)) and (
-        len(labels["facts"]) + sum(len(line) + 2 for _, line in entries) <= budget
-    ):
-        return labels["facts"] + "\n\n".join(line for _, line in entries) + "\n\n"
-    remaining = budget - len(header)
+    remaining = budget - _token_cost(header)
     kept: list[int] = []
     for idx in sorted(range(len(entries)), key=lambda i: (entries[i][0], i), reverse=True):
         if important_only and not entries[idx][0]:
             continue
-        cost = len(entries[idx][1]) + 2
+        cost = _token_cost(entries[idx][1] + "\n\n")
         if cost <= remaining:
             kept.append(idx)
             remaining -= cost
     if not kept:
-        return ""
+        return "", 0
     if min(kept) != len(entries) - len(kept):
         header = header.replace("更早的被省略", "部分已省略").replace("earlier entries", "some entries")
-    return header + "\n\n".join(entries[i][1] for i in sorted(kept)) + "\n\n"
+    text = header + "\n\n".join(entries[i][1] for i in sorted(kept)) + "\n\n"
+    return text, sum(entries[i][0] == 2 for i in kept)
 
 
 _SENTENCE_BOUNDARY = frozenset("。！？；、.!?; ")
@@ -380,6 +388,24 @@ def memory_brief(content: str, meta: dict[str, Any], identifier: Any) -> str:
     return content
 
 
+def fit_excerpts(candidates: list[tuple[int, str, str, str]], budget: int) -> str:
+    """Try a verified title/ID if the remaining budget cannot hold the whole record."""
+    chosen: list[str] = []
+    for _, source, body, pointer in sorted(candidates, key=lambda row: -row[0]):
+        for text in (body, pointer):
+            if not text:
+                continue
+            line = f"[{source}] {text}\n"
+            if line in chosen:
+                break
+            if est_tokens("".join(chosen) + line) <= budget:
+                chosen.append(line)
+                break
+        if len(chosen) == 2:
+            break
+    return "".join(chosen)
+
+
 def build_pack(
     project: str,
     card: str | None,
@@ -435,48 +461,43 @@ def build_pack(
         "next": next_section,
     }
 
-    sample = "".join(sections[k] for k in SECTION_ORDER)
+    room = budget_tokens - _token_cost(header)
     if excerpts:
-        budget_tokens -= est_tokens(excerpts) + 1
-    limit_chars = _budget_chars(sample, budget_tokens)
+        room -= _token_cost("\n" + excerpts)
     truncated: list[str] = []
-
-    def total() -> int:
-        return len(header) + sum(len(sections[k]) for k in SECTION_ORDER)
-
-    if total() > limit_chars and sections["facts"]:
-        budget_for_facts = limit_chars - (total() - len(sections["facts"]))
-        # Keep a small lane for decisions even when a long manual board fills the pack.
-        reserve = min(480, max(0, limit_chars - len(header)) // 5)
-        if budget_for_facts < reserve and any(rank for rank, _ in entries):
-            sections["facts"] = _shrink_facts(entries, reserve, labels, important_only=True)
-            if not sections["facts"]:
-                sections["facts"] = _shrink_facts(entries, budget_for_facts, labels)
-        else:
-            sections["facts"] = _shrink_facts(entries, budget_for_facts, labels)
-        if sections["facts"] != facts_section:
-            truncated.append("facts")
-
+    total_guardrails = shown_guardrails = sum(p == 2 for p, _ in entries)
     active = "card" if card_section else "next"
-    available = max(0, limit_chars - len(header) - len(sections["facts"]))
-    if total() > limit_chars and baseline_section:
-        reserve = min(len(sections[active]), 640, available * 2 // 3)
-        keep = available - reserve - len(labels["baseline"]) - 4
-        if keep < len(baseline):
-            sections["baseline"] = labels["baseline"] + baseline[:keep].rstrip() + "…\n\n" if keep > 0 else ""
-            truncated.append("baseline")
-
-    if total() > limit_chars and sections[active]:
-        room = max(0, len(sections[active]) - (total() - limit_chars))
-        sections[active] = (
-            _shrink_card(sections[active], room, labels)
-            if card_section
-            else sections[active][:room].rstrip()
+    current_cost = _token_cost(sections[active])
+    base_cost = _token_cost(baseline_section)
+    facts_room = room - base_cost - current_cost
+    facts_cost = _token_cost(facts_section)
+    if facts_section and facts_cost > facts_room:
+        # Keep a small lane for decisions even when a long manual board fills the pack.
+        reserve = min(160, room / 5)
+        important = facts_room < reserve and any(rank for rank, _ in entries)
+        if facts_cost > reserve or not important or not all(rank for rank, _ in entries):
+            sections["facts"], shown_guardrails = _shrink_facts(
+                entries, reserve if important else facts_room, labels, important_only=important,
+            )
+            truncated.append("facts")
+    room -= _token_cost(sections["facts"])
+    reserve = min(current_cost, 220, room * 2 / 3)
+    if baseline_section and base_cost + reserve > room:
+        prefix, suffix = labels["baseline"], "…\n\n"
+        keep = _fit_section(baseline, room - reserve - _token_cost(prefix + suffix),
+                            lambda n: baseline[:n].rstrip())
+        sections["baseline"] = prefix + keep + suffix if keep else ""
+        truncated.append("baseline")
+    room -= _token_cost(sections["baseline"])
+    if sections[active] and current_cost > room:
+        section = sections[active]
+        sections[active] = _fit_section(
+            section, room,
+            lambda n: _shrink_card(section, n, labels) if card_section else section[:n].rstrip(),
         )
         truncated.append(active)
 
-    text = header + "".join(sections[k] for k in SECTION_ORDER)
-    text = text.rstrip() + "\n"
+    text = (header + "".join(sections[k] for k in SECTION_ORDER)).rstrip() + "\n"
     if excerpts:
         text += "\n" + excerpts
         sections["excerpts"] = excerpts
@@ -489,6 +510,9 @@ def build_pack(
         "estTokens": est_tokens(text),
         "truncated": truncated,
         "sections": {k: len(v) for k, v in sections.items()},
+        "guardrailsTotal": total_guardrails,
+        "guardrailsShown": shown_guardrails,
+        "guardrailsOmitted": total_guardrails - shown_guardrails,
     }
 
 
@@ -623,6 +647,17 @@ def parse_card(text: str) -> dict[str, Any]:
     """Parse a rendered managed checkpoint card back into checkpoint meta fields."""
     meta, _ = parse_card_checked(text)
     return meta
+
+
+def guardrail_note(pack: dict[str, Any]) -> str:
+    omitted = pack.get("guardrailsOmitted", 0)
+    if not omitted:
+        return ""
+    fraction = f"{pack['guardrailsShown']}/{pack['guardrailsTotal']}"
+    if envcfg.lang() == "zh":
+        return f"另有 {omitted} 条项目强约束因预算未展示（已展示 {fraction}），涉及相关模块时按需调用 recall 查看。"
+    return (f"{omitted} project guardrail(s) omitted by budget ({fraction} shown). "
+            "Use recall with path/query when touching related areas.")
 
 
 def describe_pack_header(pack: dict[str, Any]) -> str:

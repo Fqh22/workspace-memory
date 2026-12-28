@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import date
 import json
 import os
-import re
 from typing import Any
 
 import card as card_mod
@@ -355,11 +354,14 @@ class PackMixin:
 
     def facts_for_pack(self, project: str, limit: int = 40, *, automatic: bool = False) -> list[Any]:
         """长期事实：只取 active 的 decision/pitfall/fact/todo，按 id 升序。"""
+        return self._pack_candidates(project, limit, automatic)[0]
+
+    def _pack_candidates(self, project, limit, automatic):
         allowed = ("decision", "pitfall") if automatic else FACT_KINDS
         kinds = ",".join("?" * len(allowed))
         if limit <= 0:
-            return []
-        facts = []
+            return [], 0
+        facts, overflow = [], 0
         today = date.today()
         # Filter before counting: path rules or expired rows must not crowd out valid decisions.
         with self._lock:
@@ -376,39 +378,41 @@ class PackMixin:
                 for row in rows:
                     item = self._memory_from_row(row)
                     meta = item.meta or {}
+                    # Guards sort first. Count eligible overflow before reaching ordinary rows.
+                    if len(facts) == limit and meta.get("priority") != "guardrail":
+                        break
                     if automatic and (meta.get("paths") or meta.get("scope", "project") != "project"
                                       or meta.get("inferred")):
                         continue
                     if not _current(meta, today):
                         continue
-                    facts.append(item)
                     if len(facts) == limit:
-                        break
+                        overflow += 1
+                    else:
+                        facts.append(item)
             finally:
                 rows.close()
-        return sorted(facts, key=lambda m: m.id)
+        return sorted(facts, key=lambda m: m.id), overflow
 
     def _query_excerpts(self, project, query, card, visible, authority, budget):
         """Explicit lookup only. Never count a candidate as used or scan other projects."""
-        from store_search import tokenize_zh
+        from store_search import analyze_query, passes_relevance, tokenize_zh
 
-        terms = {t for t in tokenize_zh(query).split() if len(t) > 1}
+        qinfo = analyze_query(query)
+        terms = {t for t in qinfo["informative"] if len(t) > 1}
         if not terms or budget < 40:
             return ""
-        phrases = set(re.findall(r"(?=(\w{4}))", query.casefold()))
         candidates = []
 
-        def consider(source, line, evidence=""):
+        def consider(source, line, evidence="", pointer=""):
             line = line.strip()
+            if len(line) > 600:
+                line = pointer
             if not line or len(line) > 600 or line in visible:
                 return
-            evidence = evidence or line
-            hits = len(terms.intersection(tokenize_zh(evidence).split()))
-            # Scattered bigrams alone are weak evidence for a long question.
-            if len(terms) >= 8 and 2 <= hits < 6 and not phrases.intersection(re.findall(r"(?=(\w{4}))", evidence.casefold())):
-                return
-            if hits >= min(2, len(terms)):
-                candidates.append((hits, f"[{source}] {line}"))
+            ok_rel, hits = passes_relevance(qinfo, evidence or line, strict=True)
+            if ok_rel:
+                candidates.append((hits, source, line, pointer))
 
         for line in (card or "").splitlines():
             if not line.startswith("#"):
@@ -423,19 +427,12 @@ class PackMixin:
                 brief = card_mod.memory_brief(m.content, meta, m.id)
                 if brief in visible:
                     continue
-                line = f"{m.title} — {brief}"
-                if len(line) > 600 or card_mod.est_tokens(line) + 10 > budget:
-                    if len(terms) > 2 and not terms.intersection(tokenize_zh(m.title).split()):
-                        continue
-                    line = f"{m.title} (recall #{m.id})"
-                consider(f"{m.kind} #{m.id} · {m.created_at[:10]}", line, f"{m.title} {m.content[:4096]}")
-        result = ""
-        for _, line in sorted(candidates, key=lambda pair: -pair[0]):
-            if line not in result and card_mod.est_tokens(result + line + "\n") <= budget:
-                result += line + "\n"
-                if result.count("\n") >= 2:
-                    break
-        return result
+                pointer = ""
+                if len(terms) <= 2 or terms.intersection(tokenize_zh(m.title).split()):
+                    pointer = f"{m.title} (recall #{m.id})"
+                consider(f"{m.kind} #{m.id} · {m.created_at[:10]}", f"{m.title} — {brief}",
+                         f"{m.title} {m.content}", pointer)
+        return card_mod.fit_excerpts(candidates, budget)
 
     @projects_mod.pack_reads()
     def handoff_pack(
@@ -455,7 +452,7 @@ class PackMixin:
         mode = self._authority_mode()
         verified = mode == "auto" and projects_mod.verified_pack_worktree(project, worktree)
         authority = mode == "on" or verified
-        facts = self.facts_for_pack(project, fact_limit, automatic=mode == "auto") if authority else []
+        facts, overflow = self._pack_candidates(project, fact_limit, mode == "auto") if authority else ([], 0)
         card = published if published is not None else h.content if h else None
         checkpoint = cp.meta if cp and published is None else None
         if published is not None:
@@ -482,11 +479,9 @@ class PackMixin:
             extra = self._query_excerpts(project, query.strip()[:512], card, pack["text"],
                                          authority, min(240, budget_tokens // 4))
             if extra:
-                # Mixed CJK/Latin packs can already exceed the approximate character budget.
-                adjusted = min(budget_tokens, budget_tokens ** 2 // pack["estTokens"])
                 pack = card_mod.build_pack(
                     project, card=card, checkpoint=checkpoint, facts=fact_dicts,
-                    budget_tokens=adjusted, with_meta=with_meta, excerpts=extra,
+                    budget_tokens=budget_tokens, with_meta=with_meta, excerpts=extra,
                 )
         sess = self.latest_session(project)
         if sess and projects_mod.project_from_cwd(sess.get("cwd")) != project:
@@ -498,6 +493,8 @@ class PackMixin:
         pack["handoffRevision"] = revision
         pack["checkpoint"] = bool(cp)
         pack["factCount"] = len(facts)
+        pack["guardrailsTotal"] += overflow
+        pack["guardrailsOmitted"] += overflow
         pack["expiring"] = self.expiring_memories(project, within_days=7)
         pack["resume"] = self._resume_hint(project, sess)
         pack["publishState"] = self.publish_state(project)
@@ -562,7 +559,9 @@ class PackMixin:
         pub = self.publish_state(project)
         published, rev = self.published_handoff(project)
         mcp_pack = self.handoff_pack(project, budget_tokens=1000, worktree=worktree)
-        sess_pack = self.handoff_pack(project, budget_tokens=max(100, min(10000, int(budget_tokens))), worktree=worktree)
+        budget_tokens = max(100, min(10000, int(budget_tokens)))
+        sess_pack = mcp_pack if budget_tokens == 1000 else self.handoff_pack(
+            project, budget_tokens=budget_tokens, worktree=worktree)
         snap = self.get_snapshot(project, rev) if rev and rev != projects_mod.MISSING_REVISION else None
         target_dir = projects_mod.resolve_worktree_dir(project, worktree)
         tracked = freshness_mod.tracked_files_from_cp((snap or {}).get("checkpoint_meta"))
@@ -570,6 +569,7 @@ class PackMixin:
         claims = self.active_claims(project, limit=3)
         expired = self.recent_expired_claims(project, limit=2)
         act_rows = list(activity or [])
+        metrics = ("estTokens", "truncated", "projectAuthority", "guardrailsTotal", "guardrailsShown", "guardrailsOmitted")
 
         file_headings = card_mod.extract_headings(published or "")
         mcp_headings = set(card_mod.extract_headings(mcp_pack["text"]))
@@ -587,17 +587,15 @@ class PackMixin:
         lines.extend(freshness_mod.format_tail(fresh, claims, expired_claims=expired))
         lines.append("")
         lines.append("接手入口预览" if zh else "Entrypoint coverage")
-        lines.append(
-            f"  MCP handoff_pack (~1000 tok): {mcp_pack['estTokens']} tok"
-            + (f" | dropped: {', '.join(dropped_mcp[:4])}" if dropped_mcp else " | all headings kept")
-        )
-        lines.append(
-            f"  SessionStart (~{budget_tokens} tok): {sess_pack['estTokens']} tok"
-            + (f" | dropped: {', '.join(dropped_sess[:4])}" if dropped_sess else " | all headings kept")
-        )
-        lines.append(
-            f"  HANDOFF.md direct: {len(published or '')} chars ({pub['disk_kind']})"
-        )
+        for name, budget, pack, dropped in (
+            ("MCP handoff_pack", 1000, mcp_pack, dropped_mcp),
+            ("SessionStart", budget_tokens, sess_pack, dropped_sess),
+        ):
+            coverage = f"dropped: {', '.join(dropped[:4])}" if dropped else "all headings kept"
+            lines.append(f"  {name} (~{budget} tok): {pack['estTokens']} tok | {coverage}")
+            if note := card_mod.guardrail_note(pack):
+                lines.append("    " + note)
+        lines.append(f"  HANDOFF.md direct: {len(published or '')} chars ({pub['disk_kind']})")
         if pub.get("has_draft"):
             lines.append("  Unpublished draft: yes" if not zh else "  待确认草稿：有")
         if act_rows:
@@ -615,13 +613,11 @@ class PackMixin:
             "expiredClaims": expired,
             "entrypoints": {
                 "mcp_pack": {
-                    "estTokens": mcp_pack["estTokens"],
-                    "truncated": mcp_pack["truncated"],
+                    **{k: mcp_pack[k] for k in metrics},
                     "droppedHeadings": dropped_mcp,
                 },
                 "session_start": {
-                    "estTokens": sess_pack["estTokens"],
-                    "truncated": sess_pack["truncated"],
+                    **{k: sess_pack[k] for k in metrics},
                     "preservedHeadings": preserved_sess,
                     "droppedHeadings": dropped_sess,
                 },

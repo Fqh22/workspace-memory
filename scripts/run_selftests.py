@@ -46,7 +46,10 @@ def run(cmd: list[str], env: dict[str, str]) -> None:
 
 
 def main() -> int:
-    env = os.environ.copy()
+    # Caller settings can override legacy DSH_RAG_* fixtures. Drop both
+    # namespaces before any test imports the store or resolves a project.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("WORKSPACE_MEMORY_", "DSH_RAG_", "RAG_"))}
     env.setdefault("PYTHONIOENCODING", "utf-8")
 
     tmp_parent = ROOT / "build" / "selftest-tmp"
@@ -57,6 +60,13 @@ def main() -> int:
         env["TMP"] = tmp_dir
         env["TMPDIR"] = tmp_dir
         for script in PYTHON_SCRIPTS:
+            home = Path(tmp_dir) / Path(script).stem
+            home.mkdir()
+            env.update(
+                HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / ".codex"),
+                DSH_RAG_DATA=str(home / "data"), DSH_RAG_DB=str(home / "data/memory.db"),
+                DSH_RAG_PROJECTS_ROOT=str(home / "projects"), DSH_RAG_HANDOFFS_ROOT=str(home / "handoffs"),
+            )
             run([python, "-B", script], env)
 
     print("\n全部离线自测通过")

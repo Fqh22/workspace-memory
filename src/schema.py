@@ -22,6 +22,7 @@ JSON 一列 + Python 侧校验，既保持单表单写路径，也方便以后�
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +55,22 @@ V8_TRIGGER_SQLS = (
 )
 
 
+def has_project_index(conn: sqlite3.Connection) -> bool:
+    """Require a non-partial index on the active table, regardless of its name."""
+    return conn.execute(
+        "SELECT 1 FROM pragma_index_list('memories') i WHERE i.partial=0 AND "
+        "(SELECT name FROM pragma_index_info(i.name) WHERE seqno=0)='project' AND "
+        "(SELECT name FROM pragma_index_info(i.name) WHERE seqno=1)='status'"
+    ).fetchone() is not None
+
+
+def ensure_project_index(conn: sqlite3.Connection) -> None:
+    # ALTER TABLE keeps the old index name on _v4_memories. IF NOT EXISTS
+    # alone would silently leave the live table without its project index.
+    if not has_project_index(conn):
+        conn.execute("CREATE INDEX idx_mem_project_v8 ON memories(project, status, kind, id)")
+
+
 def _apply_v8_invariants(conn: sqlite3.Connection) -> None:
     """Deduplicate legacy rows, drop stale/orphan vectors, then install v8 index & triggers."""
     ts = now_iso()
@@ -72,6 +89,7 @@ def _apply_v8_invariants(conn: sqlite3.Connection) -> None:
         "DELETE FROM vectors WHERE memory_id NOT IN (SELECT id FROM memories) "
         "OR memory_id IN (SELECT id FROM memories WHERE status IN ('superseded', 'archived'))"
     )
+    ensure_project_index(conn)
     conn.execute(V8_INDEX_SQL)
     # Trigger bodies contain internal semicolons; execute each DDL directly (never via _exec_script).
     for sql in V8_TRIGGER_SQLS:
@@ -435,7 +453,7 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
         for r in conn.execute("SELECT id, title, content FROM memories").fetchall():
             conn.execute(
                 "INSERT INTO memories_fts(rowid, title_tok, content_tok) VALUES (?,?,?)",
-                (int(r["id"]), _tok(r["title"]), _tok(r["content"])),
+                (int(r["id"]), tokenize_zh(r["title"]), tokenize_zh(r["content"])),
             )
 
         _apply_v8_invariants(conn)
@@ -466,21 +484,35 @@ def _rebuild_supersede_chain(conn: sqlite3.Connection) -> None:
             prev.pop(key, None)
 
 
-def _tok(text: str) -> str:
-    """中文 bigram 分词。与 store.tokenize_zh 保持一致——迁移期间 store 还没导入。"""
-    import re
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_SEG = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_ALNUM_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
 
-    cjk = re.compile(r"[\u4e00-\u9fff]")
-    seg = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9_./\\:@-]+")
+
+def tokenize_zh(text: str, *, expand_camel: bool = True) -> str:
+    """中文 bigram + 英文/数字按词与驼峰边界切分，产出空格分隔的 token 串。"""
     out: list[str] = []
-    for part in seg.findall(text or ""):
-        if cjk.match(part):
-            if len(part) == 1:
-                out.append(part)
+    for seg in _SEG.findall(text or ""):
+        if _CJK.match(seg):
+            if len(seg) == 1:
+                out.append(seg)
             else:
-                out.extend(part[i : i + 2] for i in range(len(part) - 1))
+                out.extend(seg[i : i + 2] for i in range(len(seg) - 1))
         else:
-            out.append(part.lower())
+            low = seg.lower()
+            out.append(low)
+            if not expand_camel or seg.islower() or seg.isupper():
+                continue
+            for piece in _ALNUM_SPLIT_RE.split(seg):
+                if not piece:
+                    continue
+                parts = _CAMEL_RE.split(piece)
+                if len(parts) > 1:
+                    for part in parts:
+                        p_low = part.lower()
+                        if len(p_low) >= 2 and p_low != low:
+                            out.append(p_low)
     return " ".join(out)
 
 

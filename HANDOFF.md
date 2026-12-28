@@ -1,52 +1,24 @@
 # HANDOFF · Workspace Memory
 
-> Current release: `v1.5.1` (2026-12-27)
-> Purpose: **Switch agents. Keep the decisions behind your work.** Active cross-client handoffs live in `HANDOFF.md`; file-specific constraints surface deterministically by path when working in code repositories.
+> 维护线 `v1.5.1`。项目定位见 [产品宪章](docs/product-charter.md)，版本和发布边界见 [AGENTS.md](AGENTS.md)。
 
-## Current State
+## 当前目标
 
-- **[completed] Local changes on 1.5.1** · Two stages implemented for real project handoffs. Keep durable evidence separate from progress. A recorded decision or next step grants no permission to execute. Check the current request and checkout first.
-- **Opening context** · Default 1000 estimated tokens. Verified auto packs with a board keep eligible guardrails and at most one recent ordinary decision or pitfall. Pass a question for relevant history or use recall for full evidence.
+[completed] 本地完成 1.5.x 检索与交接质量维护。先核对当前请求、工作树和现场。阶段、历史决策与下一步均不授予发布或改动正式库的权限。
 
-- **`v1.5.1` (2026-12-27)**:
-  - **Stateless Streamable HTTP default**: `initialize` no longer requires sticky `Mcp-Session-Id` state, and `POST`/`DELETE /mcp` never return `404 Session not found` after server restarts (opt-in strict sessions via `WORKSPACE_MEMORY_HTTP_STRICT_SESSION=1`).
-  - **Runtime & codebase slimming**: kept 4 lightweight runtime dependencies (`filelock`, `loguru`, `starlette`, `uvicorn`). Removed the DSH plugin (`plugin/`), `src/engine/`, `src/adapters/`, optional vector embeddings (`embed.py`, `store_embed.py`, `numpy`, `httpx`), `bundle.py`, `ledger.py`, `pages.py`, `changelog.py`, `archive.py`, `insight.py`, `handbook_search.py`, and the duplicate stdlib HTTP fallback (`transport_http/stdlib.py`). Single ASGI transport (`Starlette + uvicorn`). Schema v8 tables remain backward-compatible with existing `memory.db` files.
-  - **Pure local retrieval**: SQLite FTS5 (`tokenize_zh` + BM25) + deterministic path/glob matching + `helpful`/`stale` feedback weighting + `resolve`/`reopen` pitfall lifecycle + `expires_at` / `review_by` review reminders.
-  - **Tool profiles**: `lite` (5), `core` (13, default on stdio & HTTP), `full` (15, adding `checkpoint_promote` and `cleanup`), all with MCP `2025-06-18` `annotations`.
-  - **Docs, CI & demo alignment**: updated `README.md`, `README_ZH.md` (with verified test-backed scenarios), `docs/`, `AGENTS.md`, `server.json`, `.gitignore` (`pytest-of-*/`), and `.github/workflows/ci.yml` (replaced removed `plugin` job with `ruff` + `check_imports.py` `lint` job). Upgraded `demo()` to 7 steps covering concurrent 3-way auto-merge and manual-edit `disk_drifted` protection.
-- **2026-12-27 earlier baseline**:
-  - Pack read performance improved (local HTTP pack median 285 → 152 ms across 20 warm requests).
-  - Manual board authority hardened (`disk_drifted` blocks stale partial writes; `auto` worktree verification required for verified project facts/pitfalls; oversized facts skipped whole).
-  - Resolved pitfalls (`memory_update` / `cli.py pitfall resolve|reopen`) preserve history and drop out of active recall/path rules.
-- **Entry points**: `uvx workspace-memory` (installed CLI / stdio MCP), `uvx --from workspace-memory workspace-memory-server --http 127.0.0.1:8765`, or `python src/cli.py` / `python src/server.py` from source.
-- **Ecosystem & clients**: `setup` / `uninstall` / `doctor --plain` support Claude Code, Codex, Antigravity, Cursor, VS Code, Gemini CLI, and OpenCode. Standard MCP **Prompts** (`resume`, `handoff`, `remember-rule`), **Resources** (`workspace-memory://projects/{project}/handoff|pack|decisions`), and `agentskills.io` skill (`skills/workspace-memory-handoff/SKILL.md`).
-- **Verification baseline**: `ruff check src`, `python -B scripts/check_imports.py`, `python -B -m pytest tests/ -v`, `python -B scripts/run_selftests.py`, `python -B scripts/rehearse_prod_db.py`, and `python -B scripts/selftest_wheel.py`.
-- **Environment variables**: Prefer `WORKSPACE_MEMORY_*`; legacy `DSH_RAG_*` aliases remain supported where applicable. Default output language is `en` (`WORKSPACE_MEMORY_LANG=zh` retains full Chinese output and legacy `<!-- dsh-rag: ... -->` card compatibility).
+## 当前状态
 
-## Trust Guardrails (Core Invariants)
+- 检索继续使用本地 FTS5 和确定性路径规则，运行时保持四个依赖。查完整标识符时避免只因共享子词命中。路径规则独立评分，仅加载入选记录的正文。
+- 核实工作目录后，默认 1000 估算 token 的自动开场保留符合条件的护栏和至多一条近期普通经验。路径规则留到编辑前。无 Hook 客户端可用 `recall(path=...)`。预算不足时查看护栏省略数，按需用标题、原始标识符或 ID 补读。
+- 看板是当前状态依据。阶段随目标原子合并。人工编辑造成 `disk_drifted` 时先核对文件，再用 `sync-from-file` 对齐。
+- 本机已完成备份、索引重建与 MCP 服务切换。维护线仍为 1.5.1，未发布新版本，客户端配置不变。
 
-These protect trust without locking down future shapes of the project:
+## 验收结果
 
-1. **User-owned, transparent data**: Humans and non-MCP tools can read, edit, or delete memory directly (whether `HANDOFF.md`, notes, or future formats).
-2. **Honest state, never silently write when uncertain**: Surface staleness, drift, and ambiguity clearly; never overwrite manual edits or guess ownership silently.
-3. **Default isolation, explicit cross-boundary sharing**: Prevent cross-project/topic pollution by default, without tying isolation permanently to Git directories alone.
-4. **Opt-in, cleanly removable extensions**: Keep the core small and let vertical domains (such as art, learning, or exploratory workflows) grow as external DLCs/skills/tools that can be enabled or removed without leaving core baggage.
+- 离线矩阵、pytest、隔离客户端接入、备份恢复和两项目副本回放已实跑。回归题见 [检索测试](tests/test_retrieval_regression.py)。旧检索评测与三组交接实验的统计口径见 [路线图](docs/roadmap.md#评测记录)。
+- 口语改写仍有漏召，特别是与原记录只共享零到一个双字词时。可选检索线索仅做隔离实验，尚未纳入写入格式。
 
-## Retrieval history
+## 下一步
 
-- 旧检索评测（2026-11，向量开启，来源 2d0e0dc 的 HANDOFF.md）：原词 100% top-3，改说法 33% top-1。无关问题也会强制返回第一名，不能直接采信最高分。这不是当前 FTS5 的成绩。
-- Explicit `handoff_pack(query=..., worktree=...)` supplements truncated boards with relevant lines and active project decisions/pitfalls. 上轮记忆注入实验比较三组（无记忆、默认包、按需补读），观察首步正确率和重复解释次数。
-
-## Current Deferrals (Re-evaluate When Conditions Change)
-
-These are current-stage trade-offs, not permanent bans:
-
-- **Cloud sync** — re-evaluate if multi-device workflows become a real daily need.
-- **Background LLM rewriting** — re-evaluate if explicit, reviewable, opt-in synthesis proves worth the token/trust cost.
-- **Web management UI** — re-evaluate if CLI/editor/MCP views stop being sufficient for daily work (especially visual domains like art or learning).
-- **Semantic/vector retrieval** — re-evaluate if local FTS5 + path/glob matching measurably falls short on real queries in daily use.
-
-## Next
-
-1. Review handoff quality in daily work. Check whether first actions match the current request and count repeated explanations. Keep version changes and releases subject to maintainer approval.
-2. Leave new project types and automatic rewriting of old records out of scope.
+1. 其他已有库如需支持历史驼峰子词或补齐缺失索引，先确认目标、备份并演练，按 [旧索引维护](docs/design.md#旧索引维护) 操作。新版打开已有库不会主动批量重建。
+2. 用未见过的自然问题评估新会话是否自主检索、首步是否正确、是否减少重复解释。暂不引入微立项、向量服务或自动改写历史。

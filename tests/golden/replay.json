@@ -54,18 +54,6 @@
    "kind": "decision",
    "score": 0.01639,
    "title": "选 SQLite"
-  },
-  {
-   "id": 5,
-   "kind": "checkpoint",
-   "score": 0.01613,
-   "title": "项目状态"
-  },
-  {
-   "id": 6,
-   "kind": "handoff",
-   "score": 0.01587,
-   "title": "项目交接卡"
   }
  ],
  "recall:项目位置": [
@@ -74,18 +62,6 @@
    "kind": "fact",
    "score": 0.01639,
    "title": "项目位置"
-  },
-  {
-   "id": 5,
-   "kind": "checkpoint",
-   "score": 0.01613,
-   "title": "项目状态"
-  },
-  {
-   "id": 6,
-   "kind": "handoff",
-   "score": 0.01587,
-   "title": "项目交接卡"
   }
  ],
  "recent": [

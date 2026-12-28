@@ -15,9 +15,11 @@ Empty sections are omitted. Unmanaged `HANDOFF.md` files are read verbatim. Pass
 
 ## Adaptive Budget & Deterministic Output
 
-- **Adaptive token estimate**: `est_tokens()` and pack budget trimming estimate ~`1.6` chars/token for CJK characters and ~`4.0` chars/token for Latin/code text, interpolating by the actual CJK ratio of the pack content.
+- **Adaptive token estimate**: `est_tokens()` and pack budget trimming estimate ~`1.6` chars/token for CJK characters and ~`4.0` chars/token for Latin/code text, adding the costs for the two character groups.
 - **Default budgets**: `1000` tokens for MCP `handoff_pack`; `1000` tokens for `resume` and `SessionStart` hooks.
-- **Truncation priority**: Use `pack --worktree <absolute-directory>` in the CLI. Expired, overdue or malformed review dates exclude records from facts. Prefer guardrails, then decisions and pitfalls, newest first within each tier. Skip oversized records whole and render selected records chronologically. Reserve up to 20% after the header (480 characters maximum) for these priorities before trimming the baseline and card, preserving `Goal` / `Next` / `Validation` (or Chinese equivalents `当前目标` / `下一步` / `验收结果`). Full cards are always available via `handoff_get`.
+- **Truncation priority**: Use `pack --worktree <absolute-directory>` in the CLI. Expired, overdue or malformed review dates exclude records from facts. Prefer guardrails, then decisions and pitfalls, newest first within each tier. Skip oversized records whole and render selected records chronologically. Reserve up to 20% after the header (up to 160 estimated tokens) for these priorities before trimming the baseline and card, preserving `Goal` / `Next` / `Validation` (or Chinese equivalents `当前目标` / `下一步` / `验收结果`). Full cards are always available via `handoff_get`.
+- The body budget includes targeted excerpts. The fixed header remains even when the budget is smaller than the header. Version, freshness, and diagnostic lines appended by MCP or hooks are outside this budget.
+- `guardrailsTotal`, `guardrailsShown`, and `guardrailsOmitted` count eligible rules, rules shown in the facts section, and rules left out, including overflow beyond the candidate limit (40 by default). Automatic opening packs exclude path-specific rules. Use `preview` to check coverage for MCP and SessionStart.
 - **Deterministic hash**: Identical inputs produce identical bytes; `version` is the first 8 hex chars of SHA-256.
 
 ## Language & Response Tail
