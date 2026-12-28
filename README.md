@@ -11,11 +11,11 @@
 
 You fixed a checkout timeout in Codex. Tomorrow you open Antigravity. What test is still missing? Which payment rule must survive the edit?
 
-Workspace Memory keeps a readable `HANDOFF.md` in your project and decisions in local SQLite. A new session can pick up the retry test. When you edit `src/pay.py`, a matching rule reminds you to reuse the idempotency key. If the code has changed since the handoff, check the diff first.
+Workspace Memory keeps a readable `HANDOFF.md` in your project and decisions in local SQLite. A new session can pick up the retry test. In a client with edit hooks, a change to `src/pay.py` triggers a reminder to reuse the idempotency key. If the code has changed since the handoff, check the diff first.
 
 [Try it in your repo](#start-with-your-own-repository) · [Connect a client](#connect-a-client) · [How retrieval works](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/pack-format.md)
 
-### Try the handoff
+## Try the handoff
 
 With Git and [uv](https://docs.astral.sh/uv/) installed, run this from any directory. The demo creates a temporary repository and runs real MCP calls and hooks with simulated clients. It needs no API key or client setup.
 
@@ -69,13 +69,13 @@ Run one setup command at the root of a trusted repository. Append `--dry-run` to
 | Antigravity | `uvx workspace-memory setup antigravity` | Handoff on `SessionStart`. Editing a matching file queues a reminder for the **next model call** (`PreInvocation`). See [scope & duplicate notes](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/install.md#antigravity) |
 | Codex | `uvx workspace-memory setup codex` | Handoff on `SessionStart` and rules before `apply_patch` (`PreToolUse` context support varies by version) |
 | Claude Code | `uvx workspace-memory setup claude` | Handoff on `SessionStart` and rules before `Edit`, `Write` or `MultiEdit` |
-| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP tools (`.cursor/mcp.json` or `.vscode/mcp.json`) plus on-demand Prompts & Resources. Pair with the [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
-| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `setup opencode` | MCP tools (`.gemini/settings.json` or `opencode.json`) plus on-demand Prompts & Resources |
+| Cursor / VS Code | `uvx workspace-memory setup cursor` / `uvx workspace-memory setup vscode` | MCP tools (`.cursor/mcp.json` or `.vscode/mcp.json`) plus on-demand Prompts & Resources. Pair with the [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
+| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `uvx workspace-memory setup opencode` | MCP tools (`.gemini/settings.json` or `opencode.json`) plus on-demand Prompts & Resources |
 | Other MCP clients | `uvx workspace-memory` over stdio | The bare command waits for JSON-RPC on stdin. See the [client guide](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/clients.md) for HTTP and client verification details. |
 
 With the Cursor, VS Code, Gemini CLI and OpenCode setups above, ask the agent to call `handoff_pack` at the start and `recall(path="src/pay.py")` before editing. These setups provide MCP tools without automatic edit reminders. Use the [handoff skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) for a reusable checklist.
 
-Use `setup both` for Codex and Claude Code together. The default profile exposes 13 tools. See [tool profiles](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/tools.md) for the five-tool and full profiles.
+Use `uvx workspace-memory setup both` for Codex and Claude Code together. The default profile exposes 13 tools. See [tool profiles](https://github.com/Fqh22/workspace-memory/blob/main/docs/en/tools.md) for the five-tool and full profiles.
 
 ### Start with your own repository
 
@@ -100,7 +100,15 @@ uvx workspace-memory remember --project shop --kind decision --title "Retry paym
 uvx workspace-memory resume --path src/pay.py
 ```
 
-The preview shows the idempotency rule without marking it as seen. In the same repository, ask why retries need the same key. The command below uses the current directory in Bash or PowerShell.
+The final lines show which rule matched and why. Previewing a rule leaves it available for the next edit.
+
+```text
+src/pay.py · 1 matching decision(s) · local preview
+- Retry payments: Reuse the idempotency key on every retry.
+  src/pay*.py
+```
+
+Now look up the decision by keyword in the same repository. In Bash or PowerShell, `$PWD` supplies the absolute worktree path.
 
 ```sh
 uvx workspace-memory pack --project shop --worktree "$PWD" --query "idempotency"

@@ -11,11 +11,11 @@
 
 今天在 Codex 处理支付超时，明天换到 Antigravity。还差哪个测试？改重试逻辑时，哪条规则不能忘？
 
-Workspace Memory 把当前进度写在项目里的 `HANDOFF.md`，把决策依据保存在本地 SQLite。新会话能接上“补超时重试测试”。改到 `src/pay.py` 时，相关规则提醒你复用幂等键。如果代码在交接后变了，先看差异再继续。
+Workspace Memory 把当前进度写在项目里的 `HANDOFF.md`，把决策依据保存在本地 SQLite。新会话能接上“补超时重试测试”。接入编辑 Hook 后，改到 `src/pay.py` 时会提醒你复用幂等键。如果代码在交接后变了，先看差异再继续。
 
 [在自己的仓库试用](#在自己的仓库建第一张卡) · [接入客户端](#接入客户端) · [交接包怎样选内容](https://github.com/Fqh22/workspace-memory/blob/main/docs/pack-format.md)
 
-### 先试一次交接
+## 先试一次交接
 
 装好 Git 和 [uv](https://docs.astral.sh/uv/) 后，在任意目录执行下面的命令。演示在临时仓库中模拟客户端，实际运行 MCP 和 Hook，无需 API 密钥或客户端配置。
 
@@ -69,13 +69,13 @@ Try your own project: uvx workspace-memory setup --dry-run
 | Antigravity | `uvx workspace-memory setup antigravity` | `SessionStart` 带入交接，编辑命中后排队，在**下一次模型调用**（`PreInvocation`）提醒；作用域与重复注册说明见[接入指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/install.md#antigravity) |
 | Codex | `uvx workspace-memory setup codex` | 开场带入交接，`apply_patch` 前提醒（`PreToolUse` 上下文支持随版本有差异） |
 | Claude Code | `uvx workspace-memory setup claude` | 开场带入交接，`Edit`、`Write`、`MultiEdit` 前提醒 |
-| Cursor / VS Code | `uvx workspace-memory setup cursor` / `setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`）与按需触发的 Prompts / Resources，可配合 [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
-| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `setup opencode` | MCP 工具（`.gemini/settings.json` 或 `opencode.json`）与按需触发的 Prompts / Resources |
+| Cursor / VS Code | `uvx workspace-memory setup cursor` / `uvx workspace-memory setup vscode` | MCP 工具（`.cursor/mcp.json` 或 `.vscode/mcp.json`）与按需触发的 Prompts / Resources，可配合 [Agent Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) |
+| Gemini CLI / OpenCode | `uvx workspace-memory setup gemini` / `uvx workspace-memory setup opencode` | MCP 工具（`.gemini/settings.json` 或 `opencode.json`）与按需触发的 Prompts / Resources |
 | 其他 MCP 客户端 | 通过 stdio 启动 `uvx workspace-memory` | 裸命令会等待标准输入里的 JSON-RPC 请求。HTTP 接入与各客户端验证情况见[兼容指南](https://github.com/Fqh22/workspace-memory/blob/main/docs/clients.md)。 |
 
 按上表接入 Cursor、VS Code、Gemini CLI 或 OpenCode 时，启动后可让 Agent 调 `handoff_pack`，改文件前调 `recall(path="src/pay.py")`。这些接入提供 MCP 工具，编辑时不会自动提醒。也可以使用[交接 Skill](https://github.com/Fqh22/workspace-memory/blob/main/skills/workspace-memory-handoff/SKILL.md) 复用这套步骤。
 
-同时使用 Codex 和 Claude Code 可执行 `setup both`。默认开放 13 个工具。精简档和完整档见[工具说明](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)。
+同时使用 Codex 和 Claude Code 可执行 `uvx workspace-memory setup both`。默认开放 13 个工具。精简档和完整档见[工具说明](https://github.com/Fqh22/workspace-memory/blob/main/docs/tools.md)。
 
 ### 在自己的仓库建第一张卡
 
@@ -100,7 +100,15 @@ uvx workspace-memory remember --project shop --kind decision --title "支付重�
 uvx workspace-memory resume --path src/pay.py
 ```
 
-预览应显示“支付重试”，不会把规则标为已提醒。接下来在同一仓库追问重试时要复用什么。下方命令适用于 Bash 和 PowerShell。
+输出末尾会显示命中的规则和路径。预览不会消耗提醒次数。以下为中文环境（`WORKSPACE_MEMORY_LANG=zh`）的实际输出。
+
+```text
+src/pay.py · 1 matching decision(s) · local preview
+- 支付重试: 同一笔支付重试必须复用幂等键。
+  src/pay*.py
+```
+
+还记得关键词、但想不起文件名时，可在同一仓库里按词检索。Bash 和 PowerShell 中的 `$PWD` 会传入工作树绝对路径。
 
 ```sh
 uvx workspace-memory pack --project shop --worktree "$PWD" --query "幂等键"
