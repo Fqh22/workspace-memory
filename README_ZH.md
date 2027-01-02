@@ -4,6 +4,8 @@
 [![PyPI](https://img.shields.io/pypi/v/workspace-memory)](https://pypi.org/project/workspace-memory/)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Fqh22/workspace-memory/blob/main/LICENSE)
 [![workspace-memory MCP server](https://glama.ai/mcp/servers/Fqh22/workspace-memory/badges/score.svg)](https://glama.ai/mcp/servers/Fqh22/workspace-memory)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fqh22-workspace-memory-18bfc052/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fqh22-workspace-memory-18bfc052)
+
 
 [English](https://github.com/Fqh22/workspace-memory/blob/main/README.md) · **中文**
 
